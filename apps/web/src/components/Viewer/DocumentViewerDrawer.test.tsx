@@ -4,9 +4,21 @@ import { render, screen, fireEvent } from '@testing-library/react';
 import { DocumentViewerDrawer } from './DocumentViewerDrawer.js';
 import { useAgentStore } from '../../store/useAgentStore.js';
 
+interface MockEditorProps {
+  language?: string;
+  value?: string;
+  onChange?: (value: string | undefined) => void;
+}
+
+interface MockDiffEditorProps {
+  language?: string;
+  original?: string;
+  modified?: string;
+}
+
 vi.mock('@monaco-editor/react', () => ({
-  default: ({ value, onChange }: any) => (
-    <div data-testid="monaco-editor">
+  default: ({ language, value, onChange }: MockEditorProps) => (
+    <div data-testid="monaco-editor" data-language={language}>
       <textarea
         data-testid="monaco-textarea"
         value={value}
@@ -14,8 +26,8 @@ vi.mock('@monaco-editor/react', () => ({
       />
     </div>
   ),
-  DiffEditor: ({ original, modified }: any) => (
-    <div data-testid="monaco-diff-editor">
+  DiffEditor: ({ language, original, modified }: MockDiffEditorProps) => (
+    <div data-testid="monaco-diff-editor" data-language={language}>
       <div data-testid="diff-original">{original}</div>
       <div data-testid="diff-modified">{modified}</div>
     </div>
@@ -249,5 +261,54 @@ describe('DocumentViewerDrawer Component', () => {
       'https://example.com/docs',
     );
     expect(screen.getByRole('link', { name: 'rel' })).toHaveAttribute('href', './README.md');
+  });
+
+  it('passes csharp language to monaco-editor for active C# files', () => {
+    useAgentStore.setState({
+      isDocumentViewerOpen: true,
+      activeFile: {
+        path: 'src/Services/OrderService.cs',
+        content: 'namespace App.Services;\npublic class OrderService {}',
+      },
+    });
+
+    render(<DocumentViewerDrawer />);
+
+    expect(screen.getByTestId('monaco-editor')).toHaveAttribute('data-language', 'csharp');
+  });
+
+  it('passes csharp language to monaco-diff-editor for active C# diffs', () => {
+    useAgentStore.setState({
+      isDocumentViewerOpen: true,
+      activeDiff: {
+        path: 'src/Program.cs',
+        originalContent: 'Console.WriteLine("old");',
+        newContent: 'Console.WriteLine("new");',
+        isNewFile: false,
+      },
+    });
+
+    render(<DocumentViewerDrawer />);
+
+    expect(screen.getByTestId('monaco-diff-editor')).toHaveAttribute('data-language', 'csharp');
+  });
+
+  it.each([
+    ['scripts/deploy.ps1', 'powershell'],
+    ['Dockerfile', 'dockerfile'],
+    ['cmd/server/main.go', 'go'],
+    ['MyApp.csproj', 'xml'],
+  ])('passes %s language (%s) to monaco-editor', (filePath, expectedLanguage) => {
+    useAgentStore.setState({
+      isDocumentViewerOpen: true,
+      activeFile: {
+        path: filePath,
+        content: '',
+      },
+    });
+
+    render(<DocumentViewerDrawer />);
+
+    expect(screen.getByTestId('monaco-editor')).toHaveAttribute('data-language', expectedLanguage);
   });
 });

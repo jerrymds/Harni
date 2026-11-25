@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useAgentStore, useShallow } from '../../store/useAgentStore.js';
 import { safeUrlTransform } from '../../utils/url.js';
+import { getMonacoLanguage } from '../../utils/monacoLanguage.js';
 
 export const EditorPanel: React.FC = () => {
   const {
@@ -66,18 +67,6 @@ export const EditorPanel: React.FC = () => {
       prevPathRef.current = null;
     }
   }, [activeFile]);
-
-  const getLanguage = (path: string) => {
-    if (path.endsWith('.ts') || path.endsWith('.tsx')) return 'typescript';
-    if (path.endsWith('.js') || path.endsWith('.jsx')) return 'javascript';
-    if (path.endsWith('.json')) return 'json';
-    if (path.endsWith('.html')) return 'html';
-    if (path.endsWith('.css')) return 'css';
-    if (path.endsWith('.md')) return 'markdown';
-    if (path.endsWith('.py')) return 'python';
-    if (path.endsWith('.sh') || path.endsWith('.ps1')) return 'shell';
-    return 'plaintext';
-  };
 
   const handleSave = () => {
     if (activeFile) {
@@ -163,7 +152,7 @@ export const EditorPanel: React.FC = () => {
         <div className="flex-1 overflow-hidden bg-ag-panel">
           <DiffEditor
             height="100%"
-            language={getLanguage(activeDiff.path)}
+            language={getMonacoLanguage(activeDiff.path)}
             original={activeDiff.originalContent}
             modified={activeDiff.newContent}
             theme={isDark ? 'vs-dark' : 'vs'}
@@ -409,7 +398,7 @@ export const EditorPanel: React.FC = () => {
           ) : (
             <Editor
               height="100%"
-              language={getLanguage(activeFile.path)}
+              language={getMonacoLanguage(activeFile.path)}
               value={currentContent}
               onChange={(val: string | undefined) => setCurrentContent(val || '')}
               theme={isDark ? 'vs-dark' : 'vs'}
