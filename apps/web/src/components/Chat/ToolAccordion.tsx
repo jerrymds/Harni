@@ -1,6 +1,7 @@
 import React, { useState, memo } from 'react';
 import {
   AlertCircle,
+  Brain,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -43,9 +44,39 @@ export const ToolAccordion: React.FC<ToolAccordionProps> = memo(({
 
   // Determine friendly tool name & icon
   const getToolInfo = () => {
+    const toolNameLower = (msg.name || '').toLowerCase();
     const summaryLower = summary.toLowerCase();
     if (summaryLower.includes('ask_question') || summaryLower.includes('使用者已回答') || summaryLower.includes('提問')) {
       return { label: 'ask_question (提問回覆)', icon: <HelpCircle className="h-3.5 w-3.5 text-ag-primary" /> };
+    }
+    if (
+      toolNameLower.includes('memory_search') ||
+      summaryLower.includes('memory_search') ||
+      summaryLower.includes('memory item(s)')
+    ) {
+      return { label: 'memory_search (搜尋記憶)', icon: <Brain className="h-3.5 w-3.5 text-ag-primary" /> };
+    }
+    if (
+      toolNameLower.includes('memory_save') ||
+      summaryLower.includes('memory_save') ||
+      summaryLower.startsWith('memory created') ||
+      summaryLower.startsWith('memory updated')
+    ) {
+      return { label: 'memory_save (儲存記憶)', icon: <Brain className="h-3.5 w-3.5 text-emerald-600" /> };
+    }
+    if (
+      toolNameLower.includes('memory_forget') ||
+      summaryLower.includes('memory_forget') ||
+      summaryLower.startsWith('deleted memory') ||
+      summaryLower.includes('explicit id required to delete')
+    ) {
+      return { label: 'memory_forget (刪除記憶)', icon: <Brain className="h-3.5 w-3.5 text-amber-600" /> };
+    }
+    if (
+      toolNameLower.includes('mcp_harni_memory_') ||
+      summaryLower.includes('mcp_harni_memory_')
+    ) {
+      return { label: 'harni_memory', icon: <Brain className="h-3.5 w-3.5 text-ag-primary" /> };
     }
     if (summaryLower.includes('write_file') || summaryLower.includes('write_to_file') || summaryLower.includes('created') || summaryLower.includes('write')) {
       return { label: 'write_file', icon: <FileCode className="h-3.5 w-3.5 text-ag-blue" /> };

@@ -13,6 +13,9 @@ export type BuiltInToolName =
   | 'use_skill'
   | 'ask_question'
   | 'contrastive_probe'
+  | 'memory_search'
+  | 'memory_save'
+  | 'memory_forget'
   // Backward compatibility aliases
   | 'write_to_file'
   | 'replace_file_content'

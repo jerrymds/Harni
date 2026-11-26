@@ -82,6 +82,7 @@ export interface WorkflowPluginContext {
   syncTaskState(): void;
   emitEvent<K extends keyof ServerToClientEvents & string>(event: K, payload: ServerToClientEvents[K]): void;
   invokeLLM(prompt: string, systemPrompt?: string): Promise<string>;
+  invokeFastLLM?(prompt: string, systemPrompt?: string): Promise<string>;
   requestToolApproval?(toolCall: ToolCall): Promise<{ approved: boolean; feedback?: string }>;
   notifyCodeModified?(filePath?: string): void;
   notifyDiagnostics?(diag: FileDiagnosticsResult): void;

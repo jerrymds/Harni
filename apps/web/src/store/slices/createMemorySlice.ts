@@ -1,0 +1,509 @@
+import type { StateCreator } from 'zustand';
+import type {
+  CreateMemoryInput,
+  MemoryEmbeddingProvider,
+  MemoryEmbeddingPublicConfig,
+  MemoryItem,
+  MemoryLearningMode,
+  MemoryListResponse,
+  MemoryPromoteResult,
+  MemoryPromoteTarget,
+  MemorySettingsResponse,
+  MemoryStalenessReport,
+  MemoryStats,
+  UpdateMemoryInput,
+} from '@harni/types';
+import type { AgentStoreState, MemorySlice } from '../types.js';
+import { apiFetch } from '../utils.js';
+
+const INITIAL_MEMORY_STATS: MemoryStats = {
+  total: 0,
+  globalCount: 0,
+  workspaceCount: 0,
+  pinnedCount: 0,
+};
+
+const INITIAL_EMBEDDING_CONFIG: MemoryEmbeddingPublicConfig = {
+  enabled: false,
+  provider: 'ollama',
+  baseURL: 'http://127.0.0.1:11434/v1',
+  model: 'nomic-embed-text',
+  hasApiKey: false,
+};
+
+function resolveActiveWorkspaceRoot(state: AgentStoreState): string | undefined {
+  const activeFolder = state.folders.find((f) => f.id === state.activeFolderId);
+  const candidate = activeFolder?.path || state.workspaceInfo?.rootPath;
+  return candidate && candidate.trim() ? candidate.trim() : undefined;
+}
+
+async function readApiErrorMessage(res: Response, fallback: string): Promise<string> {
+  try {
+    const data = (await res.json()) as { error?: unknown };
+    if (typeof data?.error === 'string' && data.error.trim()) {
+      return data.error;
+    }
+  } catch {
+    // ignore non-JSON error body
+  }
+  return fallback;
+}
+
+function adjustStatsForUpsert(
+  stats: MemoryStats,
+  nextItem: MemoryItem,
+  prevItem?: MemoryItem,
+): MemoryStats {
+  if (!prevItem) {
+    return {
+      total: stats.total + 1,
+      globalCount: stats.globalCount + (nextItem.scope === 'global' ? 1 : 0),
+      workspaceCount: stats.workspaceCount + (nextItem.scope === 'workspace' ? 1 : 0),
+      pinnedCount: stats.pinnedCount + (nextItem.pinned ? 1 : 0),
+    };
+  }
+
+  let globalDelta = 0;
+  let workspaceDelta = 0;
+  if (prevItem.scope !== nextItem.scope) {
+    if (nextItem.scope === 'global') {
+      globalDelta = 1;
+      workspaceDelta = -1;
+    } else {
+      globalDelta = -1;
+      workspaceDelta = 1;
+    }
+  }
+
+  let pinnedDelta = 0;
+  if (prevItem.pinned !== nextItem.pinned) {
+    pinnedDelta = nextItem.pinned ? 1 : -1;
+  }
+
+  return {
+    total: stats.total,
+    globalCount: Math.max(0, stats.globalCount + globalDelta),
+    workspaceCount: Math.max(0, stats.workspaceCount + workspaceDelta),
+    pinnedCount: Math.max(0, stats.pinnedCount + pinnedDelta),
+  };
+}
+
+function adjustStatsForDelete(stats: MemoryStats, removedItem?: MemoryItem): MemoryStats {
+  if (!removedItem) {
+    return {
+      ...stats,
+      total: Math.max(0, stats.total - 1),
+    };
+  }
+  return {
+    total: Math.max(0, stats.total - 1),
+    globalCount: Math.max(0, stats.globalCount - (removedItem.scope === 'global' ? 1 : 0)),
+    workspaceCount: Math.max(0, stats.workspaceCount - (removedItem.scope === 'workspace' ? 1 : 0)),
+    pinnedCount: Math.max(0, stats.pinnedCount - (removedItem.pinned ? 1 : 0)),
+  };
+}
+
+export const createMemorySlice: StateCreator<AgentStoreState, [], [], MemorySlice> = (set, get) => ({
+  memories: [],
+  memoryStats: { ...INITIAL_MEMORY_STATS },
+  isLoadingMemories: false,
+  memoryError: null,
+  memoryLearningMode: 'auto',
+  isSavingMemorySettings: false,
+  memoryEmbeddingConfig: { ...INITIAL_EMBEDDING_CONFIG },
+  isCheckingStaleness: false,
+  isReindexingEmbeddings: false,
+  lastStalenessReport: null,
+
+  fetchMemories: async (filters) => {
+    set({ isLoadingMemories: true, memoryError: null });
+    try {
+      const params = new URLSearchParams();
+      if (filters?.query?.trim()) {
+        params.set('q', filters.query.trim());
+      }
+      if (filters?.scope) {
+        params.set('scope', filters.scope);
+      }
+      if (filters?.category) {
+        params.set('category', filters.category);
+      }
+      if (filters?.pinnedOnly) {
+        params.set('pinned', 'true');
+      }
+      const workspaceRoot = filters?.workspaceRoot?.trim() || resolveActiveWorkspaceRoot(get());
+      if (workspaceRoot) {
+        params.set('workspaceRoot', workspaceRoot);
+      }
+
+      const qs = params.toString();
+      const res = await apiFetch(qs ? `/api/memories?${qs}` : '/api/memories');
+      if (!res.ok) {
+        const message = await readApiErrorMessage(res, `載入記憶失敗 (${res.status})`);
+        set({ memoryError: message });
+        return;
+      }
+
+      const data = (await res.json()) as MemoryListResponse;
+      set({
+        memories: Array.isArray(data.memories) ? data.memories : [],
+        memoryStats: data.stats ?? { ...INITIAL_MEMORY_STATS },
+        memoryError: null,
+      });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : '無法載入記憶';
+      set({ memoryError: message });
+    } finally {
+      set({ isLoadingMemories: false });
+    }
+  },
+
+  createMemory: async (input) => {
+    set({ memoryError: null });
+    try {
+      const activeWorkspaceRoot = resolveActiveWorkspaceRoot(get());
+      const payload: CreateMemoryInput = {
+        ...input,
+        ...(input.scope !== 'global' && !input.workspaceRoot && activeWorkspaceRoot
+          ? { workspaceRoot: activeWorkspaceRoot }
+          : {}),
+      };
+
+      const res = await apiFetch('/api/memories', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+
+      if (!res.ok) {
+        const message = await readApiErrorMessage(res, `建立記憶失敗 (${res.status})`);
+        set({ memoryError: message });
+        return null;
+      }
+
+      const data = (await res.json()) as { memory: MemoryItem };
+      const created = data.memory;
+      set((state) => {
+        const existing = state.memories.find((m) => m.id === created.id);
+        const nextMemories = existing
+          ? state.memories.map((m) => (m.id === created.id ? created : m))
+          : [created, ...state.memories];
+        return {
+          memories: nextMemories,
+          memoryStats: adjustStatsForUpsert(state.memoryStats, created, existing),
+          memoryError: null,
+        };
+      });
+      return created;
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : '建立記憶失敗';
+      set({ memoryError: message });
+      return null;
+    }
+  },
+
+  updateMemory: async (id, patch) => {
+    set({ memoryError: null });
+    try {
+      const activeWorkspaceRoot = resolveActiveWorkspaceRoot(get());
+      const payload: UpdateMemoryInput = {
+        ...patch,
+        ...(patch.scope === 'workspace' && !patch.workspaceRoot && activeWorkspaceRoot
+          ? { workspaceRoot: activeWorkspaceRoot }
+          : {}),
+      };
+
+      const res = await apiFetch(`/api/memories/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+
+      if (!res.ok) {
+        const message = await readApiErrorMessage(res, `更新記憶失敗 (${res.status})`);
+        set({ memoryError: message });
+        return null;
+      }
+
+      const data = (await res.json()) as { memory: MemoryItem };
+      const updated = data.memory;
+      set((state) => {
+        const existing = state.memories.find((m) => m.id === id);
+        return {
+          memories: state.memories.map((m) => (m.id === id ? updated : m)),
+          memoryStats: adjustStatsForUpsert(state.memoryStats, updated, existing),
+          memoryError: null,
+        };
+      });
+      return updated;
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : '更新記憶失敗';
+      set({ memoryError: message });
+      return null;
+    }
+  },
+
+  deleteMemory: async (id) => {
+    set({ memoryError: null });
+    try {
+      const res = await apiFetch(`/api/memories/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+
+      if (!res.ok) {
+        const message = await readApiErrorMessage(res, `刪除記憶失敗 (${res.status})`);
+        set({ memoryError: message });
+        return false;
+      }
+
+      set((state) => {
+        const existing = state.memories.find((m) => m.id === id);
+        return {
+          memories: state.memories.filter((m) => m.id !== id),
+          memoryStats: adjustStatsForDelete(state.memoryStats, existing),
+          memoryError: null,
+        };
+      });
+      return true;
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : '刪除記憶失敗';
+      set({ memoryError: message });
+      return false;
+    }
+  },
+
+  togglePinMemory: async (id, pinned) => {
+    return get().updateMemory(id, { pinned });
+  },
+
+  fetchMemorySettings: async () => {
+    try {
+      const res = await apiFetch('/api/memories/settings');
+      if (!res.ok) return;
+      const data = (await res.json()) as Partial<MemorySettingsResponse>;
+      const updates: Partial<MemorySlice> = {};
+      if (
+        data.learningMode === 'manual' ||
+        data.learningMode === 'light' ||
+        data.learningMode === 'auto'
+      ) {
+        updates.memoryLearningMode = data.learningMode;
+      }
+      if (data.embedding) {
+        updates.memoryEmbeddingConfig = data.embedding;
+      }
+      if (Object.keys(updates).length > 0) {
+        set(updates);
+      }
+    } catch {
+      // ignore transient settings fetch errors
+    }
+  },
+
+  setMemoryLearningMode: async (mode: MemoryLearningMode) => {
+    set({ isSavingMemorySettings: true, memoryError: null });
+    try {
+      const res = await apiFetch('/api/memories/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ learningMode: mode }),
+      });
+
+      if (!res.ok) {
+        const message = await readApiErrorMessage(res, `儲存記憶學習模式失敗 (${res.status})`);
+        set({ memoryError: message });
+        return false;
+      }
+
+      const data = (await res.json()) as Partial<MemorySettingsResponse>;
+      const resolvedMode =
+        data.learningMode === 'manual' ||
+        data.learningMode === 'light' ||
+        data.learningMode === 'auto'
+          ? data.learningMode
+          : mode;
+      set({
+        memoryLearningMode: resolvedMode,
+        ...(data.embedding ? { memoryEmbeddingConfig: data.embedding } : {}),
+        memoryError: null,
+      });
+      return true;
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : '儲存記憶學習模式失敗';
+      set({ memoryError: message });
+      return false;
+    } finally {
+      set({ isSavingMemorySettings: false });
+    }
+  },
+
+  updateMemoryEmbeddingConfig: async (config: {
+    enabled: boolean;
+    provider: MemoryEmbeddingProvider;
+    baseURL: string;
+    model: string;
+    apiKey?: string;
+  }) => {
+    set({ isSavingMemorySettings: true, memoryError: null });
+    try {
+      const res = await apiFetch('/api/memories/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ embedding: config }),
+      });
+
+      if (!res.ok) {
+        const message = await readApiErrorMessage(res, `儲存語義向量設定失敗 (${res.status})`);
+        set({ memoryError: message });
+        return false;
+      }
+
+      const data = (await res.json()) as Partial<MemorySettingsResponse>;
+      set((state) => ({
+        memoryEmbeddingConfig: data.embedding ?? {
+          enabled: config.enabled,
+          provider: config.provider,
+          baseURL: config.baseURL,
+          model: config.model,
+          hasApiKey:
+            typeof config.apiKey === 'string'
+              ? config.apiKey !== ''
+              : state.memoryEmbeddingConfig.hasApiKey,
+        },
+        memoryError: null,
+      }));
+      return true;
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : '儲存語義向量設定失敗';
+      set({ memoryError: message });
+      return false;
+    } finally {
+      set({ isSavingMemorySettings: false });
+    }
+  },
+
+  reindexMemoryEmbeddings: async () => {
+    set({ isReindexingEmbeddings: true, memoryError: null });
+    try {
+      const workspaceRoot = resolveActiveWorkspaceRoot(get());
+      const res = await apiFetch('/api/memories/reindex-embeddings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(workspaceRoot ? { workspaceRoot } : {}),
+      });
+
+      if (!res.ok) {
+        const message = await readApiErrorMessage(res, `重建向量索引失敗 (${res.status})`);
+        set({ memoryError: message });
+        return null;
+      }
+
+      const result = (await res.json()) as { indexedCount: number; failedCount: number };
+      return result;
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : '重建向量索引失敗';
+      set({ memoryError: message });
+      return null;
+    } finally {
+      set({ isReindexingEmbeddings: false });
+    }
+  },
+
+  checkMemoryStaleness: async () => {
+    set({ isCheckingStaleness: true, memoryError: null });
+    try {
+      const workspaceRoot = resolveActiveWorkspaceRoot(get());
+      const res = await apiFetch('/api/memories/check-staleness', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(workspaceRoot ? { workspaceRoot } : {}),
+      });
+
+      if (!res.ok) {
+        const message = await readApiErrorMessage(res, `檢測記憶過期失敗 (${res.status})`);
+        set({ memoryError: message });
+        return null;
+      }
+
+      const report = (await res.json()) as MemoryStalenessReport;
+      const staleSet = new Set(report.staleIds);
+      set((state) => ({
+        lastStalenessReport: report,
+        memories:
+          staleSet.size > 0
+            ? state.memories.map((m) => (staleSet.has(m.id) ? { ...m, stale: true } : m))
+            : state.memories,
+        memoryError: null,
+      }));
+      return report;
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : '檢測記憶過期失敗';
+      set({ memoryError: message });
+      return null;
+    } finally {
+      set({ isCheckingStaleness: false });
+    }
+  },
+
+  verifyMemory: async (id: string) => {
+    set({ memoryError: null });
+    try {
+      const workspaceRoot = resolveActiveWorkspaceRoot(get());
+      const res = await apiFetch(`/api/memories/${encodeURIComponent(id)}/verify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(workspaceRoot ? { workspaceRoot } : {}),
+      });
+
+      if (!res.ok) {
+        const message = await readApiErrorMessage(res, `確認記憶有效失敗 (${res.status})`);
+        set({ memoryError: message });
+        return null;
+      }
+
+      const data = (await res.json()) as { memory: MemoryItem };
+      const updated = data.memory;
+      set((state) => ({
+        memories: state.memories.map((m) => (m.id === id ? updated : m)),
+        memoryError: null,
+      }));
+      return updated;
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : '確認記憶有效失敗';
+      set({ memoryError: message });
+      return null;
+    }
+  },
+
+  promoteMemory: async (id: string, target: MemoryPromoteTarget) => {
+    set({ memoryError: null });
+    try {
+      const workspaceRoot = resolveActiveWorkspaceRoot(get());
+      const res = await apiFetch(`/api/memories/${encodeURIComponent(id)}/promote`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          target,
+          ...(workspaceRoot ? { workspaceRoot } : {}),
+        }),
+      });
+
+      if (!res.ok) {
+        const message = await readApiErrorMessage(res, `晉升記憶失敗 (${res.status})`);
+        set({ memoryError: message });
+        return null;
+      }
+
+      const result = (await res.json()) as MemoryPromoteResult;
+      set((state) => ({
+        memories: state.memories.map((m) => (m.id === id ? result.memory : m)),
+        memoryError: null,
+      }));
+      return result;
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : '晉升記憶失敗';
+      set({ memoryError: message });
+      return null;
+    }
+  },
+});

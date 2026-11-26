@@ -6,6 +6,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   ANTIGRAVITY_DEFAULT_MODELS,
+  AcpTimeoutError,
+  AgyAcpSession,
   AgyAcpSessionPool,
   AgyBinaryResolver,
   AntigravityDshAdapter,
@@ -751,6 +753,115 @@ describe('dsh-llm-antigravity plugin', () => {
       await expect(collectChunks(authAdapter.stream(baseReq))).rejects.toMatchObject({
         code: 'AUTH',
       });
+    });
+
+    it('defaults AgyAcpSession turnTimeoutMs to 300_000 and maxActiveToolWaitMs to 900_000, and enforces bounded inProgressTools protection', async () => {
+      const defaultSession = new AgyAcpSession({ agyPath: 'agy' });
+      expect(defaultSession.turnTimeoutMs).toBe(300_000);
+      expect(defaultSession.maxActiveToolWaitMs).toBe(900_000);
+
+      // Completes past turnTimeoutMs (50ms) when an in_progress tool finishes within maxActiveToolWaitMs (500ms)
+      const { spawnFn: okSpawn } = createMockAgySpawn({
+        onPrompt: (msg, { send }) => {
+          send({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: {
+              update: {
+                sessionUpdate: 'tool_call',
+                toolCallId: 'dsh_tc_1',
+                name: 'bash',
+                status: 'in_progress',
+                title: 'Run long test',
+              },
+            },
+          });
+          setTimeout(() => {
+            send({
+              jsonrpc: '2.0',
+              method: 'session/update',
+              params: {
+                update: {
+                  sessionUpdate: 'tool_call_update',
+                  toolCallId: 'dsh_tc_1',
+                  status: 'completed',
+                },
+              },
+            });
+            send({
+              jsonrpc: '2.0',
+              method: 'session/update',
+              params: {
+                update: {
+                  sessionUpdate: 'agent_message_chunk',
+                  content: { type: 'text', text: 'Completed after tool' },
+                },
+              },
+            });
+            send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+          }, 110);
+        },
+      });
+
+      const okSession = new AgyAcpSession({
+        agyPath: 'agy',
+        spawnFn: okSpawn,
+        turnTimeoutMs: 50,
+        maxActiveToolWaitMs: 500,
+      });
+
+      try {
+        const events = [];
+        for await (const ev of okSession.sendTurn('run tool')) {
+          events.push(ev);
+        }
+        const res = events.find((e) => e.type === 'result');
+        expect(res?.type === 'result' && res.text).toBe('Completed after tool');
+      } finally {
+        await okSession.close();
+      }
+
+      // Rejects with AcpTimeoutError once stalled in_progress tool exceeds maxActiveToolWaitMs
+      const { spawnFn: stallSpawn } = createMockAgySpawn({
+        onPrompt: (_msg, { send }) => {
+          send({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: {
+              update: {
+                sessionUpdate: 'tool_call',
+                toolCallId: 'dsh_tc_stall',
+                name: 'bash',
+                status: 'in_progress',
+                title: 'Stalled DSH Tool',
+              },
+            },
+          });
+        },
+      });
+
+      const stallSession = new AgyAcpSession({
+        agyPath: 'agy',
+        spawnFn: stallSpawn,
+        turnTimeoutMs: 40,
+        maxActiveToolWaitMs: 120,
+      });
+
+      try {
+        const consume = async () => {
+          for await (const _ev of stallSession.sendTurn('stalled')) {
+            // wait
+          }
+        };
+        await expect(consume()).rejects.toSatisfy(
+          (err: unknown) =>
+            err instanceof AcpTimeoutError &&
+            err.message.includes('Stalled DSH Tool') &&
+            err.message.includes('while running tool(s)'),
+        );
+      } finally {
+        await stallSession.close();
+      }
     });
 
     it('resolves exact model metadata and discovers live CLI models via listModels/discoverModels', async () => {

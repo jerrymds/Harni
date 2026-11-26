@@ -3,6 +3,7 @@ import { resolveSafePath } from '../utils/pathSecurity.js';
 
 export interface ToolExecutionContext {
   workspaceRoot: string;
+  mainWorkspaceRoot?: string;
   sessionId?: string;
   taskId?: string;
   provider?: import('@harni/types').LLMProviderType;
@@ -13,6 +14,7 @@ export interface ToolExecutionContext {
   subagentManager?: import('../subagents/subagentManager.js').SubagentManager;
   schedulerService?: import('../scheduler/schedulerService.js').SchedulerService;
   swarmBoardService?: import('../swarm/swarmBoardService.js').SwarmBoardService;
+  memoryService?: import('../memory/memoryService.js').MemoryService;
   getSessionMessages?: () => import('@harni/types').ChatMessage[];
   resolveForkMessages?: (source: string) => import('@harni/types').ChatMessage[] | undefined;
   agentAlias?: string;

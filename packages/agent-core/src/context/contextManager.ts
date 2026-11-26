@@ -3,6 +3,7 @@ import type { ChatMessage, TokenUsage } from '@harni/types';
 export interface ContextManagerOptions {
   maxContextTokens?: number;
   slidingWindowTurnLimit?: number;
+  onMessagesPruned?: (prunedMessages: ChatMessage[]) => void;
 }
 
 export class ContextManager {
@@ -16,10 +17,16 @@ export class ContextManager {
   };
   private maxContextTokens: number;
   private slidingWindowTurnLimit: number;
+  private onMessagesPruned?: (prunedMessages: ChatMessage[]) => void;
 
   constructor(options: ContextManagerOptions = {}) {
     this.maxContextTokens = options.maxContextTokens ?? 160000;
     this.slidingWindowTurnLimit = options.slidingWindowTurnLimit ?? 30;
+    this.onMessagesPruned = options.onMessagesPruned;
+  }
+
+  public setOnMessagesPruned(cb?: (prunedMessages: ChatMessage[]) => void): void {
+    this.onMessagesPruned = cb;
   }
 
   public setMaxContextTokens(max: number): void {
@@ -129,14 +136,25 @@ export class ContextManager {
     if (estimatedTokens <= this.maxContextTokens) return;
 
     // Stage 2: If still too large, slide window by removing oldest middle turns (preserving first user msg and latest turn)
+    const prunedBatch: ChatMessage[] = [];
     const minRetainedMessages = Math.min(3, this.slidingWindowTurnLimit);
     while (this.messages.length > minRetainedMessages && this.estimateTokens() > this.maxContextTokens) {
       // Remove message at index 1 (right after initial user prompt)
-      this.messages.splice(1, 1);
+      const removed = this.messages.splice(1, 1);
+      if (removed.length > 0) {
+        prunedBatch.push(...removed);
+      }
     }
 
-
     this.estimateTokens();
+
+    if (prunedBatch.length > 0 && this.onMessagesPruned) {
+      try {
+        this.onMessagesPruned(prunedBatch);
+      } catch {
+        // Non-blocking
+      }
+    }
   }
 }
 

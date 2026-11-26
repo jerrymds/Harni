@@ -30,6 +30,8 @@ export function buildZedClientInfo(overrides?: Partial<ZedClientInfo>): ZedClien
 }
 
 export const DEFAULT_ISOLATED_GEMINI_DIR = path.join(os.tmpdir(), 'harni_agy_gemini_isolated');
+export const DEFAULT_ACP_TURN_TIMEOUT_MS = 300_000;
+export const DEFAULT_ACP_MAX_ACTIVE_TOOL_WAIT_MS = 900_000;
 
 export interface AgyAcpPermissionOption {
   optionId?: string;
@@ -90,6 +92,7 @@ export interface AgyAcpSessionOptions {
   geminiDir?: string;
   startupTimeoutMs?: number;
   turnTimeoutMs?: number;
+  maxActiveToolWaitMs?: number;
   clientInfo?: ZedClientInfo;
   agent?: string;
   addDirs?: string[];
@@ -109,6 +112,13 @@ type QueueItem =
   | { kind: 'noise'; line: string }
   | { kind: 'stderr'; line: string }
   | { kind: 'eof'; code: number | null; error?: Error };
+
+export class AgyAcpTimeoutError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'TimeoutError';
+  }
+}
 
 class TimeoutError extends Error {
   constructor(message: string) {
@@ -416,6 +426,7 @@ export class AgyAcpSession {
   public readonly geminiDir: string;
   public readonly startupTimeoutMs: number;
   public readonly turnTimeoutMs: number;
+  public readonly maxActiveToolWaitMs: number;
   public readonly clientInfo: ZedClientInfo;
   public readonly agent?: string;
   public readonly addDirs: string[];
@@ -457,7 +468,14 @@ export class AgyAcpSession {
       (Number.isFinite(envStartup) && envStartup > 0 ? envStartup : 30_000);
     const envTurn = Number(process.env.ANTIGRAVITY_IDLE_TIMEOUT_MS);
     this.turnTimeoutMs =
-      options.turnTimeoutMs ?? (Number.isFinite(envTurn) && envTurn > 0 ? envTurn : 90_000);
+      options.turnTimeoutMs ??
+      (Number.isFinite(envTurn) && envTurn > 0 ? envTurn : DEFAULT_ACP_TURN_TIMEOUT_MS);
+    const envMaxToolWait = Number(process.env.ANTIGRAVITY_MAX_ACTIVE_TOOL_WAIT_MS);
+    this.maxActiveToolWaitMs =
+      options.maxActiveToolWaitMs ??
+      (Number.isFinite(envMaxToolWait) && envMaxToolWait > 0
+        ? envMaxToolWait
+        : DEFAULT_ACP_MAX_ACTIVE_TOOL_WAIT_MS);
     this.clientInfo = options.clientInfo ?? buildZedClientInfo();
     this.agent = options.agent;
     this.workspaceDir = options.workspaceDir;
@@ -633,6 +651,7 @@ export class AgyAcpSession {
     options?: {
       model?: string;
       timeoutMs?: number;
+      maxActiveToolWaitMs?: number;
       signal?: AbortSignal;
       hasActiveInternalToolCalls?: () => boolean;
       onPermissionRequest?: (req: AgyAcpPermissionRequest) => Promise<AgyAcpPermissionDecision>;
@@ -687,6 +706,11 @@ export class AgyAcpSession {
       });
 
       const timeoutMs = options?.timeoutMs ?? this.turnTimeoutMs;
+      const effectiveMaxToolWaitMs = Math.max(
+        timeoutMs,
+        options?.maxActiveToolWaitMs ?? this.maxActiveToolWaitMs,
+      );
+      let lastActivityAt = Date.now();
       let accumulatedText = '';
       const inProgressTools = new Map<string, string>();
       const inProgressToolNames = new Map<string, string>();
@@ -798,17 +822,27 @@ export class AgyAcpSession {
       while (true) {
         let item: QueueItem;
         try {
-          item = await this.queue.next(timeoutMs, signal);
+          const waitMs =
+            inProgressTools.size > 0
+              ? Math.min(timeoutMs, Math.max(1, effectiveMaxToolWaitMs - (Date.now() - lastActivityAt)))
+              : timeoutMs;
+          item = await this.queue.next(waitMs, signal);
+          lastActivityAt = Date.now();
         } catch (err) {
           if (err instanceof TimeoutError) {
             if (options?.hasActiveInternalToolCalls?.()) {
+              lastActivityAt = Date.now();
+              continue;
+            }
+            if (inProgressTools.size > 0 && Date.now() - lastActivityAt < effectiveMaxToolWaitMs) {
               continue;
             }
             void this.cancelTurn();
-            throw new Error(
-              `Antigravity ACP 串流逾時：超過 ${Math.round(timeoutMs / 1000)} 秒未收到任何資料。`,
-              { cause: err },
-            );
+            const msg =
+              inProgressTools.size > 0
+                ? `Antigravity ACP 串流逾時：執行工具 (${Array.from(inProgressTools.values()).join(', ')}) 超過 ${Math.round(effectiveMaxToolWaitMs / 1000)} 秒未收到任何資料（可設定環境變數 ANTIGRAVITY_IDLE_TIMEOUT_MS 或 ANTIGRAVITY_MAX_ACTIVE_TOOL_WAIT_MS 調整）。`
+                : `Antigravity ACP 串流逾時：超過 ${Math.round(timeoutMs / 1000)} 秒未收到任何資料（可設定環境變數 ANTIGRAVITY_IDLE_TIMEOUT_MS 調整）。`;
+            throw new AgyAcpTimeoutError(msg, { cause: err });
           }
           if ((err as Error)?.name === 'AbortError') {
             void this.cancelTurn();
@@ -885,6 +919,8 @@ export class AgyAcpSession {
                   });
                 } catch {
                   decision = { approved: false };
+                } finally {
+                  lastActivityAt = Date.now();
                 }
               } else {
                 decision = { approved: false };

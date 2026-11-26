@@ -32,6 +32,10 @@ import { SwarmTool } from '../tools/swarm.js';
 import { ToolRegistry } from '../tools/toolRegistry.js';
 import { UseSkillTool } from '../tools/useSkill.js';
 import { WriteFileTool } from '../tools/writeFile.js';
+import { MemorySearchTool } from '../tools/memorySearch.js';
+import { MemorySaveTool } from '../tools/memorySave.js';
+import { MemoryForgetTool } from '../tools/memoryForget.js';
+import type { MemoryService } from '../memory/memoryService.js';
 import { SubagentInstance } from './subagentInstance.js';
 import { SubagentRegistry } from './subagentRegistry.js';
 import type {
@@ -41,6 +45,7 @@ import type {
 
 export interface SubagentManagerConfig {
   workspaceRoot: string;
+  mainWorkspaceRoot?: string;
   defaultProvider?: LLMProviderType;
   defaultModel?: string;
   apiKey?: string;
@@ -83,6 +88,7 @@ export interface SubagentManagerConfig {
     signal?: AbortSignal,
   ) => Promise<{ answers: string[]; customInput?: string }>;
   pluginManager?: import('../plugins/pluginManager.js').WorkflowPluginManager;
+  memoryService?: MemoryService;
 }
 
 export class SubagentManager extends EventEmitter {
@@ -93,6 +99,7 @@ export class SubagentManager extends EventEmitter {
   private executionPromises = new Map<string, Promise<SubagentExecutionResult>>();
   private resumingIds = new Set<string>();
   private workspaceRoot: string;
+  private mainWorkspaceRoot?: string;
   private defaultProvider: LLMProviderType;
   private defaultModel?: string;
   private apiKey?: string;
@@ -110,6 +117,7 @@ export class SubagentManager extends EventEmitter {
   private antigravityMode?: AntigravityExecutionMode;
   private autoApprove: boolean = false;
   private pluginManager?: import('../plugins/pluginManager.js').WorkflowPluginManager;
+  private memoryService?: MemoryService;
   private getExperiencesForPrompt?: (
     query: string,
     workspaceRoot: string,
@@ -141,6 +149,7 @@ export class SubagentManager extends EventEmitter {
   constructor(config: SubagentManagerConfig) {
     super();
     this.workspaceRoot = config.workspaceRoot;
+    this.mainWorkspaceRoot = config.mainWorkspaceRoot;
     this.defaultProvider = config.defaultProvider ?? 'anthropic';
     this.defaultModel = config.defaultModel;
     this.apiKey = config.apiKey;
@@ -159,6 +168,7 @@ export class SubagentManager extends EventEmitter {
     this.requestToolApproval = config.requestToolApproval;
     this.askUserQuestion = config.askUserQuestion;
     this.pluginManager = config.pluginManager;
+    this.memoryService = config.memoryService;
     this.registry = new SubagentRegistry(true);
     if (config.modelTierMap) {
       this.registry.setModelTierMap(config.modelTierMap);
@@ -175,6 +185,14 @@ export class SubagentManager extends EventEmitter {
     this.pluginManager = pluginManager;
   }
 
+  public getMemoryService(): MemoryService | undefined {
+    return this.memoryService;
+  }
+
+  public setMemoryService(memoryService?: MemoryService): void {
+    this.memoryService = memoryService;
+  }
+
   public getRegistry(): SubagentRegistry {
     return this.registry;
   }
@@ -189,6 +207,7 @@ export class SubagentManager extends EventEmitter {
 
   public setWorkspaceRoot(newRoot: string): void {
     this.workspaceRoot = newRoot;
+    this.mainWorkspaceRoot = newRoot;
   }
 
   public setDynamicHarnessEnabled(enabled: boolean): void {
@@ -530,10 +549,20 @@ export class SubagentManager extends EventEmitter {
           const hasExplicitAllowedTools = Array.isArray(definition.allowedTools);
           const skipIntentPruning = hasExplicitAllowedTools && !isDynamicOrSelf;
 
+          const availableToolsForTailor =
+            isDynamicOrSelf && !hasExplicitAllowedTools
+              ? [
+                  ...DynamicSubagentHarness.DEFAULT_AVAILABLE_TOOLS,
+                  'memory_search',
+                  ...(definition.enableSubagentTools ? ['memory_save', 'memory_forget'] : []),
+                ]
+              : undefined;
+
           const tailored = DynamicSubagentHarness.tailor({
             taskPrompt: params.prompt,
             role: effectiveRole,
             baseDefinition: definition,
+            availableTools: availableToolsForTailor,
             experiences,
             skipIntentPruning,
           });
@@ -641,6 +670,7 @@ export class SubagentManager extends EventEmitter {
           model: resolvedModel,
           modelTierMap: params.modelTierMap,
           workspaceRoot: workspace,
+          mainWorkspaceRoot: this.mainWorkspaceRoot || this.workspaceRoot,
           provider,
           toolRegistry: subagentToolRegistry,
           mcpManager: this.mcpManager,
@@ -666,6 +696,7 @@ export class SubagentManager extends EventEmitter {
           initialMessages: resolvedInitialMessages,
           swarmBoardService: params.swarmBoardService,
           getSessionMessages: params.getSessionMessages,
+          memoryService: this.memoryService,
         });
         createdInstance = instance;
 
@@ -1210,6 +1241,17 @@ export class SubagentManager extends EventEmitter {
     // Skills integration
     if (this.skillRegistry && (!allowed || allowed.has('use_skill'))) {
       scopedRegistry.register(new UseSkillTool(this.skillRegistry));
+    }
+
+    // Memory tools
+    if (!allowed || allowed.has('memory_search')) {
+      scopedRegistry.register(new MemorySearchTool());
+    }
+    if ((!allowed && definition.enableSubagentTools) || allowed?.has('memory_save')) {
+      scopedRegistry.register(new MemorySaveTool());
+    }
+    if ((!allowed && definition.enableSubagentTools) || allowed?.has('memory_forget')) {
+      scopedRegistry.register(new MemoryForgetTool());
     }
 
     return scopedRegistry;

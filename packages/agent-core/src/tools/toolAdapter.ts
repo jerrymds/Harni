@@ -95,6 +95,19 @@ function toOptionalBoolean(val: unknown): boolean | undefined {
   return undefined;
 }
 
+function toOptionalStringArray(val: unknown): string[] | undefined {
+  if (Array.isArray(val)) {
+    return val.map((v) => String(v).trim()).filter(Boolean);
+  }
+  if (typeof val === 'string' && val.trim() !== '') {
+    return val
+      .split(',')
+      .map((v) => v.trim())
+      .filter(Boolean);
+  }
+  return undefined;
+}
+
 /**
  * Normalizes tool arguments from `agy` (PascalCase / native schema) or other LLM variants
  * into Harni's canonical camelCase tool parameter schema.
@@ -492,6 +505,90 @@ export function normalizeToolArguments(
       if (Array.isArray(candidates)) {
         args.candidates = candidates;
       }
+      break;
+    }
+
+    case 'memory_search': {
+      const query = firstDefined<string>(args, ['query', 'Query', 'q', 'search']);
+      if (query !== undefined) args.query = String(query);
+
+      const scope = firstDefined<string>(args, ['scope', 'Scope']);
+      if (scope !== undefined) args.scope = String(scope).trim().toLowerCase();
+
+      const category = firstDefined<string>(args, ['category', 'Category']);
+      if (category !== undefined) args.category = String(category).trim().toLowerCase();
+
+      const tags = toOptionalStringArray(firstDefined(args, ['tags', 'Tags']));
+      if (tags !== undefined) args.tags = tags;
+
+      const relatedFile = firstDefined<string>(args, [
+        'relatedFile',
+        'related_file',
+        'RelatedFile',
+        'file',
+      ]);
+      if (relatedFile !== undefined) args.relatedFile = String(relatedFile);
+
+      const pinnedOnly = toOptionalBoolean(
+        firstDefined(args, ['pinnedOnly', 'pinned_only', 'PinnedOnly']),
+      );
+      if (pinnedOnly !== undefined) args.pinnedOnly = pinnedOnly;
+
+      const includeEpisodes = toOptionalBoolean(
+        firstDefined(args, ['includeEpisodes', 'include_episodes', 'IncludeEpisodes']),
+      );
+      if (includeEpisodes !== undefined) args.includeEpisodes = includeEpisodes;
+
+      const limit = toOptionalNumber(firstDefined(args, ['limit', 'Limit']));
+      if (limit !== undefined) args.limit = limit;
+      break;
+    }
+
+    case 'memory_save': {
+      const id = firstDefined<string>(args, ['id', 'Id', 'memoryId', 'memory_id']);
+      if (id !== undefined) args.id = String(id);
+
+      const title = firstDefined<string>(args, ['title', 'Title']);
+      if (title !== undefined) args.title = String(title);
+
+      const content = firstDefined<string>(args, ['content', 'Content', 'body', 'text']);
+      if (content !== undefined) args.content = String(content);
+
+      const scope = firstDefined<string>(args, ['scope', 'Scope']);
+      if (scope !== undefined) args.scope = String(scope).trim().toLowerCase();
+
+      const category = firstDefined<string>(args, ['category', 'Category']);
+      if (category !== undefined) args.category = String(category).trim().toLowerCase();
+
+      const triggerCondition = firstDefined<string>(args, [
+        'triggerCondition',
+        'trigger_condition',
+        'TriggerCondition',
+      ]);
+      if (triggerCondition !== undefined) args.triggerCondition = String(triggerCondition);
+
+      const tags = toOptionalStringArray(firstDefined(args, ['tags', 'Tags']));
+      if (tags !== undefined) args.tags = tags;
+
+      const relatedFiles = toOptionalStringArray(
+        firstDefined(args, ['relatedFiles', 'related_files', 'RelatedFiles', 'files']),
+      );
+      if (relatedFiles !== undefined) args.relatedFiles = relatedFiles;
+
+      const pinned = toOptionalBoolean(firstDefined(args, ['pinned', 'Pinned']));
+      if (pinned !== undefined) args.pinned = pinned;
+
+      const confidence = toOptionalNumber(firstDefined(args, ['confidence', 'Confidence']));
+      if (confidence !== undefined) args.confidence = confidence;
+      break;
+    }
+
+    case 'memory_forget': {
+      const id = firstDefined<string>(args, ['id', 'Id', 'memoryId', 'memory_id']);
+      if (id !== undefined) args.id = String(id);
+
+      const query = firstDefined<string>(args, ['query', 'Query', 'q', 'search']);
+      if (query !== undefined) args.query = String(query);
       break;
     }
   }

@@ -7,6 +7,8 @@ import {
 } from './baseProvider.js';
 import {
   AGY_ACP_SESSION_POOL,
+  AgyAcpTimeoutError,
+  DEFAULT_ACP_TURN_TIMEOUT_MS,
   type AgyAcpSessionPool,
 } from './agyAcpSession.js';
 import {
@@ -76,8 +78,8 @@ export function toAgyAcpModelId(model?: string, depth?: ThinkingDepth): string {
   return composeAntigravityModel(model, depth).replace(/:acp$/i, '');
 }
 
-/** 串流 idle timeout：超過此時間未收到任何資料即視為 ACP 逾時並拋錯 (預設 90 秒) */
-const DEFAULT_IDLE_TIMEOUT_MS = 90_000;
+/** 串流 idle timeout：超過此時間未收到任何資料即視為 ACP 逾時並拋錯 (預設 300 秒) */
+const DEFAULT_IDLE_TIMEOUT_MS = DEFAULT_ACP_TURN_TIMEOUT_MS;
 
 export interface AntigravityProviderOptions extends ProviderOptions {
   authData?: Record<string, unknown>;
@@ -272,38 +274,50 @@ export class AntigravityProvider extends BaseLLMProvider {
     let lastUsage: Partial<TokenUsage> | undefined;
     const toolCalls: Array<{ id: string; name: string; arguments: Record<string, unknown> }> = [];
 
-    for await (const event of session.sendTurn(currentPrompt, {
-      model: acpModelId,
-      timeoutMs: this.idleTimeoutMs,
-      signal,
-      hasActiveInternalToolCalls: bridgeHandle ? () => bridgeHandle.hasActiveCalls() : undefined,
-      onPermissionRequest: this.requestApproval
-        ? async (req) => {
-            return await this.requestApproval!({
-              toolCallId: req.toolCallId,
-              name: req.name,
-              arguments: req.arguments,
-              title: req.title,
-            });
+    try {
+      for await (const event of session.sendTurn(currentPrompt, {
+        model: acpModelId,
+        timeoutMs: this.idleTimeoutMs,
+        signal,
+        hasActiveInternalToolCalls: bridgeHandle ? () => bridgeHandle.hasActiveCalls() : undefined,
+        onPermissionRequest: this.requestApproval
+          ? async (req) => {
+              return await this.requestApproval!({
+                toolCallId: req.toolCallId,
+                name: req.name,
+                arguments: req.arguments,
+                title: req.title,
+              });
+            }
+          : undefined,
+      })) {
+        if (event.type === 'token') {
+          fullText += event.content;
+          onChunk({ type: 'token', content: event.content });
+        } else if (event.type === 'thinking') {
+          fullThinking += event.thought;
+          onChunk({ type: 'thinking', thought: event.thought });
+        } else if (event.type === 'acp_tool') {
+          onChunk(event);
+        } else if (event.type === 'usage') {
+          lastUsage = event.usage;
+          onChunk({ type: 'usage', usage: event.usage });
+        } else if (event.type === 'result') {
+          if (!fullText && event.text) {
+            fullText = event.text;
           }
-        : undefined,
-    })) {
-      if (event.type === 'token') {
-        fullText += event.content;
-        onChunk({ type: 'token', content: event.content });
-      } else if (event.type === 'thinking') {
-        fullThinking += event.thought;
-        onChunk({ type: 'thinking', thought: event.thought });
-      } else if (event.type === 'acp_tool') {
-        onChunk(event);
-      } else if (event.type === 'usage') {
-        lastUsage = event.usage;
-        onChunk({ type: 'usage', usage: event.usage });
-      } else if (event.type === 'result') {
-        if (!fullText && event.text) {
-          fullText = event.text;
         }
       }
+    } catch (err) {
+      if (
+        err instanceof AgyAcpTimeoutError ||
+        (err as Error)?.name === 'TimeoutError' ||
+        (err as Error)?.name === 'AbortError' ||
+        signal?.aborted
+      ) {
+        await this.sessionPool.evictSession(sessionKey).catch(() => {});
+      }
+      throw err;
     }
 
     if (fullText.trim()) {

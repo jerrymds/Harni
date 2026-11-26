@@ -1,4 +1,4 @@
-import type { WorkflowPlugin } from '@harni/types';
+import type { MemoryLearningMode, WorkflowPlugin } from '@harni/types';
 import { WorkflowPluginManager } from './pluginManager.js';
 import { GitWorkspacePlugin, type GitWorkspacePluginOptions } from './gitWorkspacePlugin.js';
 import { RulesAndSkillsPlugin, type RulesAndSkillsPluginOptions } from './rulesAndSkillsPlugin.js';
@@ -53,6 +53,8 @@ export interface DefaultWorkflowPluginsConfig {
   ) => Promise<{ exitCode: number; output: string }>;
   getBaseCustomInstructions?: () => string | undefined;
   experienceManagersByRoot?: Map<string, import('../harness/experienceManager.js').ExperienceManager>;
+  memoryService?: import('../memory/memoryService.js').MemoryService;
+  getMemoryLearningMode?: () => MemoryLearningMode;
 }
 
 export function createDefaultWorkflowPlugins(
@@ -75,6 +77,9 @@ export function createDefaultWorkflowPlugins(
       storageDir: config.storageDir,
       getIsEnabled: config.getExperienceLearningEnabled,
       experienceManagersByRoot: config.experienceManagersByRoot,
+      memoryService: config.memoryService,
+      gitCheckpointService: config.gitCheckpointService,
+      getLearningMode: config.getMemoryLearningMode,
     }),
     new ToolGuardPlugin(),
     new SyntaxDiagnosticsPlugin(),

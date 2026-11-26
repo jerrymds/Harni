@@ -5,12 +5,24 @@ import type {
   AnthropicAuthInfo,
   ChatMessage,
   ChatSession,
+  CreateMemoryInput,
   FileAttachment,
   FileDiff,
   FileNode,
   GitBranchInfo,
   GoogleAuthInfo,
   LLMProviderType,
+  MemoryCategory,
+  MemoryEmbeddingProvider,
+  MemoryEmbeddingPublicConfig,
+  MemoryItem,
+  MemoryLearningMode,
+  MemoryPromoteResult,
+  MemoryPromoteTarget,
+  MemoryScope,
+  MemorySettingsResponse,
+  MemoryStalenessReport,
+  MemoryStats,
   ModelInfo,
   ModelQuotaItem,
   ModelQuotaPool,
@@ -26,6 +38,7 @@ import type {
   ThinkingDepth,
   TokenUsage,
   ToolCallRequest,
+  UpdateMemoryInput,
   WakeupEventInfo,
   WorkspaceFolder,
   WorkspaceInfo,
@@ -39,12 +52,24 @@ export type {
   AnthropicAuthInfo,
   ChatMessage,
   ChatSession,
+  CreateMemoryInput,
   FileAttachment,
   FileDiff,
   FileNode,
   GitBranchInfo,
   GoogleAuthInfo,
   LLMProviderType,
+  MemoryCategory,
+  MemoryEmbeddingProvider,
+  MemoryEmbeddingPublicConfig,
+  MemoryItem,
+  MemoryLearningMode,
+  MemoryPromoteResult,
+  MemoryPromoteTarget,
+  MemoryScope,
+  MemorySettingsResponse,
+  MemoryStalenessReport,
+  MemoryStats,
   ModelInfo,
   OpenAIAuthInfo,
   QuestionPrompt,
@@ -57,6 +82,7 @@ export type {
   ThinkingDepth,
   TokenUsage,
   ToolCallRequest,
+  UpdateMemoryInput,
   WakeupEventInfo,
   WorkspaceFolder,
   WorkspaceInfo,
@@ -266,4 +292,46 @@ export interface AuthSliceActions {
 
 export type AuthSlice = AuthSliceState & AuthSliceActions;
 
-export type AgentStoreState = ChatSlice & WorkspaceSlice & SettingsSlice & AuthSlice;
+export interface MemorySliceState {
+  memories: MemoryItem[];
+  memoryStats: MemoryStats;
+  isLoadingMemories: boolean;
+  memoryError: string | null;
+  memoryLearningMode: MemoryLearningMode;
+  isSavingMemorySettings: boolean;
+  memoryEmbeddingConfig: MemoryEmbeddingPublicConfig;
+  isCheckingStaleness: boolean;
+  isReindexingEmbeddings: boolean;
+  lastStalenessReport: MemoryStalenessReport | null;
+}
+
+export interface MemorySliceActions {
+  fetchMemories: (filters?: {
+    query?: string;
+    scope?: MemoryScope | 'all';
+    category?: MemoryCategory | '';
+    pinnedOnly?: boolean;
+    workspaceRoot?: string;
+  }) => Promise<void>;
+  createMemory: (input: CreateMemoryInput) => Promise<MemoryItem | null>;
+  updateMemory: (id: string, patch: UpdateMemoryInput) => Promise<MemoryItem | null>;
+  deleteMemory: (id: string) => Promise<boolean>;
+  togglePinMemory: (id: string, pinned: boolean) => Promise<MemoryItem | null>;
+  fetchMemorySettings: () => Promise<void>;
+  setMemoryLearningMode: (mode: MemoryLearningMode) => Promise<boolean>;
+  updateMemoryEmbeddingConfig: (config: {
+    enabled: boolean;
+    provider: MemoryEmbeddingProvider;
+    baseURL: string;
+    model: string;
+    apiKey?: string;
+  }) => Promise<boolean>;
+  reindexMemoryEmbeddings: () => Promise<{ indexedCount: number; failedCount: number } | null>;
+  checkMemoryStaleness: () => Promise<MemoryStalenessReport | null>;
+  verifyMemory: (id: string) => Promise<MemoryItem | null>;
+  promoteMemory: (id: string, target: MemoryPromoteTarget) => Promise<MemoryPromoteResult | null>;
+}
+
+export type MemorySlice = MemorySliceState & MemorySliceActions;
+
+export type AgentStoreState = ChatSlice & WorkspaceSlice & SettingsSlice & AuthSlice & MemorySlice;

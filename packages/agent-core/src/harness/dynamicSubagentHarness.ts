@@ -189,6 +189,7 @@ const INTENT_ALLOWED_TOOLS: Record<SubagentTaskIntent, string[]> = {
     'use_skill',
     'ask_question',
     'contrastive_probe',
+    'memory_search',
   ],
   surgical_edit: [
     'read_file',
@@ -198,6 +199,7 @@ const INTENT_ALLOWED_TOOLS: Record<SubagentTaskIntent, string[]> = {
     'write_to_file',
     'list_files',
     'search_files',
+    'memory_search',
   ],
   review_testing: [
     'read_file',
@@ -211,6 +213,7 @@ const INTENT_ALLOWED_TOOLS: Record<SubagentTaskIntent, string[]> = {
     'execute_command',
     'ask_question',
     'contrastive_probe',
+    'memory_search',
   ],
   implementation: [
     'read_file',
@@ -224,6 +227,7 @@ const INTENT_ALLOWED_TOOLS: Record<SubagentTaskIntent, string[]> = {
     'execute_command',
     'use_skill',
     'ask_question',
+    'memory_search',
   ],
   general: [
     'read_file',
@@ -242,6 +246,9 @@ const INTENT_ALLOWED_TOOLS: Record<SubagentTaskIntent, string[]> = {
     'define_subagent',
     'send_message',
     'contrastive_probe',
+    'memory_search',
+    'memory_save',
+    'memory_forget',
   ],
 };
 
@@ -292,6 +299,9 @@ const KNOWN_BUILTIN_TOOLS = new Set([
   'define_subagent',
   'send_message',
   'contrastive_probe',
+  'memory_search',
+  'memory_save',
+  'memory_forget',
 ]);
 
 const WRITE_TOOLS = new Set([

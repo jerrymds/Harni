@@ -31,6 +31,7 @@ import type { McpServerManager } from '../mcp/mcpServerManager.js';
 import { isRateLimitError } from '../utils/rateLimit.js';
 import type { WorkflowPluginManager } from '../plugins/pluginManager.js';
 import type { SwarmBoardService } from '../swarm/swarmBoardService.js';
+import type { MemoryService } from '../memory/memoryService.js';
 import type { SubagentManager } from './subagentManager.js';
 import type { SubagentExecutionResult } from './subagentTypes.js';
 
@@ -45,6 +46,7 @@ export interface SubagentInstanceOptions {
   model?: string;
   modelTierMap?: Partial<Record<SubagentModelTier, string>>;
   workspaceRoot: string;
+  mainWorkspaceRoot?: string;
   provider: BaseLLMProvider;
   toolRegistry: ToolRegistry;
   mcpManager?: McpServerManager;
@@ -91,6 +93,7 @@ export interface SubagentInstanceOptions {
   initialMessages?: ChatMessage[];
   swarmBoardService?: SwarmBoardService;
   getSessionMessages?: () => ChatMessage[];
+  memoryService?: MemoryService;
 }
 
 export class SubagentInstance extends EventEmitter {
@@ -177,6 +180,8 @@ export class SubagentInstance extends EventEmitter {
   private pendingInbox: string[] = [];
   private swarmBoardService?: SwarmBoardService;
   private getSessionMessages?: () => ChatMessage[];
+  private memoryService?: MemoryService;
+  private mainWorkspaceRoot?: string;
 
   constructor(options: SubagentInstanceOptions) {
     super();
@@ -192,8 +197,10 @@ export class SubagentInstance extends EventEmitter {
     this.alias = options.alias;
     this.forkedFrom = options.forkedFrom;
     this.workspaceRoot = options.workspaceRoot;
+    this.mainWorkspaceRoot = options.mainWorkspaceRoot || options.workspaceRoot;
     this.swarmBoardService = options.swarmBoardService;
     this.getSessionMessages = options.getSessionMessages;
+    this.memoryService = options.memoryService;
     this.provider = options.provider;
     this.toolRegistry = options.toolRegistry;
     this.mcpManager = options.mcpManager;
@@ -1285,12 +1292,14 @@ export class SubagentInstance extends EventEmitter {
     const effectiveSignal = options?.signal ?? this.abortController?.signal;
     const execContext: ToolExecutionContext = {
       workspaceRoot: this.workspaceRoot,
+      mainWorkspaceRoot: this.mainWorkspaceRoot || this.workspaceRoot,
       executeTerminalCommand: this.executeTerminalCommand,
       sessionId: this.sessionId,
       taskId: this.id,
       depth: this.depth,
       subagentManager: this.subagentManager,
       swarmBoardService: this.swarmBoardService,
+      memoryService: this.memoryService,
       agentAlias: this.alias || this.id,
       getSessionMessages: this.getSessionMessages,
       resolveForkMessages: (source: string) =>

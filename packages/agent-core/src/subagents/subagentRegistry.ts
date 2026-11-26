@@ -184,7 +184,7 @@ Your goal is to investigate code, discover patterns, understand architecture, an
 - Provide actionable findings, structural summaries, and concrete recommendations.
 - Do NOT attempt to edit files or run non-existent modifying tools.
 - Once you have gathered sufficient information, synthesize your findings and present your complete final report.`,
-      allowedTools: ['read_file', 'list_files', 'search_files', 'ask_question'],
+      allowedTools: ['read_file', 'list_files', 'search_files', 'ask_question', 'memory_search'],
       enableWriteTools: false,
       enableSubagentTools: false,
       enableMcpTools: true,
@@ -211,6 +211,7 @@ Your goal is to implement features, bug fixes, or refactoring as requested by yo
         'search_files',
         'run_command',
         'ask_question',
+        'memory_search',
       ],
       enableWriteTools: true,
       enableSubagentTools: false,
@@ -230,7 +231,14 @@ Your goal is to inspect code quality, run automated tests, identify potential bu
 - Use run_command to run test runners (e.g. vitest, pytest, npm test).
 - Analyze failures carefully, pinpoint the root cause, and provide actionable resolution steps.
 - Summarize your review findings clearly with pass/fail metrics and identified risks.`,
-      allowedTools: ['read_file', 'list_files', 'search_files', 'run_command', 'ask_question'],
+      allowedTools: [
+        'read_file',
+        'list_files',
+        'search_files',
+        'run_command',
+        'ask_question',
+        'memory_search',
+      ],
       enableWriteTools: false,
       enableSubagentTools: false,
       enableMcpTools: false,
@@ -248,7 +256,7 @@ Your goal is to inspect code quality, run automated tests, identify potential bu
 Your goal is to analyze project architecture, evaluate trade-offs, define module interfaces, and produce high-level designs or ADRs.
 - Explore existing abstractions, dependencies, and protocols.
 - Deliver structured architectural blueprints with clear diagrams, contracts, and component responsibilities.`,
-      allowedTools: ['read_file', 'list_files', 'search_files', 'ask_question'],
+      allowedTools: ['read_file', 'list_files', 'search_files', 'ask_question', 'memory_search'],
       enableWriteTools: false,
       enableSubagentTools: false,
       enableMcpTools: false,

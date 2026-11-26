@@ -14,12 +14,18 @@ import { ToolRegistry } from './tools/toolRegistry.js';
 import { SkillRegistry } from './skills/skillRegistry.js';
 import { McpServerManager } from './mcp/mcpServerManager.js';
 import { SubagentManager } from './subagents/subagentManager.js';
+import { SubagentRegistry } from './subagents/subagentRegistry.js';
 import { SchedulerService } from './scheduler/schedulerService.js';
 import { SwarmBoardService } from './swarm/swarmBoardService.js';
 import { AutoTestRunner } from './testing/autoTestRunner.js';
 import { GitCheckpointService } from './git/gitCheckpointService.js';
 import { ExperienceManager } from './harness/experienceManager.js';
 import { ContrastiveProbeRunner } from './harness/contrastiveProbeRunner.js';
+import { MemoryService } from './memory/memoryService.js';
+import { MemoryReflector, type ReflectionLlmCaller } from './memory/memoryReflector.js';
+import { MemoryCompactionFlusher } from './memory/memoryCompactionFlusher.js';
+import { MemoryStalenessChecker } from './memory/memoryStaleness.js';
+import { MemoryPromoter } from './memory/memoryPromoter.js';
 import { normalizeAgentMode } from '@harni/types';
 import type { ToolExecutionContext } from './tools/baseTool.js';
 import type {
@@ -32,11 +38,19 @@ import type {
   CheckpointInfo,
   ContrastiveProbeParams,
   ContrastiveProbeResult,
+  EpisodicRecallItem,
   FileDiff,
   GitBranchesResponse,
   GitBranchSwitchResult,
   HarnessExperience,
   LLMProviderType,
+  MemoryEmbeddingConfig,
+  MemoryEmbeddingPublicConfig,
+  MemoryItem,
+  MemoryLearningMode,
+  MemoryPromoteResult,
+  MemoryPromoteTarget,
+  MemoryStalenessReport,
   ServerToClientEvents,
   SubagentModelTier,
   SubagentStatus,
@@ -89,6 +103,10 @@ export interface AgentEngineConfig {
   dynamicHarnessEnabled?: boolean;
   antigravityMode?: AntigravityExecutionMode;
   pluginManager?: WorkflowPluginManager;
+  memoryService?: MemoryService;
+  memoryDbPath?: string;
+  memoryLearningMode?: MemoryLearningMode;
+  reflectionLlmCaller?: ReflectionLlmCaller;
 }
 
 interface WakeupEvent {
@@ -140,6 +158,7 @@ interface SessionTask {
   wakeupQueue: WakeupEvent[];
   isLoopRunning: boolean;
   lastProvider?: BaseLLMProvider;
+  usingCustomProvider?: boolean;
 }
 
 export class AgentCoreEngine extends EventEmitter {
@@ -165,6 +184,11 @@ export class AgentCoreEngine extends EventEmitter {
   private mcpEnabled: boolean = false;
   private mcpServers?: Record<string, McpServerConfig>;
   private pluginManager: WorkflowPluginManager;
+  private memoryService?: MemoryService;
+  private _memoryLearningMode: MemoryLearningMode = 'auto';
+  private reflectionLlmCaller?: ReflectionLlmCaller;
+  private memoryReflector?: MemoryReflector;
+  private compactionFlusher?: MemoryCompactionFlusher;
 
   public autoApprove: boolean = false;
 
@@ -286,6 +310,22 @@ export class AgentCoreEngine extends EventEmitter {
     this.dynamicHarnessEnabled = config.dynamicHarnessEnabled ?? true;
     this._experienceLearningEnabled = config.experienceLearningEnabled ?? false;
     this.experienceStorageDir = config.experienceStorageDir;
+    this._memoryLearningMode = config.memoryLearningMode ?? 'auto';
+    this.reflectionLlmCaller = config.reflectionLlmCaller;
+
+    if (config.memoryService) {
+      this.memoryService = config.memoryService;
+    } else if (config.memoryDbPath) {
+      this.memoryService = new MemoryService({ dbPath: config.memoryDbPath });
+    }
+
+    if (this.memoryService) {
+      this.memoryReflector = new MemoryReflector(this.memoryService);
+      this.compactionFlusher = new MemoryCompactionFlusher(
+        this.memoryService,
+        this.memoryReflector,
+      );
+    }
 
     this.gitCheckpointService = new GitCheckpointService();
     this.skillRegistry = new SkillRegistry(true);
@@ -298,6 +338,7 @@ export class AgentCoreEngine extends EventEmitter {
 
     this.subagentManager = new SubagentManager({
       workspaceRoot: config.workspaceRoot,
+      mainWorkspaceRoot: config.workspaceRoot,
       defaultProvider: this.defaultProvider,
       defaultModel: this.defaultModel,
       apiKey: this.apiKey,
@@ -312,6 +353,7 @@ export class AgentCoreEngine extends EventEmitter {
       skillRegistry: this.skillRegistry,
       gitCheckpointService: this.gitCheckpointService,
       pluginManager: this.pluginManager,
+      memoryService: this.memoryService,
       requestToolApproval: (sessionId, request, signal) =>
         this.handleSubagentToolApproval(sessionId, request, signal),
       askUserQuestion: (sessionId, params, signal) =>
@@ -323,6 +365,10 @@ export class AgentCoreEngine extends EventEmitter {
           sessionTask?.mainWorkspaceRoot ??
           wsRoot ??
           this.workspaceRoot;
+        if (this.memoryService) {
+          const { pinned, relevant } = this.memoryService.getPromptMemories(targetRoot, query);
+          return this.memoryService.toHarnessExperiences([...pinned, ...relevant]);
+        }
         const mgr =
           this.getExperienceManagerForRoot(targetRoot) ??
           this.experienceManager;
@@ -348,6 +394,8 @@ export class AgentCoreEngine extends EventEmitter {
         executeTerminalCommand: this.executeTerminalCommand,
         getBaseCustomInstructions: () => this.customInstructions,
         experienceManagersByRoot: this.experienceManagersByRoot,
+        memoryService: this.memoryService,
+        getMemoryLearningMode: () => this._memoryLearningMode,
       });
       for (const p of defaultPlugins) {
         this.pluginManager.register(p);
@@ -439,11 +487,144 @@ export class AgentCoreEngine extends EventEmitter {
     return mgr;
   }
 
+  private createFastLlmCaller(
+    sessionTask: SessionTask,
+    provider?: BaseLLMProvider,
+  ): ReflectionLlmCaller | undefined {
+    if (this.reflectionLlmCaller) {
+      return this.reflectionLlmCaller;
+    }
+    if (sessionTask.usingCustomProvider || !provider) {
+      return undefined;
+    }
+
+    return async (prompt: string, systemPrompt: string): Promise<string> => {
+      const fastModel = SubagentRegistry.resolveModel({
+        explicitModel: 'fast',
+        provider: sessionTask.taskState.provider,
+        parentModel: sessionTask.taskState.model,
+        customTierMap: sessionTask.modelTierMap,
+      });
+
+      const fastProvider = ProviderFactory.create(sessionTask.taskState.provider, {
+        apiKey: provider.getApiKey() || this.apiKey,
+        baseURL: provider.getBaseURL() || this.baseURL,
+        model: fastModel,
+        thinkingDepth: 'low',
+        maxTokens: 2048,
+        antigravityMode: 'direct',
+        anthropicOAuth: sessionTask.anthropicOAuth,
+        openaiOAuth: sessionTask.openaiOAuth,
+        openaiAccountId: sessionTask.openaiAccountId,
+        workspaceRoot: sessionTask.workspaceRoot,
+      });
+
+      const timeoutController = new AbortController();
+      const timer = setTimeout(() => timeoutController.abort(), 25_000);
+      const taskSignal = sessionTask.abortController?.signal;
+      const onTaskAbort = () => timeoutController.abort();
+
+      if (taskSignal?.aborted) {
+        timeoutController.abort();
+      } else {
+        taskSignal?.addEventListener('abort', onTaskAbort, { once: true });
+      }
+
+      try {
+        const comp = await fastProvider.streamCompletion(
+          [
+            {
+              id: `msg_fast_${Date.now()}`,
+              role: 'user',
+              content: prompt,
+              timestamp: Date.now(),
+            },
+          ],
+          systemPrompt,
+          [],
+          () => {},
+          timeoutController.signal,
+        );
+        return comp.text;
+      } finally {
+        clearTimeout(timer);
+        taskSignal?.removeEventListener('abort', onTaskAbort);
+      }
+    };
+  }
+
+  private recordApprovalRejectionFeedback(
+    sessionTask: SessionTask,
+    toolName: string,
+    args: Record<string, unknown>,
+    feedback?: string,
+    signal?: AbortSignal,
+    provider?: BaseLLMProvider,
+  ): void {
+    const trimmed = feedback?.trim();
+    if (
+      !trimmed ||
+      trimmed === 'Task cancelled by user' ||
+      trimmed === 'Superseded by new prompt'
+    ) {
+      return;
+    }
+    const expPlugin = this.pluginManager.getPlugin<ExperienceLearningPlugin>(
+      'harni.experience-learning',
+    );
+    if (!expPlugin) return;
+    expPlugin.recordApprovalFeedback(
+      this.createPluginContext(sessionTask, signal, provider),
+      {
+        toolName,
+        argumentsSummary: JSON.stringify(args ?? {}).slice(0, 300),
+        feedback: trimmed,
+      },
+    );
+  }
+
+  private bindCompactionFlusher(sessionTask: SessionTask): void {
+    if (!this.compactionFlusher) {
+      sessionTask.contextManager.setOnMessagesPruned(undefined);
+      return;
+    }
+    const flusher = this.compactionFlusher;
+    sessionTask.contextManager.setOnMessagesPruned((prunedMessages) => {
+      if (!this.experienceLearningEnabled) return;
+      const targetRoot = sessionTask.mainWorkspaceRoot || sessionTask.workspaceRoot;
+      const llmCaller = this.createFastLlmCaller(sessionTask, sessionTask.lastProvider);
+      flusher.enqueue({
+        sessionId: sessionTask.sessionId,
+        workspaceRoot: targetRoot,
+        prunedMessages,
+        mode: this._memoryLearningMode,
+        llmCaller,
+        onLearned: (result) => {
+          if (result.learnedMemories.length > 0) {
+            this.emitEvent('memory:learned', {
+              sessionId: sessionTask.sessionId,
+              taskId: sessionTask.taskState.id,
+              summary: result.summary,
+              memories: result.learnedMemories.map((m) => ({
+                id: m.id,
+                title: m.title,
+                category: m.category,
+                scope: m.scope,
+                source: m.source,
+              })),
+            });
+          }
+        },
+      });
+    });
+  }
+
   private createPluginContext(
     sessionTask: SessionTask,
     signal?: AbortSignal,
     provider?: BaseLLMProvider,
   ): WorkflowPluginContext {
+    const fastLlmCaller = this.createFastLlmCaller(sessionTask, provider);
     return {
       sessionId: sessionTask.sessionId,
       taskId: sessionTask.taskState.id,
@@ -519,17 +700,38 @@ export class AgentCoreEngine extends EventEmitter {
         );
         return comp.text;
       },
+      ...(fastLlmCaller
+        ? {
+            invokeFastLLM: (prompt: string, systemPrompt?: string): Promise<string> =>
+              fastLlmCaller(
+                prompt,
+                systemPrompt ||
+                  'You are a concise, accurate memory extraction and consolidation assistant.',
+              ),
+          }
+        : {}),
       requestToolApproval: async (toolCall: import('@harni/types').ToolCall) => {
         if (this.autoApprove) {
           return { approved: true };
         }
         this.setStatus(sessionTask, 'waiting_approval');
-        return new Promise<{ approved: boolean; feedback?: string }>((resolve) => {
+        const res = await new Promise<{ approved: boolean; feedback?: string }>((resolve) => {
           sessionTask.pendingApproval = {
             toolCallId: toolCall.id,
             resolve: (approved, feedback) => resolve({ approved, feedback }),
           };
         });
+        if (!res.approved) {
+          this.recordApprovalRejectionFeedback(
+            sessionTask,
+            toolCall.name,
+            toolCall.arguments,
+            res.feedback,
+            signal,
+            provider,
+          );
+        }
+        return res;
       },
       notifyCodeModified: (filePath?: string) => {
         sessionTask.codeModified = true;
@@ -621,6 +823,103 @@ export class AgentCoreEngine extends EventEmitter {
 
   public getSwarmBoardService(): SwarmBoardService {
     return this.swarmBoardService;
+  }
+
+  public getMemoryService(): MemoryService | undefined {
+    return this.memoryService;
+  }
+
+  public getMemoryLearningMode(): MemoryLearningMode {
+    return this._memoryLearningMode;
+  }
+
+  public setMemoryLearningMode(mode: MemoryLearningMode): void {
+    this._memoryLearningMode = mode;
+  }
+
+  public async checkMemoryStaleness(
+    workspaceRoot?: string,
+  ): Promise<MemoryStalenessReport> {
+    if (!this.memoryService) {
+      return {
+        checkedCount: 0,
+        staleCount: 0,
+        verifiedCount: 0,
+        staleIds: [],
+      };
+    }
+    const checker = new MemoryStalenessChecker(
+      this.memoryService,
+      this.gitCheckpointService,
+    );
+    return checker.checkWorkspaceStaleness(workspaceRoot || this.workspaceRoot);
+  }
+
+  public async verifyMemory(
+    id: string,
+    workspaceRoot?: string,
+  ): Promise<MemoryItem | null> {
+    if (!this.memoryService) {
+      return null;
+    }
+    const checker = new MemoryStalenessChecker(
+      this.memoryService,
+      this.gitCheckpointService,
+    );
+    return checker.verifyMemory(id, workspaceRoot || this.workspaceRoot);
+  }
+
+  public async promoteMemory(
+    id: string,
+    target: MemoryPromoteTarget,
+    workspaceRoot?: string,
+  ): Promise<MemoryPromoteResult> {
+    if (!this.memoryService) {
+      throw new Error('MemoryService is not initialized.');
+    }
+    const promoter = new MemoryPromoter(this.memoryService, this.skillRegistry);
+    return promoter.promote(id, target, workspaceRoot || this.workspaceRoot);
+  }
+
+  public getMemoryEmbeddingConfig(): MemoryEmbeddingPublicConfig {
+    if (!this.memoryService) {
+      return {
+        enabled: false,
+        provider: 'openai',
+        baseURL: '',
+        model: '',
+        hasApiKey: false,
+      };
+    }
+    return this.memoryService.getEmbeddingPublicConfig();
+  }
+
+  public setMemoryEmbeddingConfig(config: MemoryEmbeddingConfig): void {
+    this.memoryService?.setEmbeddingConfig(config);
+  }
+
+  public async reindexMemoryEmbeddings(
+    workspaceRoot?: string,
+  ): Promise<{ indexedCount: number; failedCount: number }> {
+    if (!this.memoryService) {
+      return { indexedCount: 0, failedCount: 0 };
+    }
+    return this.memoryService.reindexEmbeddings(workspaceRoot || this.workspaceRoot);
+  }
+
+  public searchMemoryEpisodes(options: {
+    query: string;
+    workspaceRoot?: string;
+    excludeSessionId?: string;
+    limit?: number;
+  }): EpisodicRecallItem[] {
+    if (!this.memoryService) {
+      return [];
+    }
+    return this.memoryService.searchEpisodes({
+      ...options,
+      workspaceRoot: options.workspaceRoot ?? this.workspaceRoot,
+    });
   }
 
   public getActiveWorktreePaths(): string[] {
@@ -908,6 +1207,7 @@ export class AgentCoreEngine extends EventEmitter {
   /** Release engine resources: cancel tasks and shut down MCP child processes. */
   public async dispose(): Promise<void> {
     this.cancelTask();
+    this.compactionFlusher?.clearSession();
     this.schedulerService.dispose();
     this.swarmBoardService.dispose();
     await this.pluginManager.runDispose();
@@ -923,6 +1223,7 @@ export class AgentCoreEngine extends EventEmitter {
     void this.pluginManager.runSessionReset(sessionId);
     this.subagentManager.clearSessionSubagents(sessionId);
     if (sessionId) {
+      this.compactionFlusher?.clearSession(sessionId);
       HARNI_ACP_MCP_BRIDGE.unregisterBySessionId(sessionId);
       void AGY_ACP_SESSION_POOL.evictBySessionId(sessionId);
       this.cancelTask(sessionId);
@@ -938,6 +1239,7 @@ export class AgentCoreEngine extends EventEmitter {
         this.tasksBySession.delete(sessionId);
       }
     } else {
+      this.compactionFlusher?.clearSession();
       void HARNI_ACP_MCP_BRIDGE.close();
       void AGY_ACP_SESSION_POOL.shutdown();
       this.cancelTask();
@@ -1074,6 +1376,7 @@ export class AgentCoreEngine extends EventEmitter {
         pluginStates: new Map<string, unknown>(),
         wakeupQueue: [],
         isLoopRunning: false,
+        usingCustomProvider: Boolean(options.customProvider),
         autoTestConfig: {
           enabled: effectiveAutoTest,
           testCommand: effectiveTestCommand,
@@ -1121,6 +1424,7 @@ export class AgentCoreEngine extends EventEmitter {
       sessionTask.anthropicOAuth = options.anthropicOAuth;
       sessionTask.openaiOAuth = options.openaiOAuth;
       sessionTask.openaiAccountId = options.openaiAccountId;
+      sessionTask.usingCustomProvider = Boolean(options.customProvider);
       sessionTask.pluginStates = new Map<string, unknown>();
       sessionTask.autoTestConfig = {
         enabled: effectiveAutoTest,
@@ -1128,6 +1432,8 @@ export class AgentCoreEngine extends EventEmitter {
         maxRetries: effectiveMaxTestRetries,
       };
     }
+
+    this.bindCompactionFlusher(sessionTask);
 
     if (options.resetContext) {
       await this.pluginManager.runSessionReset(sessionId);
@@ -1317,12 +1623,23 @@ export class AgentCoreEngine extends EventEmitter {
             requiresApproval: true,
           };
           this.emitEvent('tool:request', { ...toolCallRequest, sessionId, taskId: sessionTask.taskState.id });
-          return new Promise<{ approved: boolean; feedback?: string }>((resolve) => {
+          const res = await new Promise<{ approved: boolean; feedback?: string }>((resolve) => {
             sessionTask.pendingApproval = {
               toolCallId: req.toolCallId,
               resolve: (approved, feedback) => resolve({ approved, feedback }),
             };
           });
+          if (!res.approved) {
+            this.recordApprovalRejectionFeedback(
+              sessionTask,
+              req.name,
+              req.arguments,
+              res.feedback,
+              sessionTask.abortController?.signal,
+              sessionTask.lastProvider,
+            );
+          }
+          return res;
         },
       });
     }
@@ -1549,6 +1866,7 @@ export class AgentCoreEngine extends EventEmitter {
     if (expPlugin) {
       await expPlugin.awaitPendingSaves(sessionId);
     }
+    await this.compactionFlusher?.awaitPending(sessionId);
   }
 
   private async executeAcpBridgedToolCall(
@@ -1611,6 +1929,7 @@ export class AgentCoreEngine extends EventEmitter {
 
     const execContext: ToolExecutionContext = {
       workspaceRoot: sessionTask.workspaceRoot,
+      mainWorkspaceRoot: sessionTask.mainWorkspaceRoot || this.workspaceRoot,
       sessionId: sessionTask.sessionId,
       taskId: sessionTask.taskState.id,
       depth: 0,
@@ -1625,6 +1944,7 @@ export class AgentCoreEngine extends EventEmitter {
       subagentManager: this.subagentManager,
       schedulerService: this.schedulerService,
       swarmBoardService: this.swarmBoardService,
+      memoryService: this.memoryService,
       getSessionMessages: () => sessionTask.contextManager.getMessages(),
       resolveForkMessages: (source: string) =>
         this.subagentManager.resolveForkMessages(
@@ -1675,6 +1995,20 @@ export class AgentCoreEngine extends EventEmitter {
 
         sessionTask.pendingQuestion = null;
         this.setStatus(sessionTask, 'executing_tool');
+        if (
+          !effectiveSignal?.aborted &&
+          answer.customInput !== 'Task cancelled by user' &&
+          (answer.answers.length > 0 || Boolean(answer.customInput?.trim()))
+        ) {
+          const expPlugin = this.pluginManager.getPlugin<ExperienceLearningPlugin>(
+            'harni.experience-learning',
+          );
+          expPlugin?.recordQuestionDecision(pluginCtx, {
+            question: params.question,
+            answers: answer.answers,
+            customInput: answer.customInput?.trim() || undefined,
+          });
+        }
         return answer;
       },
       runContrastiveProbe: async (probeParams: ContrastiveProbeParams): Promise<ContrastiveProbeResult> => {

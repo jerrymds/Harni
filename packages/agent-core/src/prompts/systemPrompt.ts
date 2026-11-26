@@ -54,6 +54,16 @@ export class SystemPromptBuilder {
       sections.push(this.getToolsSection(tools));
     }
 
+    const hasMemoryTools = tools.some(
+      (t) => t.name === 'memory_search' || t.name === 'memory_save',
+    );
+    if (hasMemoryTools) {
+      sections.push(`==== LONG-TERM MEMORY GUIDELINES ====
+- Use \`memory_search\` to check stored user preferences, architectural decisions, workspace facts, and known pitfalls before making assumptions or repeating past errors.
+- Use \`memory_save\` when the user states a lasting preference (\`scope: "global"\`) or when you uncover an important project convention, decision, or non-obvious pitfall (\`scope: "workspace"\`). Never store secrets, API keys, or tokens.
+- Use \`memory_forget\` with an explicit \`id\` to remove outdated or incorrect memories (search with \`query\` first if you need to look up candidate IDs).`);
+    }
+
     // 5. Hierarchical Multi-Agent Orchestration Section
     const hasSubagentTool = tools.some((t) => t.name === 'invoke_subagent');
     const effectiveStrictOrchestration = !isSubagent && Boolean(strictOrchestration) && hasSubagentTool;

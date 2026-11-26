@@ -39,6 +39,14 @@ export class Router {
     this.add('POST', path, handler);
   }
 
+  public put(path: string, handler: RouteHandler): void {
+    this.add('PUT', path, handler);
+  }
+
+  public patch(path: string, handler: RouteHandler): void {
+    this.add('PATCH', path, handler);
+  }
+
   public delete(path: string, handler: RouteHandler): void {
     this.add('DELETE', path, handler);
   }

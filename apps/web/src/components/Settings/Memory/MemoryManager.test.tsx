@@ -1,0 +1,753 @@
+import React from 'react';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import type {
+  MemoryItem,
+  MemoryListResponse,
+  MemoryPromoteResult,
+  MemoryStalenessReport,
+} from '@harni/types';
+import { MemoryManager } from './MemoryManager.js';
+import { useAgentStore } from '../../../store/useAgentStore.js';
+
+const MOCK_MEMORIES: MemoryItem[] = [
+  {
+    id: 'mem_global_1',
+    scope: 'global',
+    category: 'preference',
+    title: 'Always use ESM .js extensions',
+    content: 'Use .js extensions on relative TypeScript imports.',
+    tags: ['typescript', 'esm'],
+    relatedFiles: ['tsconfig.json'],
+    pinned: true,
+    confidence: 0.95,
+    source: 'explicit_tool',
+    accessCount: 4,
+    createdAt: 1700000000000,
+    updatedAt: 1700000100000,
+  },
+  {
+    id: 'mem_ws_1',
+    scope: 'workspace',
+    workspaceRoot: '/repo/harni',
+    workspaceKey: 'abc123',
+    category: 'pitfall',
+    title: 'SQLite cleanup on Windows',
+    content: 'Close DB connections before deleting temp directories.',
+    triggerCondition: 'When Vitest cleanup fails with EBUSY',
+    tags: ['sqlite', 'windows'],
+    relatedFiles: ['apps/server/src/services/dbService.ts'],
+    pinned: false,
+    confidence: 0.9,
+    source: 'user_ui',
+    accessCount: 2,
+    createdAt: 1700000000000,
+    updatedAt: 1700000200000,
+  },
+];
+
+const MOCK_LIST_RESPONSE: MemoryListResponse = {
+  memories: MOCK_MEMORIES,
+  total: 2,
+  stats: {
+    total: 2,
+    globalCount: 1,
+    workspaceCount: 1,
+    pinnedCount: 1,
+  },
+};
+
+const originalActions = {
+  fetchMemories: useAgentStore.getState().fetchMemories,
+  createMemory: useAgentStore.getState().createMemory,
+  updateMemory: useAgentStore.getState().updateMemory,
+  deleteMemory: useAgentStore.getState().deleteMemory,
+  togglePinMemory: useAgentStore.getState().togglePinMemory,
+  fetchMemorySettings: useAgentStore.getState().fetchMemorySettings,
+  setMemoryLearningMode: useAgentStore.getState().setMemoryLearningMode,
+  updateMemoryEmbeddingConfig: useAgentStore.getState().updateMemoryEmbeddingConfig,
+  reindexMemoryEmbeddings: useAgentStore.getState().reindexMemoryEmbeddings,
+  checkMemoryStaleness: useAgentStore.getState().checkMemoryStaleness,
+  verifyMemory: useAgentStore.getState().verifyMemory,
+  promoteMemory: useAgentStore.getState().promoteMemory,
+};
+
+const DEFAULT_EMBEDDING_CONFIG = {
+  enabled: false,
+  provider: 'ollama' as const,
+  baseURL: 'http://127.0.0.1:11434/v1',
+  model: 'nomic-embed-text',
+  hasApiKey: false,
+};
+
+const initialFolders = useAgentStore.getState().folders;
+const initialActiveFolderId = useAgentStore.getState().activeFolderId;
+const initialWorkspaceInfo = useAgentStore.getState().workspaceInfo;
+
+function getUrlString(input: RequestInfo | URL): string {
+  if (typeof input === 'string') return input;
+  if (input instanceof Request) return input.url;
+  return String(input);
+}
+
+function isMemorySettingsUrl(input: RequestInfo | URL): boolean {
+  return getUrlString(input).includes('/api/memories/settings');
+}
+
+describe('MemoryManager', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.restoreAllMocks();
+    useAgentStore.setState({
+      ...originalActions,
+      memories: [],
+      memoryStats: { total: 0, globalCount: 0, workspaceCount: 0, pinnedCount: 0 },
+      isLoadingMemories: false,
+      memoryError: null,
+      memoryLearningMode: 'auto',
+      isSavingMemorySettings: false,
+      memoryEmbeddingConfig: { ...DEFAULT_EMBEDDING_CONFIG },
+      isCheckingStaleness: false,
+      isReindexingEmbeddings: false,
+      lastStalenessReport: null,
+      folders: [
+        {
+          id: 'folder_repo',
+          name: 'Harni',
+          path: '/repo/harni',
+          createdAt: 1700000000000,
+        },
+      ],
+      activeFolderId: 'folder_repo',
+      workspaceInfo: null,
+    });
+  });
+
+  afterEach(() => {
+    useAgentStore.setState({
+      ...originalActions,
+      memories: [],
+      memoryStats: { total: 0, globalCount: 0, workspaceCount: 0, pinnedCount: 0 },
+      isLoadingMemories: false,
+      memoryError: null,
+      memoryLearningMode: 'auto',
+      isSavingMemorySettings: false,
+      memoryEmbeddingConfig: { ...DEFAULT_EMBEDDING_CONFIG },
+      isCheckingStaleness: false,
+      isReindexingEmbeddings: false,
+      lastStalenessReport: null,
+      folders: initialFolders,
+      activeFolderId: initialActiveFolderId,
+      workspaceInfo: initialWorkspaceInfo,
+    });
+    vi.restoreAllMocks();
+  });
+
+  it('renders memory list and summary stats from GET /api/memories', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      if (isMemorySettingsUrl(input)) {
+        return new Response(JSON.stringify({ learningMode: 'auto' }), { status: 200 });
+      }
+      return new Response(JSON.stringify(MOCK_LIST_RESPONSE), { status: 200 });
+    });
+
+    render(<MemoryManager />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Always use ESM .js extensions')).toBeInTheDocument();
+    });
+
+    expect(screen.getByText('SQLite cleanup on Windows')).toBeInTheDocument();
+    expect(screen.getByText('總計 2')).toBeInTheDocument();
+    expect(screen.getByText('全域 1')).toBeInTheDocument();
+    expect(screen.getByText('工作區 1')).toBeInTheDocument();
+    expect(screen.getByText('已釘選 1')).toBeInTheDocument();
+
+    expect(screen.getByText('Agent 記住')).toBeInTheDocument();
+    expect(screen.getByText('手動建立')).toBeInTheDocument();
+    expect(screen.getByText('命中 4 次')).toBeInTheDocument();
+    expect(screen.getByText('命中 2 次')).toBeInTheDocument();
+    expect(screen.getByText('When Vitest cleanup fails with EBUSY')).toBeInTheDocument();
+  });
+
+  it('filters by scope, category, search query, and pinnedOnly via GET /api/memories query params', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      if (isMemorySettingsUrl(input)) {
+        return new Response(JSON.stringify({ learningMode: 'auto' }), { status: 200 });
+      }
+      return new Response(JSON.stringify(MOCK_LIST_RESPONSE), { status: 200 });
+    });
+
+    const getMemoryCalls = () =>
+      fetchSpy.mock.calls.filter(([input]) => !isMemorySettingsUrl(input));
+
+    render(<MemoryManager />);
+
+    await waitFor(() => {
+      expect(getMemoryCalls()).toHaveLength(1);
+    });
+
+    // 1. Scope pill -> 工作區
+    fireEvent.click(screen.getByRole('button', { name: '工作區' }));
+    await waitFor(() => {
+      const memoryCalls = getMemoryCalls();
+      const lastCall = memoryCalls[memoryCalls.length - 1];
+      const url = new URL(getUrlString(lastCall![0]));
+      expect(url.pathname).toBe('/api/memories');
+      expect(url.searchParams.get('scope')).toBe('workspace');
+      expect(url.searchParams.get('workspaceRoot')).toBe('/repo/harni');
+    });
+
+    // 2. Category select -> pitfall
+    fireEvent.change(screen.getByLabelText('分類篩選'), { target: { value: 'pitfall' } });
+    await waitFor(() => {
+      const memoryCalls = getMemoryCalls();
+      const lastCall = memoryCalls[memoryCalls.length - 1];
+      const url = new URL(getUrlString(lastCall![0]));
+      expect(url.searchParams.get('category')).toBe('pitfall');
+    });
+
+    // 3. Search input -> sqlite
+    fireEvent.change(
+      screen.getByPlaceholderText('搜尋記憶標題、內容、標籤或關聯檔案...'),
+      { target: { value: 'sqlite' } },
+    );
+    await waitFor(() => {
+      const memoryCalls = getMemoryCalls();
+      const lastCall = memoryCalls[memoryCalls.length - 1];
+      const url = new URL(getUrlString(lastCall![0]));
+      expect(url.searchParams.get('q')).toBe('sqlite');
+    });
+
+    // 4. Pinned toggle -> pinned=true
+    fireEvent.click(screen.getByRole('button', { name: /僅釘選/ }));
+    await waitFor(() => {
+      const memoryCalls = getMemoryCalls();
+      const lastCall = memoryCalls[memoryCalls.length - 1];
+      const url = new URL(getUrlString(lastCall![0]));
+      expect(url.searchParams.get('pinned')).toBe('true');
+    });
+  });
+
+  it('creates a new memory via POST /api/memories and updates list and stats', async () => {
+    const createdMemory: MemoryItem = {
+      id: 'mem_created_1',
+      scope: 'workspace',
+      workspaceRoot: '/repo/harni',
+      category: 'decision',
+      title: 'Use FTS5 unicode61 tokenizer',
+      content: 'Tokenize CJK bigrams for Chinese search.',
+      triggerCondition: 'Modifying memory search',
+      tags: ['fts5', 'search'],
+      relatedFiles: ['packages/agent-core/src/memory/memoryTokenizer.ts'],
+      pinned: true,
+      confidence: 0.9,
+      source: 'user_ui',
+      accessCount: 0,
+      createdAt: 1700000300000,
+      updatedAt: 1700000300000,
+    };
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (isMemorySettingsUrl(input)) {
+        return new Response(JSON.stringify({ learningMode: 'auto' }), { status: 200 });
+      }
+      const url = getUrlString(input);
+      if (init?.method === 'POST' && url.endsWith('/api/memories')) {
+        return new Response(JSON.stringify({ memory: createdMemory }), { status: 201 });
+      }
+      return new Response(JSON.stringify(MOCK_LIST_RESPONSE), { status: 200 });
+    });
+
+    render(<MemoryManager />);
+    await waitFor(() => {
+      expect(screen.getByText('Always use ESM .js extensions')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /\+ 新增記憶/ }));
+    fireEvent.change(screen.getByLabelText('標題 *'), {
+      target: { value: 'Use FTS5 unicode61 tokenizer' },
+    });
+    fireEvent.change(screen.getByLabelText('分類 (Category)'), {
+      target: { value: 'decision' },
+    });
+    fireEvent.change(screen.getByLabelText('記憶內容 *'), {
+      target: { value: 'Tokenize CJK bigrams for Chinese search.' },
+    });
+    fireEvent.change(screen.getByLabelText('觸發條件 (選填)'), {
+      target: { value: 'Modifying memory search' },
+    });
+    fireEvent.change(screen.getByLabelText('標籤 (逗號分隔)'), {
+      target: { value: 'fts5, search' },
+    });
+    fireEvent.change(screen.getByLabelText('關聯檔案 (逗號分隔)'), {
+      target: { value: 'packages/agent-core/src/memory/memoryTokenizer.ts' },
+    });
+    fireEvent.click(screen.getByLabelText(/釘選此記憶/));
+
+    fireEvent.click(screen.getByRole('button', { name: '建立記憶' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Use FTS5 unicode61 tokenizer')).toBeInTheDocument();
+    });
+
+    const postCall = fetchSpy.mock.calls.find((c) => c[1]?.method === 'POST');
+    expect(postCall).toBeDefined();
+    const sentBody = JSON.parse(String(postCall![1]?.body));
+    expect(sentBody).toMatchObject({
+      scope: 'workspace',
+      workspaceRoot: '/repo/harni',
+      category: 'decision',
+      title: 'Use FTS5 unicode61 tokenizer',
+      content: 'Tokenize CJK bigrams for Chinese search.',
+      triggerCondition: 'Modifying memory search',
+      tags: ['fts5', 'search'],
+      relatedFiles: ['packages/agent-core/src/memory/memoryTokenizer.ts'],
+      pinned: true,
+    });
+
+    expect(screen.getByText('總計 3')).toBeInTheDocument();
+    expect(screen.getByText('工作區 2')).toBeInTheDocument();
+    expect(screen.getByText('已釘選 2')).toBeInTheDocument();
+  });
+
+  it('edits a memory and toggles pin via PATCH /api/memories/:id', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (isMemorySettingsUrl(input)) {
+        return new Response(JSON.stringify({ learningMode: 'auto' }), { status: 200 });
+      }
+      const url = getUrlString(input);
+      if (init?.method === 'PATCH' && url.includes('/api/memories/mem_ws_1')) {
+        const body = JSON.parse(String(init.body));
+        const updated: MemoryItem = {
+          ...MOCK_MEMORIES[1]!,
+          ...body,
+          updatedAt: 1700000500000,
+        };
+        return new Response(JSON.stringify({ memory: updated }), { status: 200 });
+      }
+      return new Response(JSON.stringify(MOCK_LIST_RESPONSE), { status: 200 });
+    });
+
+    render(<MemoryManager />);
+    await waitFor(() => {
+      expect(screen.getByText('SQLite cleanup on Windows')).toBeInTheDocument();
+    });
+
+    // 1. Toggle pin on second card (mem_ws_1)
+    const pinBtn = screen.getByRole('button', { name: '釘選記憶' });
+    fireEvent.click(pinBtn);
+
+    await waitFor(() => {
+      expect(screen.getByText('已釘選 2')).toBeInTheDocument();
+    });
+
+    const pinCall = fetchSpy.mock.calls.find((c) => c[1]?.method === 'PATCH');
+    expect(pinCall).toBeDefined();
+    expect(getUrlString(pinCall![0])).toContain('/api/memories/mem_ws_1');
+    expect(JSON.parse(String(pinCall![1]?.body))).toEqual({
+      pinned: true,
+    });
+
+    // 2. Edit mem_ws_1
+    const editButtons = screen.getAllByRole('button', { name: '編輯記憶' });
+    fireEvent.click(editButtons[1]!);
+
+    fireEvent.change(screen.getByLabelText('記憶內容 *'), {
+      target: { value: 'Updated Windows SQLite guidance.' },
+    });
+    fireEvent.change(screen.getByLabelText('標籤 (逗號分隔)'), {
+      target: { value: 'sqlite, windows, testing' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '儲存變更' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Updated Windows SQLite guidance.')).toBeInTheDocument();
+    });
+    expect(screen.getByText('testing')).toBeInTheDocument();
+  });
+
+  it('requires 2-step confirmation before sending DELETE /api/memories/:id', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (isMemorySettingsUrl(input)) {
+        return new Response(JSON.stringify({ learningMode: 'auto' }), { status: 200 });
+      }
+      const url = getUrlString(input);
+      if (init?.method === 'DELETE' && url.includes('/api/memories/mem_ws_1')) {
+        return new Response(JSON.stringify({ success: true, id: 'mem_ws_1' }), { status: 200 });
+      }
+      return new Response(JSON.stringify(MOCK_LIST_RESPONSE), { status: 200 });
+    });
+
+    render(<MemoryManager />);
+    await waitFor(() => {
+      expect(screen.getByText('SQLite cleanup on Windows')).toBeInTheDocument();
+    });
+
+    // Click delete on second card -> shows inline confirmation, no DELETE sent yet
+    const deleteButtons = screen.getAllByRole('button', { name: '刪除記憶' });
+    fireEvent.click(deleteButtons[1]!);
+
+    const confirmBtn = screen.getByRole('button', { name: '確認刪除' });
+    const cancelBtn = within(confirmBtn.parentElement!).getByRole('button', { name: '取消' });
+    expect(confirmBtn).toBeInTheDocument();
+    expect(cancelBtn).toBeInTheDocument();
+    expect(fetchSpy.mock.calls.some((c) => c[1]?.method === 'DELETE')).toBe(false);
+
+    // Click cancel -> dismisses confirmation without calling DELETE
+    fireEvent.click(cancelBtn);
+    expect(screen.queryByRole('button', { name: '確認刪除' })).not.toBeInTheDocument();
+    expect(fetchSpy.mock.calls.some((c) => c[1]?.method === 'DELETE')).toBe(false);
+
+    // Click delete again and confirm
+    const deleteButtonsAgain = screen.getAllByRole('button', { name: '刪除記憶' });
+    fireEvent.click(deleteButtonsAgain[1]!);
+    fireEvent.click(screen.getByRole('button', { name: '確認刪除' }));
+
+    await waitFor(() => {
+      expect(screen.queryByText('SQLite cleanup on Windows')).not.toBeInTheDocument();
+    });
+
+    const deleteCall = fetchSpy.mock.calls.find((c) => c[1]?.method === 'DELETE');
+    expect(deleteCall).toBeDefined();
+    expect(getUrlString(deleteCall![0])).toContain('/api/memories/mem_ws_1');
+
+    expect(screen.getByText('總計 1')).toBeInTheDocument();
+    expect(screen.getByText('工作區 0')).toBeInTheDocument();
+  });
+
+  it('renders Phase 2 source badges (AI 反思, 回饋學習, 壓縮搶救) on memory cards', async () => {
+    const phase2Memories: MemoryItem[] = [
+      {
+        ...MOCK_MEMORIES[0]!,
+        id: 'mem_phase2_reflection',
+        title: 'Reflection learned item',
+        source: 'reflection',
+      },
+      {
+        ...MOCK_MEMORIES[1]!,
+        id: 'mem_phase2_feedback',
+        title: 'Feedback learned item',
+        source: 'user_feedback',
+      },
+      {
+        ...MOCK_MEMORIES[1]!,
+        id: 'mem_phase2_compaction',
+        title: 'Compaction flushed item',
+        source: 'compaction_flush',
+      },
+    ];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      if (isMemorySettingsUrl(input)) {
+        return new Response(JSON.stringify({ learningMode: 'auto' }), { status: 200 });
+      }
+      return new Response(
+        JSON.stringify({
+          memories: phase2Memories,
+          total: 3,
+          stats: { total: 3, globalCount: 1, workspaceCount: 2, pinnedCount: 1 },
+        } satisfies MemoryListResponse),
+        { status: 200 },
+      );
+    });
+
+    render(<MemoryManager />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Reflection learned item')).toBeInTheDocument();
+    });
+
+    expect(screen.getByText('AI 反思')).toBeInTheDocument();
+    expect(screen.getByText('回饋學習')).toBeInTheDocument();
+    expect(screen.getByText('壓縮搶救')).toBeInTheDocument();
+  });
+
+  it('fetches initial learningMode from GET /api/memories/settings and updates via POST /api/memories/settings', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (isMemorySettingsUrl(input)) {
+        if (init?.method === 'POST') {
+          const body = JSON.parse(String(init.body)) as { learningMode: string };
+          return new Response(
+            JSON.stringify({ success: true, learningMode: body.learningMode }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ learningMode: 'manual' }), { status: 200 });
+      }
+      return new Response(JSON.stringify(MOCK_LIST_RESPONSE), { status: 200 });
+    });
+
+    render(<MemoryManager />);
+
+    const manualBtn = screen.getByRole('button', { name: '手動' });
+    const lightBtn = screen.getByRole('button', { name: '輕量' });
+    const autoBtn = screen.getByRole('button', { name: '自動反思' });
+
+    await waitFor(() => {
+      expect(manualBtn).toHaveAttribute('aria-pressed', 'true');
+    });
+    expect(lightBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(autoBtn).toHaveAttribute('aria-pressed', 'false');
+
+    fireEvent.click(lightBtn);
+
+    await waitFor(() => {
+      expect(lightBtn).toHaveAttribute('aria-pressed', 'true');
+    });
+    expect(manualBtn).toHaveAttribute('aria-pressed', 'false');
+
+    const postSettingsCall = fetchSpy.mock.calls.find(
+      ([input, init]) => isMemorySettingsUrl(input) && init?.method === 'POST',
+    );
+    expect(postSettingsCall).toBeDefined();
+    expect(JSON.parse(String(postSettingsCall![1]?.body))).toEqual({ learningMode: 'light' });
+  });
+
+  it('renders stale warning banner and clicking 確認仍有效 calls POST /api/memories/:id/verify', async () => {
+    const staleMemories: MemoryItem[] = [
+      {
+        ...MOCK_MEMORIES[1]!,
+        stale: true,
+        staleReason: '關聯檔案已不存在: apps/server/src/services/dbService.ts',
+      },
+    ];
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (isMemorySettingsUrl(input)) {
+        return new Response(JSON.stringify({ learningMode: 'auto' }), { status: 200 });
+      }
+      const url = getUrlString(input);
+      if (init?.method === 'POST' && url.includes('/api/memories/mem_ws_1/verify')) {
+        return new Response(
+          JSON.stringify({
+            memory: {
+              ...staleMemories[0]!,
+              stale: false,
+              staleReason: undefined,
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          memories: staleMemories,
+          total: 1,
+          stats: { total: 1, globalCount: 0, workspaceCount: 1, pinnedCount: 0 },
+        } satisfies MemoryListResponse),
+        { status: 200 },
+      );
+    });
+
+    render(<MemoryManager />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByText('關聯檔案已不存在: apps/server/src/services/dbService.ts'),
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '確認仍有效' }));
+
+    await waitFor(() => {
+      expect(
+        screen.queryByText('關聯檔案已不存在: apps/server/src/services/dbService.ts'),
+      ).not.toBeInTheDocument();
+    });
+
+    const verifyCall = fetchSpy.mock.calls.find(
+      ([input, init]) =>
+        getUrlString(input).includes('/api/memories/mem_ws_1/verify') && init?.method === 'POST',
+    );
+    expect(verifyCall).toBeDefined();
+  });
+
+  it('shows 建議晉升 badge for accessCount >= 3 and promotes via POST /api/memories/:id/promote', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (isMemorySettingsUrl(input)) {
+        return new Response(JSON.stringify({ learningMode: 'auto' }), { status: 200 });
+      }
+      const url = getUrlString(input);
+      if (init?.method === 'POST' && url.includes('/promote')) {
+        const body = JSON.parse(String(init.body)) as { target: 'harnirules' | 'skill' };
+        const id = url.includes('mem_global_1') ? 'mem_global_1' : 'mem_ws_1';
+        const baseItem = id === 'mem_global_1' ? MOCK_MEMORIES[0]! : MOCK_MEMORIES[1]!;
+        const promotedTo =
+          body.target === 'harnirules'
+            ? '.harnirules/learned-always-use-esm-123456.md'
+            : '.skills/learned-sqlite-cleanup-654321/SKILL.md';
+        const result: MemoryPromoteResult = {
+          memory: { ...baseItem, promotedTo },
+          target: body.target,
+          promotedTo,
+          absolutePath: `/repo/harni/${promotedTo}`,
+        };
+        return new Response(JSON.stringify(result), { status: 200 });
+      }
+      return new Response(JSON.stringify(MOCK_LIST_RESPONSE), { status: 200 });
+    });
+
+    render(<MemoryManager />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Always use ESM .js extensions')).toBeInTheDocument();
+    });
+
+    // Only mem_global_1 has accessCount >= 3 (4 vs 2)
+    expect(screen.getAllByText('建議晉升')).toHaveLength(1);
+
+    // Promote first card (mem_global_1) to harnirules
+    const ruleBtns = screen.getAllByRole('button', { name: '晉升規則' });
+    fireEvent.click(ruleBtns[0]!);
+
+    await waitFor(() => {
+      expect(
+        screen.getByText('已晉升: .harnirules/learned-always-use-esm-123456.md'),
+      ).toBeInTheDocument();
+    });
+
+    const ruleCall = fetchSpy.mock.calls.find(
+      ([input, init]) =>
+        getUrlString(input).includes('/api/memories/mem_global_1/promote') &&
+        init?.method === 'POST',
+    );
+    expect(ruleCall).toBeDefined();
+    expect(JSON.parse(String(ruleCall![1]?.body))).toMatchObject({ target: 'harnirules' });
+
+    // Promote second card (mem_ws_1) to skill (now only 1 card still has 晉升技能 button)
+    fireEvent.click(screen.getByRole('button', { name: '晉升技能' }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText('已晉升: .skills/learned-sqlite-cleanup-654321/SKILL.md'),
+      ).toBeInTheDocument();
+    });
+
+    const skillCall = fetchSpy.mock.calls.find(
+      ([input, init]) =>
+        getUrlString(input).includes('/api/memories/mem_ws_1/promote') && init?.method === 'POST',
+    );
+    expect(skillCall).toBeDefined();
+    expect(JSON.parse(String(skillCall![1]?.body))).toMatchObject({ target: 'skill' });
+  });
+
+  it('clicks 檢測過期 to call POST /api/memories/check-staleness and renders report summary', async () => {
+    const report: MemoryStalenessReport = {
+      checkedCount: 2,
+      staleCount: 1,
+      verifiedCount: 1,
+      staleIds: ['mem_ws_1'],
+    };
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (isMemorySettingsUrl(input)) {
+        return new Response(JSON.stringify({ learningMode: 'auto' }), { status: 200 });
+      }
+      const url = getUrlString(input);
+      if (init?.method === 'POST' && url.includes('/api/memories/check-staleness')) {
+        return new Response(JSON.stringify(report), { status: 200 });
+      }
+      return new Response(JSON.stringify(MOCK_LIST_RESPONSE), { status: 200 });
+    });
+
+    render(<MemoryManager />);
+
+    await waitFor(() => {
+      expect(screen.getByText('SQLite cleanup on Windows')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '檢測過期' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('已檢查 2 筆，發現 1 筆可能過期')).toBeInTheDocument();
+    });
+
+    const checkCall = fetchSpy.mock.calls.find(
+      ([input, init]) =>
+        getUrlString(input).includes('/api/memories/check-staleness') && init?.method === 'POST',
+    );
+    expect(checkCall).toBeDefined();
+    expect(screen.getByText('關聯檔案已變動，建議核對')).toBeInTheDocument();
+  });
+
+  it('opens 語義向量 panel and saves embedding config via POST /api/memories/settings', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (isMemorySettingsUrl(input)) {
+        if (init?.method === 'POST') {
+          const body = JSON.parse(String(init.body)) as {
+            embedding: {
+              enabled: boolean;
+              provider: 'openai' | 'ollama' | 'custom';
+              baseURL: string;
+              model: string;
+              apiKey?: string;
+            };
+          };
+          return new Response(
+            JSON.stringify({
+              success: true,
+              learningMode: 'auto',
+              embedding: {
+                enabled: body.embedding.enabled,
+                provider: body.embedding.provider,
+                baseURL: body.embedding.baseURL,
+                model: body.embedding.model,
+                hasApiKey: Boolean(body.embedding.apiKey),
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            learningMode: 'auto',
+            embedding: DEFAULT_EMBEDDING_CONFIG,
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify(MOCK_LIST_RESPONSE), { status: 200 });
+    });
+
+    render(<MemoryManager />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Always use ESM .js extensions')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '語義向量' }));
+
+    fireEvent.click(screen.getByLabelText('啟用語義向量混合檢索 (Embedding + RRF)'));
+    fireEvent.change(screen.getByLabelText('Provider'), { target: { value: 'openai' } });
+    fireEvent.change(screen.getByLabelText('Base URL'), {
+      target: { value: 'https://api.openai.com/v1' },
+    });
+    fireEvent.change(screen.getByLabelText('Model'), {
+      target: { value: 'text-embedding-3-small' },
+    });
+    fireEvent.change(screen.getByLabelText('API Key'), {
+      target: { value: 'sk-embed-ui-key' },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '儲存向量設定' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('已儲存語義向量設定')).toBeInTheDocument();
+    });
+
+    const postSettingsCall = fetchSpy.mock.calls.find(
+      ([input, init]) => isMemorySettingsUrl(input) && init?.method === 'POST',
+    );
+    expect(postSettingsCall).toBeDefined();
+    expect(JSON.parse(String(postSettingsCall![1]?.body))).toEqual({
+      embedding: {
+        enabled: true,
+        provider: 'openai',
+        baseURL: 'https://api.openai.com/v1',
+        model: 'text-embedding-3-small',
+        apiKey: 'sk-embed-ui-key',
+      },
+    });
+  });
+});

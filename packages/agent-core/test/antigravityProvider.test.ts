@@ -14,6 +14,7 @@ import {
 import {
   AgyAcpSession,
   AgyAcpSessionPool,
+  AgyAcpTimeoutError,
   buildZedClientInfo,
 } from '../src/providers/agyAcpSession.js';
 import {
@@ -192,6 +193,7 @@ describe('AntigravityProvider direct ACP (Zed simulation + OAuth)', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     delete process.env.ANTIGRAVITY_IDLE_TIMEOUT_MS;
+    delete process.env.ANTIGRAVITY_MAX_ACTIVE_TOOL_WAIT_MS;
     delete process.env.ANTIGRAVITY_ACP_CLIENT_NAME;
     delete process.env.ANTIGRAVITY_ACP_CLIENT_TITLE;
     delete process.env.ANTIGRAVITY_ACP_CLIENT_VERSION;
@@ -395,10 +397,32 @@ describe('AntigravityProvider direct ACP (Zed simulation + OAuth)', () => {
     await pool.shutdown();
   });
 
-  it('agy acp 卡住時超過 idle timeout 會拋出明確錯誤', async () => {
+  it('agy acp 卡住時超過 idle timeout 會拋出明確錯誤並從 sessionPool 驅逐，後續請求可重建新 session 成功', async () => {
     process.env.ANTIGRAVITY_IDLE_TIMEOUT_MS = '50';
     const pool = new AgyAcpSessionPool();
-    const { spawnFn } = createMockAgySpawn({ stallOnPrompt: true });
+    let shouldStall = true;
+    const { spawnFn, records } = createMockAgySpawn({
+      onPrompt: (msg, { send }) => {
+        if (shouldStall) {
+          return;
+        }
+        send({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: {
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: 'recovered response' },
+            },
+          },
+        });
+        send({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: { stopReason: 'end_turn' },
+        });
+      },
+    });
 
     const provider = new AntigravityProvider({
       agyPath: 'agy',
@@ -410,13 +434,21 @@ describe('AntigravityProvider direct ACP (Zed simulation + OAuth)', () => {
     await expect(
       provider.streamCompletion([userMsg('hello')], 'sys', [], () => {}),
     ).rejects.toThrow(/Antigravity ACP 串流逾時/);
+    expect(pool.getStats().activeSessions).toBe(0);
+    expect(records).toHaveLength(1);
+
+    shouldStall = false;
+    const recovered = await provider.streamCompletion([userMsg('retry')], 'sys', [], () => {});
+    expect(recovered.text).toBe('recovered response');
+    expect(records).toHaveLength(2);
+    expect(pool.getStats().activeSessions).toBe(1);
 
     await pool.shutdown();
   });
 
-  it('環境變數未設定時使用預設 90 秒，設定時可覆寫，無效值回退預設', () => {
+  it('環境變數未設定時使用預設 300 秒，設定時可覆寫，無效值回退預設', () => {
     const p1 = new AntigravityProvider();
-    expect((p1 as any).idleTimeoutMs).toBe(90_000);
+    expect((p1 as any).idleTimeoutMs).toBe(300_000);
 
     process.env.ANTIGRAVITY_IDLE_TIMEOUT_MS = '5000';
     const p2 = new AntigravityProvider();
@@ -424,7 +456,7 @@ describe('AntigravityProvider direct ACP (Zed simulation + OAuth)', () => {
 
     process.env.ANTIGRAVITY_IDLE_TIMEOUT_MS = 'abc';
     const p3 = new AntigravityProvider();
-    expect((p3 as any).idleTimeoutMs).toBe(90_000);
+    expect((p3 as any).idleTimeoutMs).toBe(300_000);
   });
 
   describe('Dynamic autoApprove & interactive permission approval', () => {
@@ -1073,6 +1105,7 @@ describe('Harni ACP MCP Bridge & Subagent Orchestration Integration', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     delete process.env.ANTIGRAVITY_IDLE_TIMEOUT_MS;
+    delete process.env.ANTIGRAVITY_MAX_ACTIVE_TOOL_WAIT_MS;
   });
 
   it('buildAgyPromptParts injects [ACP_HARNI_ORCHESTRATION_RULE], hides bridged tools from text list, and enforces disableSubagents', () => {
@@ -1284,6 +1317,116 @@ describe('Harni ACP MCP Bridge & Subagent Orchestration Integration', () => {
     } finally {
       await session.close();
       await pool.shutdown();
+    }
+  });
+
+  it('allows native ACP in_progress tool_call exceeding turnTimeoutMs to complete within maxActiveToolWaitMs', async () => {
+    const { spawnFn } = createMockAgySpawn({
+      onPrompt: (msg, { send }) => {
+        send({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: {
+            update: {
+              sessionUpdate: 'tool_call',
+              toolCallId: 'tc_long_native',
+              name: 'execute_command',
+              status: 'in_progress',
+              title: 'Long Native Build',
+            },
+          },
+        });
+        setTimeout(() => {
+          send({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: {
+              update: {
+                sessionUpdate: 'tool_call_update',
+                toolCallId: 'tc_long_native',
+                status: 'completed',
+                output: 'build ok',
+              },
+            },
+          });
+          send({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: {
+              update: {
+                sessionUpdate: 'agent_message_chunk',
+                content: { type: 'text', text: 'Native tool finished' },
+              },
+            },
+          });
+          send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+        }, 110);
+      },
+    });
+
+    const session = new AgyAcpSession({
+      agyPath: 'agy',
+      spawnFn,
+      turnTimeoutMs: 50,
+      maxActiveToolWaitMs: 500,
+      sessionId: 'sess_native_tool_ok',
+    });
+
+    try {
+      const events: any[] = [];
+      for await (const ev of session.sendTurn('run long native tool')) {
+        events.push(ev);
+      }
+      const resultEvent = events.find((e) => e.type === 'result');
+      expect(resultEvent?.text).toBe('Native tool finished');
+      expect(resultEvent?.incompleteTools).toEqual([]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('throws AgyAcpTimeoutError with tool title when native ACP in_progress tool_call stalls past maxActiveToolWaitMs', async () => {
+    const { spawnFn } = createMockAgySpawn({
+      onPrompt: (_msg, { send }) => {
+        send({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: {
+            update: {
+              sessionUpdate: 'tool_call',
+              toolCallId: 'tc_stalled_native',
+              name: 'execute_command',
+              status: 'in_progress',
+              title: 'Stalled Native Task',
+            },
+          },
+        });
+      },
+    });
+
+    const session = new AgyAcpSession({
+      agyPath: 'agy',
+      spawnFn,
+      turnTimeoutMs: 40,
+      maxActiveToolWaitMs: 120,
+      sessionId: 'sess_native_tool_stall',
+    });
+
+    try {
+      const consume = async () => {
+        for await (const _ev of session.sendTurn('stalled tool')) {
+          // wait
+        }
+      };
+
+      await expect(consume()).rejects.toSatisfy(
+        (err: unknown) =>
+          err instanceof AgyAcpTimeoutError &&
+          err.message.includes('Antigravity ACP 串流逾時') &&
+          err.message.includes('Stalled Native Task'),
+      );
+    } finally {
+      await session.close();
     }
   });
 

@@ -55,6 +55,10 @@ export class DBService {
     return this.dbPath;
   }
 
+  public getDatabase(): DatabaseSync {
+    return this.db;
+  }
+
   private initDatabase(): void {
     // Enable WAL mode for better concurrency and foreign keys support
     this.db.exec('PRAGMA journal_mode = WAL;');

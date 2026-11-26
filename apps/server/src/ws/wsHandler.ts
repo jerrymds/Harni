@@ -852,6 +852,7 @@ export class WebSocketHandler {
       'checkpoint:pruned',
       'worktree:status',
       'probe:result',
+      'memory:learned',
       'error',
     ];
 

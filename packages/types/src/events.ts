@@ -11,6 +11,7 @@ import type {
   ThinkingDepth,
 } from './agent.js';
 import type { CheckpointInfo, FileDiff, FileDiagnosticsResult, FileNode, WorkspaceInfo, WorktreeStatusInfo } from './files.js';
+import type { MemoryItem, MemoryReflectionSummary } from './memory.js';
 import type { ToolCallRequest, ToolResult } from './tools.js';
 
 /**
@@ -98,6 +99,12 @@ export interface ServerToClientEvents {
     sessionId?: string;
     taskId?: string;
     result: import('./probe.js').ContrastiveProbeResult;
+  };
+  'memory:learned': {
+    sessionId?: string;
+    taskId?: string;
+    summary: MemoryReflectionSummary;
+    memories: Array<Pick<MemoryItem, 'id' | 'title' | 'category' | 'scope' | 'source'>>;
   };
   'error': { code: string; message: string; sessionId?: string; taskId?: string; details?: unknown };
 }

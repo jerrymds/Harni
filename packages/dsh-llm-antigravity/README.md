@@ -55,7 +55,7 @@ dsh web --patch ./cordis.patch.yml
     mode: direct # 'direct' (dsh executes tools) or 'acp' (agy native tools enabled)
     reasoningEffort: medium # off | low | medium | high
     dangerouslySkipPermissions: true
-    streamIdleTimeoutMs: 90000
+    streamIdleTimeoutMs: 300000
     startupTimeoutMs: 30000
     # agyPath: /custom/path/to/agy
     # geminiDir: "" # empty string disables --gemini-dir isolation

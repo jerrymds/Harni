@@ -2,7 +2,12 @@ import * as http from 'node:http';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { WebSocketServer } from 'ws';
-import { AgentCoreEngine } from '@harni/agent-core';
+import { AgentCoreEngine, MemoryService, SqliteMemoryStore } from '@harni/agent-core';
+import type {
+  MemoryEmbeddingConfig,
+  MemoryEmbeddingProvider,
+  MemoryLearningMode,
+} from '@harni/types';
 import type { AppInstance, ReadBodyOptions, ServerConfig, ServerContext } from './types/server.js';
 import { FSService } from './services/fsService.js';
 import { PTYService } from './services/ptyService.js';
@@ -28,6 +33,7 @@ import { registerMcpRoutes } from './routes/mcp.js';
 import { registerDbRoutes } from './routes/db.js';
 import { registerCheckpointRoutes } from './routes/checkpoint.js';
 import { registerPluginsRoutes } from './routes/plugins.js';
+import { registerMemoriesRoutes } from './routes/memories.js';
 import type { McpServerConfig } from '@harni/agent-core';
 import { StaticFileService } from './services/staticFileService.js';
 
@@ -79,6 +85,22 @@ export function createApp(config: ServerConfig = {}): AppInstance {
 
   const isTestEnv = process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST);
 
+  const savedSettings = dbService.getSettings();
+  const savedMemoryMode = savedSettings['memory_learning_mode'];
+  const memoryLearningMode: MemoryLearningMode =
+    savedMemoryMode === 'manual' || savedMemoryMode === 'light' || savedMemoryMode === 'auto'
+      ? savedMemoryMode
+      : isTestEnv
+        ? 'light'
+        : 'auto';
+
+  const experienceStorageDir =
+    config.experienceStorageDir ||
+    process.env.HARNI_EXPERIENCE_DIR ||
+    path.join(os.homedir(), '.harni', 'experiences');
+  const memoryStore = new SqliteMemoryStore({ db: dbService.getDatabase() });
+  const memoryService = new MemoryService(memoryStore);
+
   const engine = new AgentCoreEngine({
     workspaceRoot,
     defaultProvider: config.defaultProvider || 'anthropic',
@@ -88,16 +110,46 @@ export function createApp(config: ServerConfig = {}): AppInstance {
     mcpEnabled,
     mcpServers,
     experienceLearningEnabled: config.experienceLearningEnabled ?? !isTestEnv,
-    experienceStorageDir:
-      config.experienceStorageDir ||
-      process.env.HARNI_EXPERIENCE_DIR ||
-      path.join(os.homedir(), '.harni', 'experiences'),
+    experienceStorageDir,
+    memoryService,
+    memoryLearningMode,
     executeTerminalCommand: async (cmd, cwd, onData) => {
       return await ptyService.executeCommand(cmd, cwd, onData);
     },
   });
 
-  const savedSettings = dbService.getSettings();
+  void memoryService
+    .importLegacyExperiences(experienceStorageDir, workspaceRoot)
+    .catch((err) => {
+      console.warn('[Server] Failed to import legacy experiences:', err);
+    });
+
+  const savedEmbeddingConfigRaw = savedSettings['memory_embedding_config'];
+  if (savedEmbeddingConfigRaw) {
+    try {
+      const parsed = JSON.parse(savedEmbeddingConfigRaw) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const rec = parsed as Record<string, unknown>;
+        const provider: MemoryEmbeddingProvider =
+          rec.provider === 'openai' || rec.provider === 'ollama' || rec.provider === 'custom'
+            ? rec.provider
+            : 'openai';
+        const storedApiKey =
+          dbService.getApiKey('memory-embedding', { oauthFallback: false }) || undefined;
+        const embeddingConfig: MemoryEmbeddingConfig = {
+          enabled: typeof rec.enabled === 'boolean' ? rec.enabled : false,
+          provider,
+          baseURL: typeof rec.baseURL === 'string' ? rec.baseURL : '',
+          model: typeof rec.model === 'string' ? rec.model : '',
+          ...(storedApiKey ? { apiKey: storedApiKey } : {}),
+        };
+        engine.setMemoryEmbeddingConfig(embeddingConfig);
+      }
+    } catch (err) {
+      console.warn('[Server] Failed to parse memory_embedding_config from database:', err);
+    }
+  }
+
   for (const [key, val] of Object.entries(savedSettings)) {
     if (key.startsWith('plugin_enabled_')) {
       const pluginId = key.slice('plugin_enabled_'.length);
@@ -150,6 +202,7 @@ export function createApp(config: ServerConfig = {}): AppInstance {
   registerDbRoutes(router);
   registerCheckpointRoutes(router);
   registerPluginsRoutes(router);
+  registerMemoriesRoutes(router);
 
   const staticService = process.env.HARNI_STATIC_DIR
     ? new StaticFileService(process.env.HARNI_STATIC_DIR)

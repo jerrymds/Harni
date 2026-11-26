@@ -3,6 +3,7 @@ import {
   AlertCircle,
   BookOpen,
   Bot,
+  Brain,
   Check,
   Code2,
   Copy,
@@ -38,11 +39,12 @@ import type { AgentSkill, LLMProviderConfig, LLMProviderType, ModelInfo } from '
 import { useAgentStore, useShallow } from '../../store/useAgentStore.js';
 import { formatTokenCount, resolveModelContextWindow } from '../../utils/modelContext.js';
 import { McpManager } from './Mcp/McpManager.js';
+import { MemoryManager } from './Memory/MemoryManager.js';
 import { ProviderModal } from './Models/ProviderModal.js';
 import { AntigravityQuotaPool } from './Models/AntigravityQuotaPool.js';
 import { getProviderConfig, resolveAllProviders } from './Models/providerRegistry.js';
 
-type SettingsTab = 'models' | 'tools' | 'skills' | 'mcp' | 'appearance';
+type SettingsTab = 'models' | 'tools' | 'skills' | 'memory' | 'mcp' | 'appearance';
 
 function getDefaultTierPlaceholder(provider: string, tier: 'fast' | 'reasoning'): string {
   if (provider === 'antigravity') {
@@ -562,6 +564,7 @@ tools: run_command, read_file, edit_file
             { id: 'models', label: '模型 (Models)', icon: Cpu },
             { id: 'tools', label: '工具 (Tools)', icon: Wrench },
             { id: 'skills', label: '技能 (Skills)', icon: Sparkles },
+            { id: 'memory', label: '記憶 (Memory)', icon: Brain },
             { id: 'mcp', label: 'MCP', icon: Server },
             { id: 'appearance', label: '外觀 (Appearance)', icon: Palette },
           ].map((tab) => {
@@ -1981,7 +1984,10 @@ tools: run_command, read_file, edit_file
           )}
 
 
-          {/* ================= TAB 4: MCP ================= */}
+          {/* ================= TAB 4: MEMORY ================= */}
+          {activeTab === 'memory' && <MemoryManager />}
+
+          {/* ================= TAB 5: MCP ================= */}
           {activeTab === 'mcp' && (
             <McpManager
               mcpEnabled={mcpEnabledInput}
