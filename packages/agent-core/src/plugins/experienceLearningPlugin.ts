@@ -41,6 +41,8 @@ export interface ExperiencePluginState {
   cachedExperiences?: HarnessExperience[];
   cachedMemorySection?: string;
   injectedMemoryIds: Set<string>;
+  jitInjectedCount?: number;
+  jitInjectedChars?: number;
   successfulActions: string[];
   encounteredErrors: string[];
   modifiedFiles: Set<string>;
@@ -49,6 +51,9 @@ export interface ExperiencePluginState {
   experienceSaved?: boolean;
   pendingExperiencePromise?: Promise<void>;
 }
+
+const MAX_JIT_ITEMS_PER_TASK = 6;
+const MAX_JIT_CHARS_PER_TASK = 2400;
 
 const IGNORED_REJECTION_FEEDBACKS = new Set([
   'Task cancelled by user',
@@ -139,7 +144,7 @@ export class ExperienceLearningPlugin implements WorkflowPlugin {
   public readonly category: WorkflowPluginCategory = 'context';
   public readonly isBuiltin = true;
   public enabled = true;
-  public applyToSubagents = false;
+  public applyToSubagents = true;
 
   private primaryExperienceManager?: ExperienceManager;
   private experienceManagersByRoot: Map<string, ExperienceManager>;
@@ -154,7 +159,7 @@ export class ExperienceLearningPlugin implements WorkflowPlugin {
       : undefined;
     this.experienceManagersByRoot =
       this.options.experienceManagersByRoot ?? new Map<string, ExperienceManager>();
-    if (this.options.getIsEnabled()) {
+    if (!this.memoryService && this.options.getIsEnabled()) {
       this.primaryExperienceManager = this.getExperienceManagerForRoot(
         this.options.workspaceRoot,
       );
@@ -292,7 +297,7 @@ export class ExperienceLearningPlugin implements WorkflowPlugin {
 
     if (this.memoryService) {
       try {
-        const { pinned, relevant } = this.memoryService.getPromptMemories(
+        const { pinned, relevant } = await this.memoryService.getPromptMemoriesAsync(
           targetRoot,
           currentPrompt,
         );
@@ -336,7 +341,7 @@ export class ExperienceLearningPlugin implements WorkflowPlugin {
   public async onBuildSystemPrompt(
     ctx: WorkflowPluginContext,
   ): Promise<SystemPromptSection[]> {
-    if (!this.enabled || !this.options.getIsEnabled()) {
+    if (ctx.isSubagent || !this.enabled || !this.options.getIsEnabled()) {
       return [];
     }
 
@@ -410,6 +415,14 @@ export class ExperienceLearningPlugin implements WorkflowPlugin {
       }
 
       if (
+        toolCtx.canonicalToolName === 'memory_save' ||
+        toolCtx.canonicalToolName === 'memory_forget'
+      ) {
+        state.cachedExperiences = undefined;
+        state.cachedMemorySection = undefined;
+      }
+
+      if (
         this.memoryService &&
         this.enabled &&
         this.options.getIsEnabled() &&
@@ -417,23 +430,32 @@ export class ExperienceLearningPlugin implements WorkflowPlugin {
         targetPath &&
         typeof result.output === 'string'
       ) {
-        const targetRoot = ctx.getMainWorkspaceRoot() || ctx.getWorkspaceRoot();
-        const linked = this.memoryService.getFileLinkedMemories(
-          targetRoot,
-          targetPath,
-          state.injectedMemoryIds,
-          2,
-        );
-        if (linked.length > 0) {
-          const jitBlock = formatJitMemoryBlock(linked, 800);
-          if (jitBlock) {
-            for (const item of linked) {
-              state.injectedMemoryIds.add(item.id);
+        const usedCount = state.jitInjectedCount ?? 0;
+        const usedChars = state.jitInjectedChars ?? 0;
+        const remainingItems = MAX_JIT_ITEMS_PER_TASK - usedCount;
+        const remainingChars = MAX_JIT_CHARS_PER_TASK - usedChars;
+
+        if (remainingItems > 0 && remainingChars > 0) {
+          const targetRoot = ctx.getMainWorkspaceRoot() || ctx.getWorkspaceRoot();
+          const linked = this.memoryService.getFileLinkedMemories(
+            targetRoot,
+            targetPath,
+            state.injectedMemoryIds,
+            Math.min(2, remainingItems),
+          );
+          if (linked.length > 0) {
+            const jitBlock = formatJitMemoryBlock(linked, Math.min(800, remainingChars));
+            if (jitBlock) {
+              for (const item of linked) {
+                state.injectedMemoryIds.add(item.id);
+              }
+              state.jitInjectedCount = usedCount + linked.length;
+              state.jitInjectedChars = usedChars + jitBlock.length;
+              return {
+                ...result,
+                output: `${result.output}\n\n${jitBlock}`,
+              };
             }
-            return {
-              ...result,
-              output: `${result.output}\n\n${jitBlock}`,
-            };
           }
         }
       }
@@ -453,7 +475,7 @@ export class ExperienceLearningPlugin implements WorkflowPlugin {
   }
 
   public async onTaskCompleted(ctx: WorkflowPluginContext): Promise<void> {
-    if (!this.options.getIsEnabled() || !this.enabled) return;
+    if (ctx.isSubagent || !this.options.getIsEnabled() || !this.enabled) return;
 
     const mode: MemoryLearningMode = this.options.getLearningMode
       ? this.options.getLearningMode()

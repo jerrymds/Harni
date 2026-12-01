@@ -16,7 +16,7 @@ describe('ToolRegistry & Built-in File Operations', () => {
 
   it('registers all default tools', () => {
     const registry = new ToolRegistry(true);
-    expect(registry.getAllTools().length).toBe(17);
+    expect(registry.getAllTools().length).toBe(18);
     expect(registry.getTool('invoke_subagent')).toBeDefined();
     expect(registry.getTool('write_file')).toBeDefined();
     expect(registry.getTool('edit_file')).toBeDefined();
@@ -31,6 +31,7 @@ describe('ToolRegistry & Built-in File Operations', () => {
     expect(registry.getTool('contrastive_probe')).toBeDefined();
     expect(registry.getTool('schedule')).toBeDefined();
     expect(registry.getTool('swarm')).toBeDefined();
+    expect(registry.getTool('swarm_wait')).toBeDefined();
     expect(registry.getTool('memory_search')).toBeDefined();
     expect(registry.getTool('memory_save')).toBeDefined();
     expect(registry.getTool('memory_forget')).toBeDefined();

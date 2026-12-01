@@ -27,6 +27,7 @@ export class ToolGuardPlugin implements WorkflowPlugin {
     'manage_subagents',
     'define_subagent',
     'swarm',
+    'swarm_wait',
   ]);
 
   private askModeBlockedTools = new Set([
@@ -36,6 +37,9 @@ export class ToolGuardPlugin implements WorkflowPlugin {
     'schedule',
     'define_subagent',
     'swarm',
+    'swarm_wait',
+    'memory_save',
+    'memory_forget',
   ]);
 
   private defaultReadOnlySubagents = new Set(['researcher', 'architect']);
@@ -133,7 +137,11 @@ export class ToolGuardPlugin implements WorkflowPlugin {
 
         if (Array.isArray(subagents)) {
           for (const sub of subagents) {
-            if (sub?.isolation === 'worktree') {
+            if (
+              sub?.isolation === 'worktree' ||
+              sub?.isolation === 'share' ||
+              sub?.isolation === 'branch'
+            ) {
               return {
                 toolCallId: toolCtx.toolCall.id,
                 isError: true,

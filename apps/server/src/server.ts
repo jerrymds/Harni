@@ -34,7 +34,9 @@ import { registerDbRoutes } from './routes/db.js';
 import { registerCheckpointRoutes } from './routes/checkpoint.js';
 import { registerPluginsRoutes } from './routes/plugins.js';
 import { registerMemoriesRoutes } from './routes/memories.js';
+import { registerSwarmRoutes } from './routes/swarm.js';
 import type { McpServerConfig } from '@harni/agent-core';
+import { AntigravityQuotaService } from './services/antigravityQuotaService.js';
 import { StaticFileService } from './services/staticFileService.js';
 
 export function createApp(config: ServerConfig = {}): AppInstance {
@@ -116,6 +118,15 @@ export function createApp(config: ServerConfig = {}): AppInstance {
     executeTerminalCommand: async (cmd, cwd, onData) => {
       return await ptyService.executeCommand(cmd, cwd, onData);
     },
+  });
+
+  engine.getSwarmBoardService().setPersistenceAdapter(dbService);
+  engine.setQuotaProvider(async () => {
+    try {
+      return await AntigravityQuotaService.getInstance().getQuota(false);
+    } catch {
+      return null;
+    }
   });
 
   void memoryService
@@ -203,6 +214,7 @@ export function createApp(config: ServerConfig = {}): AppInstance {
   registerCheckpointRoutes(router);
   registerPluginsRoutes(router);
   registerMemoriesRoutes(router);
+  registerSwarmRoutes(router);
 
   const staticService = process.env.HARNI_STATIC_DIR
     ? new StaticFileService(process.env.HARNI_STATIC_DIR)
@@ -278,6 +290,7 @@ export function createApp(config: ServerConfig = {}): AppInstance {
   };
 
   const stop = async (): Promise<void> => {
+    await engine.dispose();
     await fsService.close();
     return new Promise((resolve) => {
       ptyService.close();

@@ -804,6 +804,8 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
             const existingBoard: SwarmBoardState = swarmBoards[swarmMsg.sessionId] || {
               sessionId: swarmMsg.sessionId,
               title: '',
+              headSeq: swarmMsg.seq || 0,
+              channels: [],
               members: [],
               messages: [],
               updatedAt: swarmMsg.timestamp,
@@ -817,9 +819,55 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
                 ...swarmBoards,
                 [swarmMsg.sessionId]: {
                   ...existingBoard,
+                  headSeq: Math.max(existingBoard.headSeq || 0, swarmMsg.seq || 0),
                   messages: nextMessages,
                   updatedAt: swarmMsg.timestamp,
                 },
+              },
+            });
+            break;
+          }
+
+          case 'swarm:quota': {
+            const { swarmAlerts } = get();
+            const sid = msg.payload.sessionId;
+            const prev = swarmAlerts[sid] || [];
+            const nextAlert: import('../types.js').SwarmAlertItem = {
+              id: `quota_${msg.payload.timestamp}_${Math.random().toString(36).slice(2, 7)}`,
+              type: 'quota',
+              sessionId: sid,
+              memberName: msg.payload.memberName,
+              subagentId: msg.payload.subagentId,
+              model: msg.payload.model,
+              message: msg.payload.message,
+              timestamp: msg.payload.timestamp,
+            };
+            set({
+              swarmAlerts: {
+                ...swarmAlerts,
+                [sid]: [nextAlert, ...prev].slice(0, 20),
+              },
+            });
+            break;
+          }
+
+          case 'swarm:stall': {
+            const { swarmAlerts } = get();
+            const sid = msg.payload.sessionId;
+            const prev = swarmAlerts[sid] || [];
+            const nextAlert: import('../types.js').SwarmAlertItem = {
+              id: `stall_${msg.payload.timestamp}_${Math.random().toString(36).slice(2, 7)}`,
+              type: 'stall',
+              sessionId: sid,
+              idleMs: msg.payload.idleMs,
+              headSeq: msg.payload.headSeq,
+              message: msg.payload.message,
+              timestamp: msg.payload.timestamp,
+            };
+            set({
+              swarmAlerts: {
+                ...swarmAlerts,
+                [sid]: [nextAlert, ...prev].slice(0, 20),
               },
             });
             break;
@@ -879,6 +927,16 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
           case 'file:content':
             set({ activeFile: msg.payload, activeDiff: null, isDocumentViewerOpen: true });
             break;
+
+          case 'memory:learned': {
+            if (msg.payload && Array.isArray(msg.payload.memories)) {
+              get().handleMemoryLearned({
+                memories: msg.payload.memories,
+                sessionId: msg.payload.sessionId,
+              });
+            }
+            break;
+          }
 
           case 'workspace:tree':
             set({ fileTree: msg.payload.tree });

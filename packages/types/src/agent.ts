@@ -397,6 +397,24 @@ export interface SubagentInstanceInfo {
   forkedFrom?: string;
 }
 
+export type SwarmWorkspaceMode = 'inherit' | 'worktree' | 'share' | 'branch';
+
+export type SwarmMessageKind = 'message' | 'brief' | 'done' | 'stall' | 'quota' | 'user';
+
+export interface SwarmScreenshot {
+  path: string;
+  caption: string;
+}
+
+export interface SwarmChannelInfo {
+  name: string;
+  topic?: string;
+  createdBy: string;
+  createdAt: number;
+  archived?: boolean;
+  members: string[];
+}
+
 export interface SwarmMemberInfo {
   name: string;
   subagentId: string;
@@ -405,7 +423,13 @@ export interface SwarmMemberInfo {
   model?: string;
   status: SubagentStatus;
   addedBy: string;
-  workspaceIsolation?: 'inherit' | 'worktree';
+  workspaceIsolation?: SwarmWorkspaceMode;
+  channels?: string[];
+  waitingSinceSeq?: number;
+  waitMentionsOnly?: boolean;
+  waitReason?: string;
+  worktreePath?: string;
+  worktreeBranch?: string;
   forkedFrom?: string;
   createdAt: number;
   updatedAt: number;
@@ -413,20 +437,43 @@ export interface SwarmMemberInfo {
 
 export interface SwarmMessage {
   id: string;
+  seq: number;
   sessionId: string;
+  channel: string;
   sender: string;
   senderSubagentId?: string;
   content: string;
+  kind?: SwarmMessageKind;
   mentions: string[];
+  screenshots?: SwarmScreenshot[];
   timestamp: number;
+}
+
+export interface SwarmPlanOverview {
+  goal: { title: string; line: string };
+  tasks: Record<string, string>;
+  threads: Array<{ id: string; title: string; goal: string; tasks: string[] }>;
+  updatedAt: number;
 }
 
 export interface SwarmBoardState {
   sessionId: string;
   title: string;
+  headSeq: number;
+  channels: SwarmChannelInfo[];
   members: SwarmMemberInfo[];
   messages: SwarmMessage[];
+  plan?: SwarmPlanOverview;
+  stallMonitorEnabled?: boolean;
+  lastActivityAt?: number;
   updatedAt: number;
+}
+
+export interface SwarmPersistenceAdapter {
+  saveSwarmBoard(state: SwarmBoardState): void;
+  loadSwarmBoard(sessionId: string): SwarmBoardState | null;
+  appendSwarmMessage(message: SwarmMessage): void;
+  deleteSwarmBoard(sessionId: string): void;
 }
 
 export type ScheduleKind = 'timer' | 'cron';

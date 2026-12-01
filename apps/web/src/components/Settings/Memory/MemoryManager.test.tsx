@@ -70,6 +70,10 @@ const originalActions = {
   checkMemoryStaleness: useAgentStore.getState().checkMemoryStaleness,
   verifyMemory: useAgentStore.getState().verifyMemory,
   promoteMemory: useAgentStore.getState().promoteMemory,
+  handleMemoryLearned: useAgentStore.getState().handleMemoryLearned,
+  dismissRecentLearnedMemories: useAgentStore.getState().dismissRecentLearnedMemories,
+  searchMemoryEpisodes: useAgentStore.getState().searchMemoryEpisodes,
+  clearMemoryEpisodes: useAgentStore.getState().clearMemoryEpisodes,
 };
 
 const DEFAULT_EMBEDDING_CONFIG = {
@@ -101,6 +105,7 @@ describe('MemoryManager', () => {
     useAgentStore.setState({
       ...originalActions,
       memories: [],
+      memoryTotal: 0,
       memoryStats: { total: 0, globalCount: 0, workspaceCount: 0, pinnedCount: 0 },
       isLoadingMemories: false,
       memoryError: null,
@@ -110,6 +115,9 @@ describe('MemoryManager', () => {
       isCheckingStaleness: false,
       isReindexingEmbeddings: false,
       lastStalenessReport: null,
+      recentLearnedMemories: [],
+      memoryEpisodes: [],
+      isSearchingEpisodes: false,
       folders: [
         {
           id: 'folder_repo',
@@ -127,6 +135,7 @@ describe('MemoryManager', () => {
     useAgentStore.setState({
       ...originalActions,
       memories: [],
+      memoryTotal: 0,
       memoryStats: { total: 0, globalCount: 0, workspaceCount: 0, pinnedCount: 0 },
       isLoadingMemories: false,
       memoryError: null,
@@ -136,6 +145,9 @@ describe('MemoryManager', () => {
       isCheckingStaleness: false,
       isReindexingEmbeddings: false,
       lastStalenessReport: null,
+      recentLearnedMemories: [],
+      memoryEpisodes: [],
+      isSearchingEpisodes: false,
       folders: initialFolders,
       activeFolderId: initialActiveFolderId,
       workspaceInfo: initialWorkspaceInfo,
@@ -640,13 +652,28 @@ describe('MemoryManager', () => {
       staleIds: ['mem_ws_1'],
     };
 
+    let stalenessChecked = false;
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       if (isMemorySettingsUrl(input)) {
         return new Response(JSON.stringify({ learningMode: 'auto' }), { status: 200 });
       }
       const url = getUrlString(input);
       if (init?.method === 'POST' && url.includes('/api/memories/check-staleness')) {
+        stalenessChecked = true;
         return new Response(JSON.stringify(report), { status: 200 });
+      }
+      if (stalenessChecked) {
+        return new Response(
+          JSON.stringify({
+            ...MOCK_LIST_RESPONSE,
+            memories: MOCK_MEMORIES.map((m) =>
+              m.id === 'mem_ws_1'
+                ? { ...m, stale: true, staleReason: '關聯檔案已變動，建議核對' }
+                : m,
+            ),
+          }),
+          { status: 200 },
+        );
       }
       return new Response(JSON.stringify(MOCK_LIST_RESPONSE), { status: 200 });
     });
@@ -749,5 +776,195 @@ describe('MemoryManager', () => {
         apiKey: 'sk-embed-ui-key',
       },
     });
+  });
+
+  it('handles memory:learned events and refetches memories when active workspace changes', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      if (isMemorySettingsUrl(input)) {
+        return new Response(JSON.stringify({ learningMode: 'auto' }), { status: 200 });
+      }
+      return new Response(JSON.stringify(MOCK_LIST_RESPONSE), { status: 200 });
+    });
+
+    useAgentStore.setState({
+      folders: [
+        { id: 'folder_repo', name: 'Harni', path: '/repo/harni', createdAt: 1700000000000 },
+        { id: 'folder_other', name: 'Other', path: '/repo/other', createdAt: 1700000001000 },
+      ],
+      activeFolderId: 'folder_repo',
+    });
+
+    render(<MemoryManager />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Always use ESM .js extensions')).toBeInTheDocument();
+    });
+
+    useAgentStore.getState().handleMemoryLearned({
+      sessionId: 'default',
+      memories: [
+        {
+          id: 'mem_learned_ws',
+          title: 'Learned from WS',
+          category: 'procedural',
+          scope: 'workspace',
+          source: 'reflection',
+        },
+      ],
+    });
+
+    expect(useAgentStore.getState().recentLearnedMemories).toHaveLength(1);
+    expect(useAgentStore.getState().recentLearnedMemories[0]?.id).toBe('mem_learned_ws');
+
+    useAgentStore.setState({ activeFolderId: 'folder_other' });
+
+    await waitFor(() => {
+      const urls = fetchSpy.mock.calls.map(([input]) => getUrlString(input));
+      expect(
+        urls.some((u) => u.includes('/api/memories?') && u.includes(encodeURIComponent('/repo/other'))),
+      ).toBe(true);
+    });
+  });
+
+  it('supports Load More pagination, Clear API Key, and provider preset auto-fill', async () => {
+    const page1Item = MOCK_MEMORIES[0]!;
+    const page2Item = MOCK_MEMORIES[1]!;
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const urlStr = getUrlString(input);
+      if (isMemorySettingsUrl(input)) {
+        if (init?.method === 'POST') {
+          const body = JSON.parse(String(init.body)) as {
+            embedding: { enabled: boolean; provider: 'ollama' | 'openai' | 'custom'; baseURL: string; model: string; apiKey?: string };
+          };
+          return new Response(
+            JSON.stringify({
+              success: true,
+              learningMode: 'auto',
+              embedding: {
+                enabled: body.embedding.enabled,
+                provider: body.embedding.provider,
+                baseURL: body.embedding.baseURL,
+                model: body.embedding.model,
+                hasApiKey: body.embedding.apiKey === '' ? false : true,
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            learningMode: 'auto',
+            embedding: {
+              ...DEFAULT_EMBEDDING_CONFIG,
+              hasApiKey: true,
+            },
+          }),
+          { status: 200 },
+        );
+      }
+
+      const url = new URL(urlStr, 'http://localhost');
+      const offset = Number(url.searchParams.get('offset') || '0');
+      return new Response(
+        JSON.stringify({
+          memories: offset > 0 ? [page2Item] : [page1Item],
+          total: 2,
+          stats: MOCK_LIST_RESPONSE.stats,
+        }),
+        { status: 200 },
+      );
+    });
+
+    render(<MemoryManager />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Always use ESM .js extensions')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('SQLite cleanup on Windows')).not.toBeInTheDocument();
+    expect(screen.getByText('顯示 1 / 2 筆')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '載入更多' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('SQLite cleanup on Windows')).toBeInTheDocument();
+    });
+    expect(fetchSpy.mock.calls.some(([input]) => getUrlString(input).includes('offset=1'))).toBe(true);
+
+    // Open embedding panel, verify preset auto-fill on provider switch, and clear API key
+    fireEvent.click(screen.getByRole('button', { name: '語義向量' }));
+    fireEvent.change(screen.getByLabelText('Provider'), { target: { value: 'openai' } });
+    expect((screen.getByLabelText('Base URL') as HTMLInputElement).value).toBe(
+      'https://api.openai.com/v1',
+    );
+    expect((screen.getByLabelText('Model') as HTMLInputElement).value).toBe(
+      'text-embedding-3-small',
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '清除金鑰' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('已清除 API Key')).toBeInTheDocument();
+    });
+    const clearKeyCall = fetchSpy.mock.calls.find(
+      ([input, init]) =>
+        isMemorySettingsUrl(input) &&
+        init?.method === 'POST' &&
+        String(init.body).includes('"apiKey":""'),
+    );
+    expect(clearKeyCall).toBeDefined();
+  });
+
+  it('switches to Episodic Recall tab, calls GET /api/memories/episodes, and renders snippets', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const urlStr = getUrlString(input);
+      if (isMemorySettingsUrl(input)) {
+        return new Response(JSON.stringify({ learningMode: 'auto' }), { status: 200 });
+      }
+      if (urlStr.includes('/api/memories/episodes')) {
+        return new Response(
+          JSON.stringify({
+            episodes: [
+              {
+                sessionId: 'sess_past_1',
+                sessionTitle: 'Fix SQLite Busy Error',
+                messageId: 'msg_1',
+                role: 'assistant',
+                snippet: 'Set PRAGMA busy_timeout = 5000 in SqliteMemoryStore.',
+                timestamp: 1700000000000,
+                score: 4.5,
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify(MOCK_LIST_RESPONSE), { status: 200 });
+    });
+
+    render(<MemoryManager />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Always use ESM .js extensions')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '歷史對話回溯' }));
+    fireEvent.change(screen.getByPlaceholderText('搜尋過去的對話內容...'), {
+      target: { value: 'busy_timeout' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '搜尋對話' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Fix SQLite Busy Error')).toBeInTheDocument();
+    });
+    expect(
+      screen.getByText('Set PRAGMA busy_timeout = 5000 in SqliteMemoryStore.'),
+    ).toBeInTheDocument();
+
+    const episodeCall = fetchSpy.mock.calls.find(([input]) =>
+      getUrlString(input).includes('/api/memories/episodes?'),
+    );
+    expect(episodeCall).toBeDefined();
+    expect(getUrlString(episodeCall![0])).toContain('q=busy_timeout');
   });
 });

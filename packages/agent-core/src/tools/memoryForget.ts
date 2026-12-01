@@ -40,6 +40,24 @@ export class MemoryForgetTool extends BaseTool<MemoryForgetParams> {
     try {
       const id = params.id?.trim();
       if (id) {
+        const existing = memoryService.getMemory(id);
+        if (!existing) {
+          return {
+            toolCallId: '',
+            isError: true,
+            output: `No memory found with ID '${id}'.`,
+            summary: `Memory not found: ${id}`,
+          };
+        }
+        if (existing.pinned) {
+          return {
+            toolCallId: '',
+            isError: true,
+            output: `Cannot delete pinned memory '${id}' via memory_forget. Pinned memories are protected and must be unpinned or deleted manually in Settings.`,
+            summary: `Blocked deleting pinned memory ${id}`,
+          };
+        }
+
         const deleted = memoryService.deleteMemory(id);
         if (!deleted) {
           return {

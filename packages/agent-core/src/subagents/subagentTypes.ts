@@ -3,10 +3,12 @@ import type {
   FileDiff,
   FileDiagnosticsResult,
   LLMProviderType,
+  ModelQuotaResponse,
   SubagentInstanceInfo,
   SubagentModelTier,
   SubagentStatus,
   SubagentStructuredReport,
+  SwarmWorkspaceMode,
   ThinkingDepth,
   TokenUsage,
 } from '@harni/types';
@@ -40,7 +42,7 @@ export interface SpawnSubagentParams {
   background?: boolean;
   maxTokensBudget?: number;
   timeoutMs?: number;
-  isolation?: 'inherit' | 'worktree';
+  isolation?: SwarmWorkspaceMode;
   autoMergeWorktree?: boolean;
   alias?: string;
   fork?: string;
@@ -49,6 +51,7 @@ export interface SpawnSubagentParams {
   swarmEnabled?: boolean;
   swarmBoardService?: SwarmBoardService;
   getSessionMessages?: () => ChatMessage[];
+  getAvailableModelsWithQuota?: () => Promise<ModelQuotaResponse | null>;
 }
 
 export interface SubagentExecutionResult {
@@ -88,5 +91,12 @@ export interface SubagentManagerEvents {
     structuredReport?: SubagentStructuredReport;
     worktreePath?: string;
     worktreeBranch?: string;
+  }) => void;
+  'subagent:quota': (payload: {
+    sessionId: string;
+    subagentId: string;
+    memberName?: string;
+    model?: string;
+    message: string;
   }) => void;
 }

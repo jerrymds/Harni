@@ -151,6 +151,21 @@ export function registerMemoriesRoutes(router: Router): void {
           });
           return;
         }
+        if (trimmedBaseURL) {
+          let parsedUrl: URL;
+          try {
+            parsedUrl = new URL(trimmedBaseURL);
+          } catch {
+            sendJsonResponse(res, 400, { error: 'embedding.baseURL must be a valid URL' });
+            return;
+          }
+          if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+            sendJsonResponse(res, 400, {
+              error: 'embedding.baseURL must use http: or https: protocol',
+            });
+            return;
+          }
+        }
 
         if (typeof rawEmbedding.model !== 'string') {
           sendJsonResponse(res, 400, { error: 'embedding.model must be a string' });
@@ -234,6 +249,11 @@ export function registerMemoriesRoutes(router: Router): void {
   // GET /api/memories/episodes
   router.get('/api/memories/episodes', ({ res, url, ctx }) => {
     try {
+      if (!ctx.engine.getMemoryService()) {
+        sendJsonResponse(res, 503, { error: 'Memory service is not available' });
+        return;
+      }
+
       const q = url.searchParams.get('q')?.trim() || '';
       const rawWorkspaceRoot = url.searchParams.get('workspaceRoot')?.trim() || undefined;
       const excludeSessionId = url.searchParams.get('excludeSessionId')?.trim() || undefined;
@@ -256,6 +276,11 @@ export function registerMemoriesRoutes(router: Router): void {
   // POST /api/memories/check-staleness
   router.post('/api/memories/check-staleness', async ({ req, res, ctx }) => {
     try {
+      if (!ctx.engine.getMemoryService()) {
+        sendJsonResponse(res, 503, { error: 'Memory service is not available' });
+        return;
+      }
+
       let rawBody: unknown;
       try {
         rawBody = await readJsonBody(req, ctx.readBodyOpts);
@@ -292,6 +317,11 @@ export function registerMemoriesRoutes(router: Router): void {
   // POST /api/memories/reindex-embeddings
   router.post('/api/memories/reindex-embeddings', async ({ req, res, ctx }) => {
     try {
+      if (!ctx.engine.getMemoryService()) {
+        sendJsonResponse(res, 503, { error: 'Memory service is not available' });
+        return;
+      }
+
       let rawBody: unknown;
       try {
         rawBody = await readJsonBody(req, ctx.readBodyOpts);
@@ -480,8 +510,13 @@ export function registerMemoriesRoutes(router: Router): void {
         return;
       }
 
-      if (confidence !== undefined && (typeof confidence !== 'number' || !Number.isFinite(confidence))) {
-        sendJsonResponse(res, 400, { error: 'confidence must be a finite number' });
+      if (
+        confidence !== undefined &&
+        (typeof confidence !== 'number' || !Number.isFinite(confidence) || confidence < 0 || confidence > 1)
+      ) {
+        sendJsonResponse(res, 400, {
+          error: 'confidence must be a finite number between 0 and 1',
+        });
         return;
       }
 
@@ -639,8 +674,15 @@ export function registerMemoriesRoutes(router: Router): void {
       }
 
       if (rawBody.confidence !== undefined) {
-        if (typeof rawBody.confidence !== 'number' || !Number.isFinite(rawBody.confidence)) {
-          sendJsonResponse(res, 400, { error: 'confidence must be a finite number' });
+        if (
+          typeof rawBody.confidence !== 'number' ||
+          !Number.isFinite(rawBody.confidence) ||
+          rawBody.confidence < 0 ||
+          rawBody.confidence > 1
+        ) {
+          sendJsonResponse(res, 400, {
+            error: 'confidence must be a finite number between 0 and 1',
+          });
           return;
         }
         patch.confidence = rawBody.confidence;
@@ -650,6 +692,10 @@ export function registerMemoriesRoutes(router: Router): void {
       if (!existing) {
         sendJsonResponse(res, 404, { error: 'Memory not found' });
         return;
+      }
+
+      if (existing.scope === 'workspace' && existing.workspaceRoot) {
+        resolveContextWorkspaceRoot(ctx, existing.workspaceRoot);
       }
 
       const effectiveScope = patch.scope ?? existing.scope;
@@ -694,6 +740,16 @@ export function registerMemoriesRoutes(router: Router): void {
         return;
       }
 
+      const existing = memoryService.getMemory(id);
+      if (!existing) {
+        sendJsonResponse(res, 404, { error: 'Memory not found' });
+        return;
+      }
+
+      if (existing.scope === 'workspace' && existing.workspaceRoot) {
+        resolveContextWorkspaceRoot(ctx, existing.workspaceRoot);
+      }
+
       const deleted = memoryService.deleteMemory(id);
       if (!deleted) {
         sendJsonResponse(res, 404, { error: 'Memory not found' });
@@ -709,6 +765,11 @@ export function registerMemoriesRoutes(router: Router): void {
   // POST /api/memories/:id/verify
   router.post('/api/memories/:id/verify', async ({ req, res, params, ctx }) => {
     try {
+      if (!ctx.engine.getMemoryService()) {
+        sendJsonResponse(res, 503, { error: 'Memory service is not available' });
+        return;
+      }
+
       const id = params.id?.trim();
       if (!id) {
         sendJsonResponse(res, 400, { error: 'Memory id is required' });

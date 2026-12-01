@@ -21,6 +21,16 @@ import {
 
 const ALLOWED_SUBAGENT_TIERS: ReadonlyArray<SubagentModelTier> = ['fast', 'reasoning', 'inherit'];
 
+const SWARM_SLASH_REGEX = /^\/swarm(?:\s+([\s\S]*))?$/i;
+
+const SWARM_COORDINATOR_DIRECTIVE = [
+  '[SWARM COORDINATOR MODE]',
+  'Activate Swarm multi-agent coordination directly using the `swarm` and `swarm_wait` tools:',
+  '1. Initialize the swarm board with `swarm({ action: "title", title })` and `swarm({ action: "plan", plan })`.',
+  '2. Create topic channels as needed and spawn specialized workers via `swarm({ action: "add", name, brief, workspace, channels })` (prefer `workspace: "share"` or `"branch"` for parallel edits).',
+  '3. Coordinate via `@name`, `@prefix`, `@#channel`, or `@all` mentions, sleep with `swarm_wait` when waiting on peers, switch models on `[quota]` alerts, and post `[done]` (without `@mentions`) when finished.',
+].join('\n');
+
 function sanitizeModelTierMap(
   raw: unknown,
 ): Partial<Record<SubagentModelTier, string>> | undefined {
@@ -441,8 +451,20 @@ export class WebSocketHandler {
             ? strictOrchestration
             : this.dbService?.getSetting('strict_orchestration') === 'true';
 
+        const trimmedLeadingPrompt = typeof prompt === 'string' ? prompt.trimStart() : '';
+        const swarmSlashMatch = SWARM_SLASH_REGEX.exec(trimmedLeadingPrompt);
+        const effectiveSubagentsEnabled = swarmSlashMatch ? true : subagentsEnabled;
+        const effectivePrompt = swarmSlashMatch
+          ? (() => {
+              const taskBody = (swarmSlashMatch[1] ?? '').trim();
+              return taskBody
+                ? `${SWARM_COORDINATOR_DIRECTIVE}\n\n${taskBody}`
+                : SWARM_COORDINATOR_DIRECTIVE;
+            })()
+          : prompt;
+
         this.engine
-          .startTask(prompt, {
+          .startTask(effectivePrompt, {
             sessionId,
             attachments,
             mode: normalizeAgentMode(mode),
@@ -464,7 +486,7 @@ export class WebSocketHandler {
             testCommand,
             enableWorktree,
             enableCheckpoint,
-            subagentsEnabled,
+            subagentsEnabled: effectiveSubagentsEnabled,
             modelTierMap: effectiveModelTierMap,
             strictOrchestration: effectiveStrictOrchestration,
             contextWindow,
@@ -605,6 +627,116 @@ export class WebSocketHandler {
               });
             });
         }
+        break;
+      }
+
+      case 'swarm:post': {
+        const { sessionId, content, channel } = msg.payload || {};
+        if (sessionId) {
+          this.subscribeSession(ws, sessionId);
+        }
+        if (!sessionId || typeof content !== 'string' || !content.trim()) {
+          this.send(ws, 'error', {
+            code: 'SWARM_POST_ERROR',
+            message: 'Missing sessionId or message content',
+            sessionId,
+          });
+          break;
+        }
+        this.engine.postUserSwarmMessage(sessionId, content, channel);
+        break;
+      }
+
+      case 'swarm:model': {
+        const { sessionId, name, model } = msg.payload || {};
+        if (sessionId) {
+          this.subscribeSession(ws, sessionId);
+        }
+        if (!sessionId || !name || !model) {
+          this.send(ws, 'error', {
+            code: 'SWARM_MODEL_ERROR',
+            message: 'Missing sessionId, member name, or model',
+            sessionId,
+          });
+          break;
+        }
+        this.engine
+          .switchSwarmMemberModel(sessionId, name, model)
+          .then((res) => {
+            if (!res.success) {
+              this.send(ws, 'error', {
+                code: 'SWARM_MODEL_ERROR',
+                message: res.message,
+                sessionId,
+              });
+            }
+          })
+          .catch((err: unknown) => {
+            const errorMsg = err instanceof Error ? err.message : String(err);
+            this.send(ws, 'error', {
+              code: 'SWARM_MODEL_ERROR',
+              message: errorMsg,
+              sessionId,
+            });
+          });
+        break;
+      }
+
+      case 'swarm:worktree': {
+        const { sessionId, subagentId, action, commitMessage } = msg.payload || {};
+        if (sessionId) {
+          this.subscribeSession(ws, sessionId);
+        }
+        if (!sessionId || !subagentId || (action !== 'merge' && action !== 'discard')) {
+          this.send(ws, 'error', {
+            code: 'SWARM_WORKTREE_ERROR',
+            message: 'Invalid swarm:worktree payload',
+            sessionId,
+          });
+          break;
+        }
+        this.engine
+          .manageSwarmWorktree(sessionId, subagentId, action, commitMessage)
+          .then(async (res) => {
+            if (!res.success) {
+              this.send(ws, 'error', {
+                code: 'SWARM_WORKTREE_ERROR',
+                message: res.message,
+                sessionId,
+              });
+              return;
+            }
+            if (action === 'merge') {
+              const root = this.getClientWorkspaceRoot(ws);
+              const tree = await this.fsService.getFileTree(1, root);
+              this.send(ws, 'workspace:tree', { tree });
+            }
+          })
+          .catch((err: unknown) => {
+            const errorMsg = err instanceof Error ? err.message : String(err);
+            this.send(ws, 'error', {
+              code: 'SWARM_WORKTREE_ERROR',
+              message: errorMsg,
+              sessionId,
+            });
+          });
+        break;
+      }
+
+      case 'swarm:plan': {
+        const { sessionId, plan } = msg.payload || {};
+        if (sessionId) {
+          this.subscribeSession(ws, sessionId);
+        }
+        if (!sessionId || !plan || typeof plan !== 'object') {
+          this.send(ws, 'error', {
+            code: 'SWARM_PLAN_ERROR',
+            message: 'Missing sessionId or plan payload',
+            sessionId,
+          });
+          break;
+        }
+        this.engine.setSwarmPlan(sessionId, plan);
         break;
       }
 
@@ -845,6 +977,8 @@ export class WebSocketHandler {
       'schedule:cancelled',
       'swarm:updated',
       'swarm:message',
+      'swarm:quota',
+      'swarm:stall',
       'test:result',
       'file:diagnostics',
       'checkpoint:created',

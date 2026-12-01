@@ -1,11 +1,12 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import type { ChildProcess, spawn as nodeSpawn } from 'node:child_process';
+import { execFile, type ChildProcess, type spawn as nodeSpawn } from 'node:child_process';
 import * as fs from 'node:fs/promises';
 import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { promisify } from 'node:util';
 import {
   AntigravityProvider,
   composeAntigravityModel,
@@ -25,7 +26,13 @@ import {
 } from '../src/providers/agyPromptBuilder.js';
 import { HarniAcpMcpBridge } from '../src/providers/harniAcpMcpBridge.js';
 import { ProviderFactory } from '../src/providers/providerFactory.js';
-import { AgentCoreEngine, MockProvider, SubagentManager } from '../src/index.js';
+import {
+  AgentCoreEngine,
+  MemoryService,
+  MockProvider,
+  SqliteMemoryStore,
+  SubagentManager,
+} from '../src/index.js';
 import type { ChatMessage } from '@harni/types';
 
 interface MockSpawnRecord {
@@ -42,6 +49,7 @@ interface MockSpawnRecord {
 }
 
 interface MockAcpControllerOptions {
+  stallOnInitialize?: boolean;
   stallOnPrompt?: boolean;
   onPrompt?: (
     msg: Record<string, any>,
@@ -124,6 +132,9 @@ function createMockAgySpawn(opts: MockAcpControllerOptions = {}): {
         }
 
         if (msg.method === 'initialize') {
+          if (opts.stallOnInitialize) {
+            continue;
+          }
           helpers.send({
             jsonrpc: '2.0',
             id: msg.id,
@@ -1835,6 +1846,420 @@ describe('Harni ACP MCP Bridge & Subagent Orchestration Integration', () => {
       await pool.shutdown();
       await bridge.close();
       await fs.rm(tmpWorkspace, { recursive: true, force: true });
+    }
+  });
+
+  it('auto-closes main ACP agy session after AgentCoreEngine task completion and starts fresh with history on next task', async () => {
+    const tmpWorkspace = await fs.mkdtemp(path.join(os.tmpdir(), 'harni-autoclose-'));
+    const pool = new AgyAcpSessionPool();
+    const bridge = new HarniAcpMcpBridge();
+    const engine = new AgentCoreEngine({
+      workspaceRoot: tmpWorkspace,
+      defaultProvider: 'antigravity',
+      autoTestEnabled: false,
+      gitCheckpointEnabled: false,
+    });
+
+    try {
+      const { spawnFn, records } = createMockAgySpawn({
+        onPrompt: (msg, { send }, record) => {
+          const text = msg.params?.prompt?.[0]?.text || '';
+          const reply = text.includes('Second ACP task') ? 'Second reply' : 'First reply';
+          send({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: {
+              update: {
+                sessionUpdate: 'agent_message_chunk',
+                content: { text: reply },
+              },
+            },
+          });
+          send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+          void record;
+        },
+      });
+
+      vi.spyOn(ProviderFactory, 'create').mockImplementation((_type, opts) => {
+        return new AntigravityProvider({
+          ...opts,
+          agyPath: 'agy',
+          spawnFn,
+          sessionPool: pool,
+          mcpBridge: bridge,
+        });
+      });
+
+      await engine.startTask('First ACP task', {
+        sessionId: 'sess_autoclose',
+        provider: 'antigravity',
+        model: 'claude-sonnet-5-5:acp',
+        autoApprove: true,
+      });
+
+      expect(records).toHaveLength(1);
+      expect(pool.getStats().activeSessions).toBe(0);
+      expect(records[0]!.requests.some((r) => r.method === 'session/close')).toBe(true);
+
+      await engine.startTask('Second ACP task', {
+        sessionId: 'sess_autoclose',
+        provider: 'antigravity',
+        model: 'claude-sonnet-5-5:acp',
+        autoApprove: true,
+      });
+
+      expect(records).toHaveLength(2);
+      const secondPromptText = records[1]!.requests.find((r) => r.method === 'session/prompt')
+        ?.params?.prompt?.[0]?.text;
+      expect(secondPromptText).toContain('## Earlier Conversation History');
+      expect(secondPromptText).toContain('First ACP task');
+      expect(secondPromptText).toContain('First reply');
+      expect(secondPromptText).toContain('Second ACP task');
+      expect(pool.getStats().activeSessions).toBe(0);
+      expect(records[1]!.requests.some((r) => r.method === 'session/close')).toBe(true);
+    } finally {
+      await pool.shutdown();
+      await bridge.close();
+      await engine.dispose();
+      await fs.rm(tmpWorkspace, { recursive: true, force: true });
+    }
+  });
+
+  it('evictBySessionId with includeSubagents: false evicts only main session and preserves subagent sessions', async () => {
+    const pool = new AgyAcpSessionPool();
+    const { spawnFn, records } = createMockAgySpawn();
+
+    try {
+      await pool.getOrCreateSession('main_key', {
+        agyPath: 'agy',
+        spawnFn,
+        sessionId: 'sess_iso',
+        workspaceDir: process.cwd(),
+      });
+      await pool.getOrCreateSession('sub_key', {
+        agyPath: 'agy',
+        spawnFn,
+        sessionId: 'sess_iso',
+        subagentId: 'sub_1',
+        workspaceDir: process.cwd(),
+      });
+
+      expect(pool.getStats().activeSessions).toBe(2);
+
+      await pool.evictBySessionId('sess_iso', { includeSubagents: false });
+
+      expect(pool.getStats().activeSessions).toBe(1);
+      expect(pool.getStats().keys).toEqual(['sub_key']);
+      expect(records[0]!.requests.some((r) => r.method === 'session/close')).toBe(true);
+      expect(records[1]!.requests.some((r) => r.method === 'session/close')).toBe(false);
+    } finally {
+      await pool.shutdown();
+    }
+  });
+
+  it('AgyAcpSessionPool background idle reaper automatically closes idle session after idleTimeoutMs', async () => {
+    const pool = new AgyAcpSessionPool(4, 50);
+    const { spawnFn, records } = createMockAgySpawn();
+
+    try {
+      await pool.getOrCreateSession('idle_key', {
+        agyPath: 'agy',
+        spawnFn,
+        sessionId: 'sess_idle',
+        workspaceDir: process.cwd(),
+      });
+      expect(pool.getStats().activeSessions).toBe(1);
+
+      await new Promise((resolve) => setTimeout(resolve, 180));
+
+      expect(pool.getStats().activeSessions).toBe(0);
+      expect(records[0]!.requests.some((r) => r.method === 'session/close')).toBe(true);
+    } finally {
+      await pool.shutdown();
+    }
+  });
+
+  it('auto-closes both main and fast-LLM reflection agy processes after memory-bank skill with auto memory learning', async () => {
+    const execFileAsync = promisify(execFile);
+    const runGit = async (args: string[], cwd: string) => {
+      await execFileAsync('git', args, { cwd, windowsHide: true });
+    };
+
+    const tmpWorkspace = await fs.mkdtemp(path.join(os.tmpdir(), 'harni-mem-bank-agy-'));
+    const dbPath = path.join(tmpWorkspace, 'test-memory.db');
+    const store = new SqliteMemoryStore({ dbPath });
+    const memoryService = new MemoryService(store);
+    const pool = new AgyAcpSessionPool();
+    const bridge = new HarniAcpMcpBridge();
+    const engine = new AgentCoreEngine({
+      workspaceRoot: tmpWorkspace,
+      defaultProvider: 'antigravity',
+      autoTestEnabled: false,
+      gitCheckpointEnabled: false,
+      experienceLearningEnabled: true,
+      memoryService,
+      memoryLearningMode: 'auto',
+    });
+
+    try {
+      await runGit(['init'], tmpWorkspace);
+      await runGit(['config', 'user.email', 'test@example.com'], tmpWorkspace);
+      await runGit(['config', 'user.name', 'Test User'], tmpWorkspace);
+      await fs.mkdir(path.join(tmpWorkspace, 'memory-bank'), { recursive: true });
+      await fs.writeFile(
+        path.join(tmpWorkspace, 'memory-bank', 'activeContext.md'),
+        '# Active Context\nInitial state\n',
+        'utf-8',
+      );
+      await runGit(['add', '.'], tmpWorkspace);
+      await runGit(['commit', '-m', 'init'], tmpWorkspace);
+
+      // Seed an existing similar memory so consolidation compare also triggers a fast-LLM call
+      memoryService.saveMemory({
+        scope: 'workspace',
+        workspaceRoot: tmpWorkspace,
+        category: 'fact',
+        title: 'Memory Bank Active Context',
+        content: 'Initial activeContext tracking.',
+        tags: ['memory-bank'],
+        relatedFiles: ['memory-bank/activeContext.md'],
+        source: 'explicit_tool',
+      });
+
+      const { spawnFn, records } = createMockAgySpawn({
+        onPrompt: async (msg, { send }) => {
+          const text = msg.params?.prompt?.[0]?.text || '';
+          let reply = 'Memory Bank updated successfully.';
+          if (text.includes('Candidate Memory:')) {
+            reply = JSON.stringify({ decision: 'ADD' });
+          } else if (text.includes('Task Description:')) {
+            reply = JSON.stringify({
+              candidates: [
+                {
+                  scope: 'workspace',
+                  category: 'fact',
+                  title: 'Memory Bank Active Context Synced',
+                  content: 'Updated activeContext.md with current milestones.',
+                  tags: ['memory-bank', 'activeContext'],
+                  relatedFiles: ['memory-bank/activeContext.md'],
+                  confidence: 0.9,
+                },
+              ],
+            });
+          } else {
+            // Simulate editing memory-bank/activeContext.md during the main ACP turn
+            await fs.writeFile(
+              path.join(tmpWorkspace, 'memory-bank', 'activeContext.md'),
+              '# Active Context\nUpdated milestone state\n',
+              'utf-8',
+            );
+          }
+
+          send({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: {
+              update: {
+                sessionUpdate: 'agent_message_chunk',
+                content: { text: reply },
+              },
+            },
+          });
+          send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+        },
+      });
+
+      vi.spyOn(ProviderFactory, 'create').mockImplementation((_type, opts) => {
+        return new AntigravityProvider({
+          ...opts,
+          agyPath: 'agy',
+          spawnFn,
+          sessionPool: pool,
+          mcpBridge: bridge,
+        });
+      });
+
+      await engine.startTask('請使用 memory-bank 技能幫我更新 Memory Bank，不要執行測試', {
+        sessionId: 'sess_memory_bank',
+        provider: 'antigravity',
+        model: 'claude-sonnet-5-5:acp',
+        autoApprove: true,
+      });
+
+      // Wait a tick for any async close promises if needed
+      expect(records.length).toBeGreaterThanOrEqual(2);
+      // Fast reflection sessions must not inherit `:acp` model forcing built-in tools enabled
+      for (const fastRec of records.slice(1)) {
+        const sessionNewReq = fastRec.requests.find((r) => r.method === 'session/new');
+        expect(sessionNewReq?.params?._meta?.antigravity?.disableBuiltInTools).toBe(true);
+      }
+      expect(pool.getStats().activeSessions).toBe(0);
+      for (const rec of records) {
+        expect(rec.requests.some((r) => r.method === 'session/close')).toBe(true);
+      }
+    } finally {
+      await pool.shutdown();
+      await bridge.close();
+      await engine.dispose();
+      store.close();
+      await fs.rm(tmpWorkspace, { recursive: true, force: true });
+    }
+  });
+
+  it('auto-closes all agy processes after git_smart_commit skill when dirty files trigger memory reflection', async () => {
+    const execFileAsync = promisify(execFile);
+    const runGit = async (args: string[], cwd: string) => {
+      await execFileAsync('git', args, { cwd, windowsHide: true });
+    };
+
+    const tmpWorkspace = await fs.mkdtemp(path.join(os.tmpdir(), 'harni-git-commit-agy-'));
+    const dbPath = path.join(tmpWorkspace, 'test-memory.db');
+    const store = new SqliteMemoryStore({ dbPath });
+    const memoryService = new MemoryService(store);
+    const pool = new AgyAcpSessionPool();
+    const bridge = new HarniAcpMcpBridge();
+    const engine = new AgentCoreEngine({
+      workspaceRoot: tmpWorkspace,
+      defaultProvider: 'antigravity',
+      autoTestEnabled: false,
+      gitCheckpointEnabled: false,
+      experienceLearningEnabled: true,
+      memoryService,
+      memoryLearningMode: 'auto',
+    });
+
+    try {
+      await runGit(['init'], tmpWorkspace);
+      await runGit(['config', 'user.email', 'test@example.com'], tmpWorkspace);
+      await runGit(['config', 'user.name', 'Test User'], tmpWorkspace);
+      await fs.writeFile(path.join(tmpWorkspace, 'README.md'), '# Repo\n', 'utf-8');
+      await runGit(['add', '.'], tmpWorkspace);
+      await runGit(['commit', '-m', 'init'], tmpWorkspace);
+      // Leave an unstaged/untracked change in the repo after commit scenario
+      await fs.writeFile(path.join(tmpWorkspace, 'notes.md'), 'uncommitted note\n', 'utf-8');
+
+      const { spawnFn, records } = createMockAgySpawn({
+        onPrompt: (msg, { send }) => {
+          const text = msg.params?.prompt?.[0]?.text || '';
+          let reply = 'Commit completed.';
+          if (text.includes('Candidate Memory:')) {
+            reply = JSON.stringify({ decision: 'NOOP' });
+          } else if (text.includes('Task Description:')) {
+            reply = JSON.stringify({
+              candidates: [
+                {
+                  scope: 'workspace',
+                  category: 'procedural',
+                  title: 'Git Smart Commit Cleanup',
+                  content: 'Run checkpoint cleanup after git commit.',
+                  tags: ['git'],
+                  relatedFiles: ['notes.md'],
+                  confidence: 0.85,
+                },
+              ],
+            });
+          }
+
+          send({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: {
+              update: {
+                sessionUpdate: 'agent_message_chunk',
+                content: { text: reply },
+              },
+            },
+          });
+          send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+        },
+      });
+
+      vi.spyOn(ProviderFactory, 'create').mockImplementation((_type, opts) => {
+        return new AntigravityProvider({
+          ...opts,
+          agyPath: 'agy',
+          spawnFn,
+          sessionPool: pool,
+          mcpBridge: bridge,
+        });
+      });
+
+      await engine.startTask(
+        '請使用 git_smart_commit 技能檢查當前 Git 異動並生成標準 Commit Message，不要執行測試',
+        {
+          sessionId: 'sess_git_smart_commit',
+          provider: 'antigravity',
+          model: 'claude-sonnet-5-5:acp',
+          autoApprove: true,
+        },
+      );
+
+      expect(records.length).toBeGreaterThanOrEqual(2);
+      expect(pool.getStats().activeSessions).toBe(0);
+      for (const rec of records) {
+        expect(rec.requests.some((r) => r.method === 'session/close')).toBe(true);
+      }
+    } finally {
+      await pool.shutdown();
+      await bridge.close();
+      await engine.dispose();
+      store.close();
+      await fs.rm(tmpWorkspace, { recursive: true, force: true });
+    }
+  });
+
+  it('AntigravityProvider.releaseSession() releases pooled session even when sessionId is omitted', async () => {
+    const pool = new AgyAcpSessionPool();
+    const bridge = new HarniAcpMcpBridge();
+    const { spawnFn, records } = createMockAgySpawn();
+
+    try {
+      const provider = new AntigravityProvider({
+        agyPath: 'agy',
+        spawnFn,
+        sessionPool: pool,
+        mcpBridge: bridge,
+        workspaceRoot: process.cwd(),
+      });
+
+      await provider.streamCompletion([userMsg('Hello without sessionId')], 'sys', [], () => {});
+      expect(pool.getStats().activeSessions).toBe(1);
+
+      await provider.releaseSession();
+      expect(pool.getStats().activeSessions).toBe(0);
+      expect(records[0]!.requests.some((r) => r.method === 'session/close')).toBe(true);
+    } finally {
+      await pool.shutdown();
+      await bridge.close();
+    }
+  });
+
+  it('AgyAcpSession.start(signal) aborts stalled handshake promptly and cleans up session', async () => {
+    const pool = new AgyAcpSessionPool();
+    const { spawnFn, records } = createMockAgySpawn({ stallOnInitialize: true });
+    const controller = new AbortController();
+
+    try {
+      const timer = setTimeout(() => controller.abort(), 25);
+      await expect(
+        pool.getOrCreateSession(
+          'stalled_key',
+          {
+            agyPath: 'agy',
+            spawnFn,
+            sessionId: 'sess_stall',
+            workspaceDir: process.cwd(),
+            startupTimeoutMs: 5000,
+          },
+          controller.signal,
+        ),
+      ).rejects.toThrow();
+      clearTimeout(timer);
+
+      expect(pool.getStats().activeSessions).toBe(0);
+      expect(records).toHaveLength(1);
+    } finally {
+      await pool.shutdown();
     }
   });
 });

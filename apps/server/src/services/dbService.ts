@@ -6,6 +6,16 @@ import {
   normalizeAgentMode,
   type ChatSession,
   type ChatMessage,
+  type SubagentStatus,
+  type SwarmBoardState,
+  type SwarmChannelInfo,
+  type SwarmMemberInfo,
+  type SwarmMessage,
+  type SwarmMessageKind,
+  type SwarmPersistenceAdapter,
+  type SwarmPlanOverview,
+  type SwarmScreenshot,
+  type SwarmWorkspaceMode,
   type WorkspaceFolder,
   type LLMProviderType,
 } from '@harni/types';
@@ -28,7 +38,7 @@ interface MessageRow {
   timestamp: number;
 }
 
-export class DBService {
+export class DBService implements SwarmPersistenceAdapter {
   private db: DatabaseSync;
   private dbPath: string;
   private security: SecurityService;
@@ -114,6 +124,65 @@ export class DBService {
       CREATE INDEX IF NOT EXISTS idx_sessions_folder_id ON sessions(folder_id);
       CREATE INDEX IF NOT EXISTS idx_sessions_created_at ON sessions(created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_messages_session_id ON messages(session_id, timestamp ASC);
+
+      CREATE TABLE IF NOT EXISTS swarm_boards (
+        session_id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        head_seq INTEGER NOT NULL,
+        plan_json TEXT,
+        stall_monitor_enabled INTEGER,
+        last_activity_at INTEGER,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS swarm_members (
+        session_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        subagent_id TEXT NOT NULL,
+        role TEXT NOT NULL,
+        type_name TEXT NOT NULL,
+        model TEXT,
+        status TEXT NOT NULL,
+        added_by TEXT NOT NULL,
+        workspace_isolation TEXT,
+        forked_from TEXT,
+        channels_json TEXT,
+        waiting_since_seq INTEGER,
+        wait_mentions_only INTEGER,
+        wait_reason TEXT,
+        worktree_path TEXT,
+        worktree_branch TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (session_id, name)
+      );
+
+      CREATE TABLE IF NOT EXISTS swarm_channels (
+        session_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        topic TEXT,
+        created_by TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        archived INTEGER DEFAULT 0,
+        members_json TEXT NOT NULL,
+        PRIMARY KEY (session_id, name)
+      );
+
+      CREATE TABLE IF NOT EXISTS swarm_messages (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        channel TEXT NOT NULL,
+        sender TEXT NOT NULL,
+        sender_subagent_id TEXT,
+        content TEXT NOT NULL,
+        mentions_json TEXT NOT NULL,
+        kind TEXT,
+        screenshots_json TEXT,
+        timestamp INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_swarm_messages_session_seq ON swarm_messages(session_id, seq ASC);
     `);
   }
 
@@ -331,10 +400,13 @@ export class DBService {
   }
 
   public deleteSession(sessionId: string): void {
-    const delMsgStmt = this.db.prepare('DELETE FROM messages WHERE session_id = ?');
-    delMsgStmt.run(sessionId);
-    const stmt = this.db.prepare('DELETE FROM sessions WHERE id = ?');
-    stmt.run(sessionId);
+    this.runInTransaction(() => {
+      const delMsgStmt = this.db.prepare('DELETE FROM messages WHERE session_id = ?');
+      delMsgStmt.run(sessionId);
+      this.deleteSwarmBoard(sessionId);
+      const stmt = this.db.prepare('DELETE FROM sessions WHERE id = ?');
+      stmt.run(sessionId);
+    });
   }
 
   private toChatRole(role: string): ChatMessage['role'] {
@@ -671,7 +743,9 @@ export class DBService {
     try {
       const stmt = this.db.prepare('SELECT provider FROM credentials');
       const rows = stmt.all() as Array<{ provider: string }>;
-      storedProviders = rows.map((r) => r.provider).filter(Boolean);
+      storedProviders = rows
+        .map((r) => r.provider)
+        .filter((provider) => Boolean(provider) && provider !== 'memory-embedding');
     } catch {}
 
     const allProviders = Array.from(new Set([...baseProviders, ...storedProviders]));
@@ -799,6 +873,349 @@ export class DBService {
         importedSessions,
         importedMessages,
       };
+    });
+  }
+
+  // --- Swarm Persistence Adapter ---
+
+  private parseJsonSafe<T>(raw: string | null | undefined, fallback: T): T {
+    if (!raw) return fallback;
+    try {
+      return JSON.parse(raw) as T;
+    } catch {
+      return fallback;
+    }
+  }
+
+  public saveSwarmBoard(state: SwarmBoardState): void {
+    this.runInTransaction(() => {
+      const now = Date.now();
+      const updatedAt = state.updatedAt || now;
+
+      const boardStmt = this.db.prepare(`
+        INSERT INTO swarm_boards (
+          session_id, title, head_seq, plan_json, stall_monitor_enabled, last_activity_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(session_id) DO UPDATE SET
+          title = excluded.title,
+          head_seq = excluded.head_seq,
+          plan_json = excluded.plan_json,
+          stall_monitor_enabled = excluded.stall_monitor_enabled,
+          last_activity_at = excluded.last_activity_at,
+          updated_at = excluded.updated_at;
+      `);
+      boardStmt.run(
+        state.sessionId,
+        state.title ?? '',
+        state.headSeq ?? 0,
+        state.plan ? JSON.stringify(state.plan) : null,
+        state.stallMonitorEnabled === undefined ? null : state.stallMonitorEnabled ? 1 : 0,
+        state.lastActivityAt ?? null,
+        updatedAt,
+      );
+
+      this.db.prepare('DELETE FROM swarm_members WHERE session_id = ?').run(state.sessionId);
+      if (state.members.length > 0) {
+        const memberStmt = this.db.prepare(`
+          INSERT INTO swarm_members (
+            session_id, name, subagent_id, role, type_name, model, status, added_by,
+            workspace_isolation, forked_from, channels_json, waiting_since_seq,
+            wait_mentions_only, wait_reason, worktree_path, worktree_branch,
+            created_at, updated_at
+          )
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `);
+        for (const m of state.members) {
+          memberStmt.run(
+            state.sessionId,
+            m.name,
+            m.subagentId,
+            m.role,
+            m.typeName,
+            m.model ?? null,
+            m.status,
+            m.addedBy,
+            m.workspaceIsolation ?? null,
+            m.forkedFrom ?? null,
+            m.channels ? JSON.stringify(m.channels) : null,
+            m.waitingSinceSeq ?? null,
+            m.waitMentionsOnly === undefined ? null : m.waitMentionsOnly ? 1 : 0,
+            m.waitReason ?? null,
+            m.worktreePath ?? null,
+            m.worktreeBranch ?? null,
+            m.createdAt || now,
+            m.updatedAt || now,
+          );
+        }
+      }
+
+      this.db.prepare('DELETE FROM swarm_channels WHERE session_id = ?').run(state.sessionId);
+      if (state.channels.length > 0) {
+        const channelStmt = this.db.prepare(`
+          INSERT INTO swarm_channels (
+            session_id, name, topic, created_by, created_at, archived, members_json
+          )
+          VALUES (?, ?, ?, ?, ?, ?, ?)
+        `);
+        for (const ch of state.channels) {
+          channelStmt.run(
+            state.sessionId,
+            ch.name,
+            ch.topic ?? null,
+            ch.createdBy,
+            ch.createdAt || now,
+            ch.archived ? 1 : 0,
+            JSON.stringify(ch.members ?? []),
+          );
+        }
+      }
+
+      if (state.messages.length > 0) {
+        const msgStmt = this.db.prepare(`
+          INSERT INTO swarm_messages (
+            id, session_id, seq, channel, sender, sender_subagent_id, content,
+            mentions_json, kind, screenshots_json, timestamp
+          )
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET
+            seq = excluded.seq,
+            channel = excluded.channel,
+            sender = excluded.sender,
+            sender_subagent_id = excluded.sender_subagent_id,
+            content = excluded.content,
+            mentions_json = excluded.mentions_json,
+            kind = excluded.kind,
+            screenshots_json = excluded.screenshots_json,
+            timestamp = excluded.timestamp;
+        `);
+        for (const msg of state.messages) {
+          msgStmt.run(
+            msg.id,
+            msg.sessionId || state.sessionId,
+            msg.seq,
+            msg.channel || 'main',
+            msg.sender,
+            msg.senderSubagentId ?? null,
+            msg.content,
+            JSON.stringify(msg.mentions ?? []),
+            msg.kind ?? null,
+            msg.screenshots ? JSON.stringify(msg.screenshots) : null,
+            msg.timestamp || now,
+          );
+        }
+      }
+    });
+  }
+
+  public loadSwarmBoard(sessionId: string): SwarmBoardState | null {
+    const boardRow = this.db
+      .prepare(
+        `SELECT session_id, title, head_seq, plan_json, stall_monitor_enabled, last_activity_at, updated_at
+         FROM swarm_boards WHERE session_id = ?`,
+      )
+      .get(sessionId) as
+      | {
+          session_id: string;
+          title: string;
+          head_seq: number;
+          plan_json: string | null;
+          stall_monitor_enabled: number | null;
+          last_activity_at: number | null;
+          updated_at: number;
+        }
+      | undefined;
+
+    if (!boardRow) {
+      return null;
+    }
+
+    const memberRows = this.db
+      .prepare(
+        `SELECT name, subagent_id, role, type_name, model, status, added_by,
+                workspace_isolation, forked_from, channels_json, waiting_since_seq,
+                wait_mentions_only, wait_reason, worktree_path, worktree_branch,
+                created_at, updated_at
+         FROM swarm_members WHERE session_id = ? ORDER BY created_at ASC`,
+      )
+      .all(sessionId) as Array<{
+      name: string;
+      subagent_id: string;
+      role: string;
+      type_name: string;
+      model: string | null;
+      status: string;
+      added_by: string;
+      workspace_isolation: string | null;
+      forked_from: string | null;
+      channels_json: string | null;
+      waiting_since_seq: number | null;
+      wait_mentions_only: number | null;
+      wait_reason: string | null;
+      worktree_path: string | null;
+      worktree_branch: string | null;
+      created_at: number;
+      updated_at: number;
+    }>;
+
+    const channelRows = this.db
+      .prepare(
+        `SELECT name, topic, created_by, created_at, archived, members_json
+         FROM swarm_channels WHERE session_id = ? ORDER BY created_at ASC`,
+      )
+      .all(sessionId) as Array<{
+      name: string;
+      topic: string | null;
+      created_by: string;
+      created_at: number;
+      archived: number | null;
+      members_json: string;
+    }>;
+
+    const messageRows = this.db
+      .prepare(
+        `SELECT id, session_id, seq, channel, sender, sender_subagent_id, content,
+                mentions_json, kind, screenshots_json, timestamp
+         FROM swarm_messages WHERE session_id = ? ORDER BY seq ASC, timestamp ASC`,
+      )
+      .all(sessionId) as Array<{
+      id: string;
+      session_id: string;
+      seq: number;
+      channel: string;
+      sender: string;
+      sender_subagent_id: string | null;
+      content: string;
+      mentions_json: string;
+      kind: string | null;
+      screenshots_json: string | null;
+      timestamp: number;
+    }>;
+
+    const members: SwarmMemberInfo[] = memberRows.map((r) => ({
+      name: r.name,
+      subagentId: r.subagent_id,
+      role: r.role,
+      typeName: r.type_name,
+      ...(r.model !== null ? { model: r.model } : {}),
+      status: r.status as SubagentStatus,
+      addedBy: r.added_by,
+      ...(r.workspace_isolation !== null
+        ? { workspaceIsolation: r.workspace_isolation as SwarmWorkspaceMode }
+        : {}),
+      ...(r.forked_from !== null ? { forkedFrom: r.forked_from } : {}),
+      ...(r.channels_json !== null
+        ? { channels: this.parseJsonSafe<string[]>(r.channels_json, ['main']) }
+        : {}),
+      ...(r.waiting_since_seq !== null ? { waitingSinceSeq: r.waiting_since_seq } : {}),
+      ...(r.wait_mentions_only !== null
+        ? { waitMentionsOnly: Boolean(r.wait_mentions_only) }
+        : {}),
+      ...(r.wait_reason !== null ? { waitReason: r.wait_reason } : {}),
+      ...(r.worktree_path !== null ? { worktreePath: r.worktree_path } : {}),
+      ...(r.worktree_branch !== null ? { worktreeBranch: r.worktree_branch } : {}),
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    }));
+
+    const channels: SwarmChannelInfo[] = channelRows.map((r) => ({
+      name: r.name,
+      ...(r.topic !== null ? { topic: r.topic } : {}),
+      createdBy: r.created_by,
+      createdAt: r.created_at,
+      archived: Boolean(r.archived),
+      members: this.parseJsonSafe<string[]>(r.members_json, []),
+    }));
+
+    const messages: SwarmMessage[] = messageRows.map((r) => {
+      const screenshots = this.parseJsonSafe<SwarmScreenshot[] | undefined>(
+        r.screenshots_json,
+        undefined,
+      );
+      return {
+        id: r.id,
+        seq: r.seq,
+        sessionId: r.session_id,
+        channel: r.channel,
+        sender: r.sender,
+        ...(r.sender_subagent_id !== null ? { senderSubagentId: r.sender_subagent_id } : {}),
+        content: r.content,
+        ...(r.kind !== null ? { kind: r.kind as SwarmMessageKind } : {}),
+        mentions: this.parseJsonSafe<string[]>(r.mentions_json, []),
+        ...(screenshots && screenshots.length > 0 ? { screenshots } : {}),
+        timestamp: r.timestamp,
+      };
+    });
+
+    const plan = this.parseJsonSafe<SwarmPlanOverview | undefined>(boardRow.plan_json, undefined);
+
+    return {
+      sessionId: boardRow.session_id,
+      title: boardRow.title,
+      headSeq: boardRow.head_seq,
+      channels,
+      members,
+      messages,
+      ...(plan ? { plan } : {}),
+      ...(boardRow.stall_monitor_enabled !== null
+        ? { stallMonitorEnabled: Boolean(boardRow.stall_monitor_enabled) }
+        : {}),
+      ...(boardRow.last_activity_at !== null
+        ? { lastActivityAt: boardRow.last_activity_at }
+        : {}),
+      updatedAt: boardRow.updated_at,
+    };
+  }
+
+  public appendSwarmMessage(message: SwarmMessage): void {
+    this.runInTransaction(() => {
+      const ts = message.timestamp || Date.now();
+      this.db
+        .prepare(
+          `INSERT OR IGNORE INTO swarm_messages (
+            id, session_id, seq, channel, sender, sender_subagent_id, content,
+            mentions_json, kind, screenshots_json, timestamp
+          )
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          message.id,
+          message.sessionId,
+          message.seq,
+          message.channel || 'main',
+          message.sender,
+          message.senderSubagentId ?? null,
+          message.content,
+          JSON.stringify(message.mentions ?? []),
+          message.kind ?? null,
+          message.screenshots ? JSON.stringify(message.screenshots) : null,
+          ts,
+        );
+
+      this.db
+        .prepare(
+          `INSERT INTO swarm_boards (
+            session_id, title, head_seq, plan_json, stall_monitor_enabled, last_activity_at, updated_at
+          )
+          VALUES (?, '', ?, NULL, NULL, ?, ?)
+          ON CONFLICT(session_id) DO UPDATE SET
+            head_seq = CASE
+              WHEN excluded.head_seq > swarm_boards.head_seq THEN excluded.head_seq
+              ELSE swarm_boards.head_seq
+            END,
+            last_activity_at = excluded.last_activity_at,
+            updated_at = excluded.updated_at`,
+        )
+        .run(message.sessionId, message.seq, ts, ts);
+    });
+  }
+
+  public deleteSwarmBoard(sessionId: string): void {
+    this.runInTransaction(() => {
+      this.db.prepare('DELETE FROM swarm_messages WHERE session_id = ?').run(sessionId);
+      this.db.prepare('DELETE FROM swarm_channels WHERE session_id = ?').run(sessionId);
+      this.db.prepare('DELETE FROM swarm_members WHERE session_id = ?').run(sessionId);
+      this.db.prepare('DELETE FROM swarm_boards WHERE session_id = ?').run(sessionId);
     });
   }
 

@@ -36,6 +36,25 @@ const app = createApp({
   workspaceRoot: resolveDefaultWorkspace(),
 });
 
+let shuttingDown = false;
+const handleShutdownSignal = (signal: NodeJS.Signals) => {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`[Server] Received ${signal}, shutting down...`);
+  void app
+    .stop()
+    .then(() => {
+      process.exit(0);
+    })
+    .catch((err) => {
+      console.error('[Server] Error during shutdown:', err);
+      process.exit(1);
+    });
+};
+
+process.on('SIGINT', () => handleShutdownSignal('SIGINT'));
+process.on('SIGTERM', () => handleShutdownSignal('SIGTERM'));
+
 app.start().catch((err) => {
   console.error('Failed to start server:', err);
   process.exit(1);

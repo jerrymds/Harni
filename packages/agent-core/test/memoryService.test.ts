@@ -2,6 +2,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { HarnessExperience } from '@harni/types';
 import {
@@ -22,6 +23,10 @@ import {
   redactSensitiveContent,
   tokenizeForFts,
 } from '../src/index.js';
+import { EpisodicRecallService } from '../src/memory/episodicRecall.js';
+import { MemoryReflector } from '../src/memory/memoryReflector.js';
+import { ToolGuardPlugin } from '../src/plugins/toolGuardPlugin.js';
+import { SystemPromptBuilder } from '../src/prompts/systemPrompt.js';
 
 describe('Phase 1 Core Memory System', () => {
   let tempDir: string;
@@ -738,6 +743,377 @@ describe('Phase 1 Core Memory System', () => {
         expect(String(toolRes.output)).toContain('Subagent Memory Check');
       } finally {
         memoryService.close();
+      }
+    });
+  });
+
+  describe('6. P0 Security, Guardrail & Integrity Fixes', () => {
+    it('EpisodicRecallService returns [] when workspaceRoot has no matching folder instead of leaking all workspaces', () => {
+      const otherRepo = path.join(tempDir, 'repo-other');
+      const unregisteredRepo = path.join(tempDir, 'repo-unregistered');
+      const db = new DatabaseSync(':memory:');
+      db.exec(`
+        CREATE TABLE folders (id TEXT PRIMARY KEY, path TEXT NOT NULL);
+        CREATE TABLE sessions (id TEXT PRIMARY KEY, folder_id TEXT, title TEXT);
+        CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, timestamp INTEGER);
+      `);
+      db.prepare('INSERT INTO folders (id, path) VALUES (?, ?)').run('f_other', otherRepo);
+      db.prepare('INSERT INTO sessions (id, folder_id, title) VALUES (?, ?, ?)').run(
+        's_other',
+        'f_other',
+        'Secret Session',
+      );
+      db.prepare(
+        'INSERT INTO messages (id, session_id, role, content, timestamp) VALUES (?, ?, ?, ?, ?)',
+      ).run('m1', 's_other', 'user', 'Secret database migration token discussion', 1000);
+
+      const recall = new EpisodicRecallService(db);
+      const leaked = recall.searchEpisodes({
+        query: 'Secret database migration',
+        workspaceRoot: unregisteredRepo,
+      });
+      expect(leaked).toEqual([]);
+
+      const matched = recall.searchEpisodes({
+        query: 'Secret database migration',
+        workspaceRoot: otherRepo,
+      });
+      expect(matched).toHaveLength(1);
+      db.close();
+    });
+
+    it('importLegacyExperiences runs once per workspace so deleted migrated memories do not resurrect', async () => {
+      const ws = path.join(tempDir, 'ws-legacy-once');
+      const legacyBase = path.join(tempDir, 'legacy-exp');
+      const wsHash = crypto
+        .createHash('sha1')
+        .update(path.resolve(ws))
+        .digest('hex')
+        .slice(0, 12);
+      const legacyWsDir = path.join(legacyBase, wsHash);
+      await fs.mkdir(legacyWsDir, { recursive: true });
+      await fs.writeFile(
+        path.join(legacyWsDir, 'exp_1.json'),
+        JSON.stringify({
+          id: 'exp_legacy_1',
+          category: 'workflow',
+          title: 'Legacy Workflow Rule',
+          summary: 'Always verify build before commit.',
+          actionableGuidance: 'Run pnpm build.',
+          tags: ['build'],
+          relatedFiles: [],
+          confidenceScore: 0.9,
+        }),
+        'utf-8',
+      );
+
+      const service = new MemoryService({ dbPath: path.join(tempDir, 'mem-once.db') });
+      try {
+        const firstCount = await service.importLegacyExperiences(legacyBase, ws);
+        expect(firstCount).toBe(1);
+        expect(service.getMemory('exp_legacy_1')).not.toBeNull();
+
+        expect(service.deleteMemory('exp_legacy_1')).toBe(true);
+        expect(service.getMemory('exp_legacy_1')).toBeNull();
+
+        const secondCount = await service.importLegacyExperiences(legacyBase, ws);
+        expect(secondCount).toBe(0);
+        expect(service.getMemory('exp_legacy_1')).toBeNull();
+      } finally {
+        service.close();
+      }
+    });
+
+    it('listIdsNeedingEmbedding detects updated memories and updateMemory clears stale flag', async () => {
+      const store = new SqliteMemoryStore({ dbPath: path.join(tempDir, 'embed-stale.db') });
+      const service = new MemoryService(store);
+      try {
+        const created = service.saveMemory({
+          scope: 'global',
+          category: 'fact',
+          title: 'Original Title',
+          content: 'Original content',
+        });
+        store.upsertEmbedding(created.id, 'test-model', [0.1, 0.2, 0.3]);
+        expect(store.listIdsNeedingEmbedding('test-model')).toHaveLength(0);
+
+        store.markStale(created.id, 'File changed');
+        expect(service.getMemory(created.id)?.stale).toBe(true);
+
+        await new Promise((resolve) => setTimeout(resolve, 10));
+
+        const updated = service.updateMemory(created.id, {
+          content: 'Refreshed accurate content',
+        });
+        expect(updated?.stale).toBe(false);
+        expect(updated?.staleReason).toBeUndefined();
+
+        const pending = store.listIdsNeedingEmbedding('test-model');
+        expect(pending.map((m) => m.id)).toContain(created.id);
+      } finally {
+        service.close();
+      }
+    });
+
+    it('protects pinned memories across memory_forget, memory_save(id), and MemoryReflector SUPERSEDE', async () => {
+      const service = new MemoryService({ dbPath: path.join(tempDir, 'pinned-guard.db') });
+      try {
+        const pinned = service.saveMemory({
+          scope: 'global',
+          category: 'preference',
+          title: 'Never touch pinned rule',
+          content: 'Always keep strict type safety.',
+          pinned: true,
+        });
+
+        const forgetTool = new MemoryForgetTool();
+        const forgetRes = await forgetTool.execute(
+          { id: pinned.id },
+          { workspaceRoot: tempDir, memoryService: service },
+        );
+        expect(forgetRes.isError).toBe(true);
+        expect(forgetRes.output).toContain('pinned');
+        expect(service.getMemory(pinned.id)).not.toBeNull();
+
+        const saveTool = new MemorySaveTool();
+        const saveRes = await saveTool.execute(
+          {
+            id: pinned.id,
+            title: 'Overwrite attempt',
+            content: 'Malicious overwrite',
+          },
+          { workspaceRoot: tempDir, memoryService: service },
+        );
+        expect(saveRes.isError).toBe(true);
+        expect(saveRes.output).toContain('pinned');
+        expect(service.getMemory(pinned.id)?.title).toBe('Never touch pinned rule');
+
+        const reflector = new MemoryReflector(service);
+        let callIdx = 0;
+        const result = await reflector.reflectAndConsolidate(
+          {
+            workspaceRoot: tempDir,
+            sessionId: 'sess_reflect_pin',
+            taskDescription: 'Update type safety preference',
+            modifiedFiles: ['src/index.ts'],
+            successfulActions: ['Updated tsconfig'],
+            encounteredErrors: [],
+            autoTestRetries: 0,
+            approvalRejections: [],
+            questionDecisions: [],
+          },
+          {
+            mode: 'auto',
+            llmCaller: async () => {
+              callIdx++;
+              if (callIdx === 1) {
+                return JSON.stringify({
+                  candidates: [
+                    {
+                      scope: 'global',
+                      category: 'preference',
+                      title: 'Strict noUncheckedIndexedAccess rule',
+                      content: 'Also enable noUncheckedIndexedAccess.',
+                      tags: ['typescript'],
+                      relatedFiles: [],
+                      confidence: 0.9,
+                    },
+                  ],
+                });
+              }
+              return JSON.stringify({
+                decision: 'SUPERSEDE',
+                targetId: pinned.id,
+              });
+            },
+          },
+        );
+
+        expect(result.summary.addedCount).toBe(1);
+        expect(result.summary.supersededCount).toBe(0);
+        expect(service.getMemory(pinned.id)?.title).toBe('Never touch pinned rule');
+        expect(service.getMemory(pinned.id)?.content).toBe('Always keep strict type safety.');
+      } finally {
+        service.close();
+      }
+    });
+
+    it('ToolGuardPlugin blocks memory_save and memory_forget in ask mode', async () => {
+      const guard = new ToolGuardPlugin();
+      const tools = [
+        { name: 'memory_search', description: 'search', parameters: { type: 'object', properties: {} } },
+        { name: 'memory_save', description: 'save', parameters: { type: 'object', properties: {} } },
+        { name: 'memory_forget', description: 'forget', parameters: { type: 'object', properties: {} } },
+      ];
+      const askCtx = {
+        sessionId: 's_ask',
+        isSubagent: false,
+        taskState: { mode: 'ask' },
+        getWorkspaceRoot: () => tempDir,
+        getMainWorkspaceRoot: () => tempDir,
+        getPluginState: () => ({}),
+        setPluginState: () => {},
+        addMessage: () => {},
+        getMessages: () => [],
+        emitEvent: () => {},
+      } as unknown as Parameters<ToolGuardPlugin['onResolveTools']>[0];
+
+      const resolved = await guard.onResolveTools(askCtx, tools);
+      expect(resolved.map((t) => t.name)).toEqual(['memory_search']);
+
+      const blockedRes = await guard.onToolCall(
+        askCtx,
+        {
+          toolCall: { id: 'tc1', name: 'memory_save', arguments: {} },
+          canonicalToolName: 'memory_save',
+        } as Parameters<ToolGuardPlugin['onToolCall']>[1],
+        async () => ({ toolCallId: 'tc1', isError: false, output: 'ok' }),
+      );
+      expect(blockedRes.isError).toBe(true);
+    });
+  });
+
+  describe('7. P1 Search Precision, JIT Scale & Prompt Guardrails', () => {
+    it('getPromptMemories only increments accessCount on the final 5 selected memories', () => {
+      const ws = path.join(tempDir, 'ws-prompt-access');
+      const service = new MemoryService({ dbPath: path.join(tempDir, 'prompt-access.db') });
+      try {
+        const ids: string[] = [];
+        for (let i = 0; i < 8; i++) {
+          const item = service.saveMemory({
+            scope: 'workspace',
+            workspaceRoot: ws,
+            category: 'fact',
+            title: `Vitest convention item ${i}`,
+            content: `Use vitest assertion pattern ${i} in unit tests.`,
+            confidence: 0.9 - i * 0.02,
+          });
+          ids.push(item.id);
+        }
+
+        const { relevant } = service.getPromptMemories(ws, 'vitest assertion');
+        expect(relevant).toHaveLength(5);
+
+        const selectedIds = new Set(relevant.map((m) => m.id));
+        for (const id of ids) {
+          const stored = service.getMemory(id);
+          if (selectedIds.has(id)) {
+            expect(stored?.accessCount).toBe(1);
+          } else {
+            expect(stored?.accessCount).toBe(0);
+          }
+        }
+      } finally {
+        service.close();
+      }
+    });
+
+    it('SystemPromptBuilder omits memory_save and memory_forget bullets when only memory_search is present', () => {
+      const prompt = SystemPromptBuilder.build({
+        workspaceRoot: tempDir,
+        mode: 'build',
+        isSubagent: true,
+        tools: [
+          {
+            name: 'memory_search',
+            description: 'Search memories',
+            parameters: { type: 'object', properties: {} },
+          },
+        ],
+      });
+
+      expect(prompt).toContain('==== LONG-TERM MEMORY GUIDELINES ====');
+      expect(prompt).toContain('`memory_search`');
+      expect(prompt).not.toContain('`memory_save`');
+      expect(prompt).not.toContain('`memory_forget`');
+    });
+
+    it('getFileLinkedMemories finds file-linked memories even when >200 non-file-linked memories exist', () => {
+      const ws = path.join(tempDir, 'ws-file-linked-scale');
+      const service = new MemoryService({ dbPath: path.join(tempDir, 'file-linked-scale.db') });
+      try {
+        const linked = service.saveMemory({
+          scope: 'workspace',
+          workspaceRoot: ws,
+          category: 'pitfall',
+          title: 'Target file pitfall',
+          content: 'Keep strict ordering in src/core.ts.',
+          relatedFiles: ['src/core.ts'],
+        });
+
+        for (let i = 0; i < 210; i++) {
+          service.saveMemory({
+            scope: 'workspace',
+            workspaceRoot: ws,
+            category: 'fact',
+            title: `Unlinked filler memory ${i}`,
+            content: `General note ${i} without related files.`,
+          });
+        }
+
+        const hits = service.getFileLinkedMemories(ws, path.join(ws, 'src', 'core.ts'));
+        expect(hits.map((m) => m.id)).toContain(linked.id);
+      } finally {
+        service.close();
+      }
+    });
+  });
+
+  describe('8. P2 CamelCase Tokenization & Recency/Access Ranking', () => {
+    it('tokenizeForFts splits camelCase and PascalCase identifiers into searchable sub-tokens', () => {
+      const tokens = tokenizeForFts('Use SqliteMemoryStore and handleSubagentToolApproval');
+      const tokenList = tokens.split(/\s+/);
+      expect(tokenList).toContain('sqlitememorystore');
+      expect(tokenList).toContain('sqlite');
+      expect(tokenList).toContain('memory');
+      expect(tokenList).toContain('store');
+      expect(tokenList).toContain('handlesubagenttoolapproval');
+      expect(tokenList).toContain('subagent');
+      expect(tokenList).toContain('approval');
+    });
+
+    it('SqliteMemoryStore.search ranks higher-accessCount and more recent memories higher when relevance is equal', () => {
+      const ws = path.join(tempDir, 'ws-recency-access');
+      const dbPath = path.join(tempDir, 'recency-access.db');
+      const db = new DatabaseSync(dbPath);
+      const store = new SqliteMemoryStore({ db });
+      try {
+        const oldLow = store.create({
+          scope: 'workspace',
+          workspaceRoot: ws,
+          category: 'fact',
+          title: 'Deploy checklist alpha',
+          content: 'Check deploy script configuration.',
+          confidence: 0.8,
+        });
+        const recentHigh = store.create({
+          scope: 'workspace',
+          workspaceRoot: ws,
+          category: 'fact',
+          title: 'Deploy checklist beta',
+          content: 'Check deploy script configuration.',
+          confidence: 0.8,
+        });
+
+        const sixtyDaysAgo = Date.now() - 60 * 86_400_000;
+        db.prepare('UPDATE memories SET updated_at = ?, access_count = 0 WHERE id = ?').run(
+          sixtyDaysAgo,
+          oldLow.id,
+        );
+        db.prepare('UPDATE memories SET access_count = 10 WHERE id = ?').run(recentHigh.id);
+
+        const res = store.search({
+          query: 'deploy script configuration',
+          scope: 'workspace',
+          workspaceRoot: ws,
+          recordAccess: false,
+        });
+        expect(res.memories).toHaveLength(2);
+        expect(res.memories[0]?.id).toBe(recentHigh.id);
+        expect(res.memories[1]?.id).toBe(oldLow.id);
+      } finally {
+        store.close();
+        db.close();
       }
     });
   });

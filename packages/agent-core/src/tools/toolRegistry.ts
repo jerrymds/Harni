@@ -14,6 +14,7 @@ import { AskQuestionTool } from './askQuestion.js';
 import { ContrastiveProbeTool } from './contrastiveProbe.js';
 import { ScheduleTool } from './schedule.js';
 import { SwarmTool } from './swarm.js';
+import { SwarmWaitTool } from './swarmWait.js';
 import { MemorySearchTool } from './memorySearch.js';
 import { MemorySaveTool } from './memorySave.js';
 import { MemoryForgetTool } from './memoryForget.js';
@@ -96,6 +97,7 @@ export class ToolRegistry {
     this.register(new ContrastiveProbeTool());
     this.register(new ScheduleTool());
     this.register(new SwarmTool());
+    this.register(new SwarmWaitTool());
     this.register(new MemorySearchTool());
     this.register(new MemorySaveTool());
     this.register(new MemoryForgetTool());

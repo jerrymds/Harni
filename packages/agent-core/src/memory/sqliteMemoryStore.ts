@@ -172,8 +172,10 @@ export class SqliteMemoryStore {
       if (targetPath !== ':memory:') {
         this.db.exec('PRAGMA journal_mode = WAL;');
       }
-      this.db.exec('PRAGMA foreign_keys = ON;');
     }
+
+    this.db.exec('PRAGMA foreign_keys = ON;');
+    this.db.exec('PRAGMA busy_timeout = 5000;');
 
     this.initSchema();
   }
@@ -217,6 +219,11 @@ export class SqliteMemoryStore {
         tags_tokens,
         files_tokens,
         tokenize = 'unicode61'
+      );
+
+      CREATE TABLE IF NOT EXISTS memory_meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
       );
     `);
 
@@ -490,6 +497,18 @@ export class SqliteMemoryStore {
     return row ? mapRowToMemoryItem(row) : null;
   }
 
+  public getByIds(ids: string[]): MemoryItem[] {
+    const uniqueIds = Array.from(new Set(ids.map((id) => id.trim()).filter(Boolean)));
+    if (uniqueIds.length === 0) return [];
+
+    const placeholders = uniqueIds.map(() => '?').join(', ');
+    const rows = this.db
+      .prepare(`SELECT * FROM memories WHERE id IN (${placeholders})`)
+      .all(...uniqueIds) as Array<Record<string, unknown>>;
+
+    return rows.map((row) => mapRowToMemoryItem(row));
+  }
+
   public findByExactTitle(
     scope: MemoryScope,
     workspaceKey: string | null,
@@ -740,6 +759,7 @@ export class SqliteMemoryStore {
     let matchedItems: MemoryItem[] = [];
 
     if (trimmedQuery.length > 0) {
+      const now = Date.now();
       const matchQuery = buildFtsMatchQuery(trimmedQuery);
       const scored: Array<{ item: MemoryItem; score: number }> = [];
 
@@ -765,12 +785,17 @@ export class SqliteMemoryStore {
             options.relatedFile?.trim() && doesRelatedFileMatch(item, options.relatedFile),
           );
           const bm25Score = asNumber(row.bm25_score, 0);
+          const ageDays = Math.max(0, (now - item.updatedAt) / 86_400_000);
+          const recencyBoost = 0.6 * Math.exp(-ageDays / 30);
+          const accessBoost = Math.min(1.0, Math.log1p(Math.max(0, item.accessCount)) * 0.25);
           const score =
             bm25Score +
             (item.pinned ? 2.0 : 0) +
             (item.scope === 'workspace' ? 0.5 : 0) +
             (relatedFileMatched ? 3.0 : 0) +
             item.confidence * 0.5 +
+            recencyBoost +
+            accessBoost +
             (item.stale ? -1.5 : 0);
 
           scored.push({ item, score });
@@ -805,6 +830,9 @@ export class SqliteMemoryStore {
           const relatedFileMatched = Boolean(
             options.relatedFile?.trim() && doesRelatedFileMatch(item, options.relatedFile),
           );
+          const ageDays = Math.max(0, (now - item.updatedAt) / 86_400_000);
+          const recencyBoost = 0.6 * Math.exp(-ageDays / 30);
+          const accessBoost = Math.min(1.0, Math.log1p(Math.max(0, item.accessCount)) * 0.25);
           const score =
             (titleLower.includes(qLower) ? 5.0 : 0) +
             (tagsLower.includes(qLower) ? 4.0 : 0) +
@@ -815,6 +843,8 @@ export class SqliteMemoryStore {
             (item.scope === 'workspace' ? 0.5 : 0) +
             (relatedFileMatched ? 3.0 : 0) +
             item.confidence * 0.5 +
+            recencyBoost +
+            accessBoost +
             (item.stale ? -1.5 : 0);
 
           scored.push({ item, score });
@@ -941,6 +971,11 @@ export class SqliteMemoryStore {
     model: string,
     scope: MemoryScope | 'all',
     workspaceKey: string | null,
+    filters?: {
+      category?: MemoryCategory;
+      pinnedOnly?: boolean;
+      excludeStale?: boolean;
+    },
   ): Array<{ memoryId: string; vector: Float32Array }> {
     const whereClauses: string[] = ['e.model = ?'];
     const params: SQLInputValue[] = [model];
@@ -956,6 +991,17 @@ export class SqliteMemoryStore {
     } else if (workspaceKey) {
       whereClauses.push("(m.scope = 'global' OR (m.scope = 'workspace' AND m.workspace_key = ?))");
       params.push(workspaceKey);
+    }
+
+    if (filters?.category) {
+      whereClauses.push('m.category = ?');
+      params.push(filters.category);
+    }
+    if (filters?.pinnedOnly) {
+      whereClauses.push('m.pinned = 1');
+    }
+    if (filters?.excludeStale === true) {
+      whereClauses.push('m.stale = 0');
     }
 
     const rows = this.db
@@ -987,7 +1033,9 @@ export class SqliteMemoryStore {
     limit = 100,
   ): MemoryItem[] {
     const workspaceKey = workspaceRoot?.trim() ? computeWorkspaceKey(workspaceRoot) : null;
-    const whereClauses: string[] = ['(e.memory_id IS NULL OR e.model != ?)'];
+    const whereClauses: string[] = [
+      '(e.memory_id IS NULL OR e.model != ? OR e.updated_at < m.updated_at)',
+    ];
     const params: SQLInputValue[] = [model];
 
     if (workspaceKey) {
@@ -1021,6 +1069,31 @@ export class SqliteMemoryStore {
       )
       .all(workspaceKey) as Array<Record<string, unknown>>;
 
+    return rows.map((row) => mapRowToMemoryItem(row));
+  }
+
+  public listActiveMemoriesWithFiles(workspaceRoot: string): MemoryItem[] {
+    const workspaceKey = workspaceRoot.trim() ? computeWorkspaceKey(workspaceRoot) : null;
+    if (workspaceKey) {
+      const rows = this.db
+        .prepare(
+          `SELECT * FROM memories
+           WHERE stale = 0
+             AND related_files != '[]'
+             AND (scope = 'global' OR (scope = 'workspace' AND workspace_key = ?))`,
+        )
+        .all(workspaceKey) as Array<Record<string, unknown>>;
+      return rows.map((row) => mapRowToMemoryItem(row));
+    }
+
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM memories
+         WHERE stale = 0
+           AND related_files != '[]'
+           AND scope = 'global'`,
+      )
+      .all() as Array<Record<string, unknown>>;
     return rows.map((row) => mapRowToMemoryItem(row));
   }
 
@@ -1084,6 +1157,22 @@ export class SqliteMemoryStore {
       .run(cleaned, id);
 
     return this.getById(id);
+  }
+
+  public getMeta(key: string): string | null {
+    const row = this.db
+      .prepare('SELECT value FROM memory_meta WHERE key = ?')
+      .get(key) as Record<string, unknown> | undefined;
+    return typeof row?.value === 'string' ? row.value : null;
+  }
+
+  public setMeta(key: string, value: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO memory_meta (key, value) VALUES (?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      )
+      .run(key, value);
   }
 
   public close(): void {

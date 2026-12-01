@@ -378,7 +378,7 @@ export class MemoryReflector {
           ? { gitCommit: input.gitCommit }
           : {};
 
-      const existingRes = this.memoryService.searchMemories({
+      const existingRes = await this.memoryService.searchMemoriesHybrid({
         query: `${candidate.title} ${candidate.content.slice(0, 200)}`,
         scope: candidateScope,
         workspaceRoot: candidateWorkspaceRoot,

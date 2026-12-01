@@ -241,6 +241,20 @@ export class SkillRegistry {
 5. **整合最終計畫**：訪談結束後，彙整出周全結構化的 Implementation Plan 與驗證清單。`,
       requiredTools: ['read_file'],
     });
+
+    // 8. Multi-Agent Swarm Collaboration
+    this.register({
+      name: 'swarm',
+      category: 'workflow',
+      description: '多代理人協作蜂群模式 (Swarm)：透過共享訊息板、頻道、零消耗休眠、工作區隔離與動態模型切換協同完成複雜任務',
+      instructions: `### Swarm 多代理人協作流程 (Swarm SOP):
+1. **初始化蜂群與計畫**：協調者使用 \`swarm({ action: "title", title })\` 與 \`swarm({ action: "plan", plan })\` 建立任務目標與分工概覽。
+2. **建立頻道與指派 Worker**：使用 \`swarm({ action: "channel", op: "create", channel })\` 建立主題頻道，並以 \`swarm({ action: "add", name, brief, workspace, channels })\` 派發專責代理人（\`share\` 複製未提交變更，\`branch\` 由 HEAD 建立乾淨分支）。
+3. **精準通知與頻道標記**：使用 \`@name\`、群組前綴 \`@worker\`、\`@#channel\` 或 \`@all\` 喚醒對應成員；避免在非必要時觸發 \`@coordinator\`。
+4. **零 Token 休眠等待**：沒有立即工作時呼叫 \`swarm_wait({ since, mentions_only })\` 並結束回合，等待新訊息自動喚醒。
+5. **配額與停滯處理**：收到 \`[quota]\` 時以 \`swarm({ action: "models" })\` 查詢剩餘配額並用 \`swarm({ action: "model", name, model })\` 切換模型；完成總結時發送 \`[done]\`（不帶 \`@\`）解除停滯監控。`,
+      requiredTools: ['swarm', 'swarm_wait'],
+    });
   }
 
   /**

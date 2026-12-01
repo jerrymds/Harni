@@ -100,6 +100,7 @@ export class AntigravityProvider extends BaseLLMProvider {
   private readonly mcpBridge: HarniAcpMcpBridge;
   private readonly agyPath?: string;
   private readonly spawnFn?: typeof spawn;
+  private readonly ownedSessionKeys = new Set<string>();
 
   constructor(options: AntigravityProviderOptions = {}) {
     super(options);
@@ -113,6 +114,14 @@ export class AntigravityProvider extends BaseLLMProvider {
     const envTimeout = Number(process.env.ANTIGRAVITY_IDLE_TIMEOUT_MS);
     this.idleTimeoutMs =
       Number.isFinite(envTimeout) && envTimeout > 0 ? envTimeout : DEFAULT_IDLE_TIMEOUT_MS;
+  }
+
+  public override setModel(model: string): void {
+    super.setModel(model);
+    if (this.subagentId) {
+      const acpModelId = toAgyAcpModelId(model || this.defaultModel, this.thinkingDepth);
+      void this.sessionPool.setModelBySubagentId(this.subagentId, acpModelId).catch(() => {});
+    }
   }
 
   private resolveAuthData(): Record<string, unknown> {
@@ -244,24 +253,29 @@ export class AntigravityProvider extends BaseLLMProvider {
           ? authData.geminiDir
           : undefined;
 
-    const { session, isNew } = await this.sessionPool.getOrCreateSession(sessionKey, {
-      agyPath,
-      spawnFn: this.spawnFn,
-      model: acpModelId,
-      systemPrompt: preamble,
-      workspaceDir: this.workspaceRoot,
-      sessionId: this.sessionId,
-      subagentId: this.subagentId,
-      mcpServers: bridgeHandle ? [bridgeHandle.serverSpec] : [],
-      mcpToolsSignature,
-      internalMcpServerName: bridgeHandle?.serverName,
-      bridgedToolNames,
-      geminiDir,
-      dangerouslySkipPermissions,
-      interactivePermissions,
-      disableBuiltinTools,
-      turnTimeoutMs: this.idleTimeoutMs,
-    });
+    const { session, isNew } = await this.sessionPool.getOrCreateSession(
+      sessionKey,
+      {
+        agyPath,
+        spawnFn: this.spawnFn,
+        model: acpModelId,
+        systemPrompt: preamble,
+        workspaceDir: this.workspaceRoot,
+        sessionId: this.sessionId,
+        subagentId: this.subagentId,
+        mcpServers: bridgeHandle ? [bridgeHandle.serverSpec] : [],
+        mcpToolsSignature,
+        internalMcpServerName: bridgeHandle?.serverName,
+        bridgedToolNames,
+        geminiDir,
+        dangerouslySkipPermissions,
+        interactivePermissions,
+        disableBuiltinTools,
+        turnTimeoutMs: this.idleTimeoutMs,
+      },
+      signal,
+    );
+    this.ownedSessionKeys.add(sessionKey);
 
     const lastTurn = turns[turns.length - 1]!;
     const currentPrompt =
@@ -315,6 +329,7 @@ export class AntigravityProvider extends BaseLLMProvider {
         (err as Error)?.name === 'AbortError' ||
         signal?.aborted
       ) {
+        this.ownedSessionKeys.delete(sessionKey);
         await this.sessionPool.evictSession(sessionKey).catch(() => {});
       }
       throw err;
@@ -334,6 +349,26 @@ export class AntigravityProvider extends BaseLLMProvider {
       toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
       ...(lastUsage ? { usage: lastUsage } : {}),
     };
+  }
+
+  public async releaseSession(sessionId?: string): Promise<void> {
+    const ownedKeys = Array.from(this.ownedSessionKeys);
+    this.ownedSessionKeys.clear();
+    for (const key of ownedKeys) {
+      await this.sessionPool.evictSession(key).catch(() => {});
+      this.mcpBridge.unregister(key);
+    }
+
+    if (this.subagentId) {
+      await this.sessionPool.evictBySubagentId(this.subagentId);
+      this.mcpBridge.unregisterBySubagentId(this.subagentId);
+      return;
+    }
+
+    const targetSessionId = sessionId ?? this.sessionId;
+    if (!targetSessionId) return;
+    await this.sessionPool.evictBySessionId(targetSessionId, { includeSubagents: false });
+    this.mcpBridge.unregisterBySessionId(targetSessionId, { includeSubagents: false });
   }
 
   /**

@@ -18,7 +18,7 @@
     "test:web": "vitest run --project web",
     "test:llm": "tsx scripts/test-llm.ts",
     "lint": "eslint .",
-    "typecheck": "tsc -b packages/types packages/agent-core packages/dsh-llm-antigravity apps/server apps/web",
+    "typecheck": "tsc -b packages/types packages/agent-core apps/server apps/web",
     "package:desktop": "powershell -ExecutionPolicy Bypass -File scripts/package-desktop.ps1",
     "clean": "pnpm -r exec rimraf dist"
   },

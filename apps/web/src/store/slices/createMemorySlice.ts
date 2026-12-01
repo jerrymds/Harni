@@ -1,6 +1,7 @@
 import type { StateCreator } from 'zustand';
 import type {
   CreateMemoryInput,
+  EpisodicRecallItem,
   MemoryEmbeddingProvider,
   MemoryEmbeddingPublicConfig,
   MemoryItem,
@@ -32,7 +33,10 @@ const INITIAL_EMBEDDING_CONFIG: MemoryEmbeddingPublicConfig = {
 };
 
 function resolveActiveWorkspaceRoot(state: AgentStoreState): string | undefined {
-  const activeFolder = state.folders.find((f) => f.id === state.activeFolderId);
+  const currentSession = state.sessions.find((s) => s.id === state.currentSessionId);
+  const activeFolder =
+    state.folders.find((f) => f.id === currentSession?.folderId) ||
+    state.folders.find((f) => f.id === state.activeFolderId);
   const candidate = activeFolder?.path || state.workspaceInfo?.rootPath;
   return candidate && candidate.trim() ? candidate.trim() : undefined;
 }
@@ -105,6 +109,7 @@ function adjustStatsForDelete(stats: MemoryStats, removedItem?: MemoryItem): Mem
 
 export const createMemorySlice: StateCreator<AgentStoreState, [], [], MemorySlice> = (set, get) => ({
   memories: [],
+  memoryTotal: 0,
   memoryStats: { ...INITIAL_MEMORY_STATS },
   isLoadingMemories: false,
   memoryError: null,
@@ -114,6 +119,9 @@ export const createMemorySlice: StateCreator<AgentStoreState, [], [], MemorySlic
   isCheckingStaleness: false,
   isReindexingEmbeddings: false,
   lastStalenessReport: null,
+  recentLearnedMemories: [],
+  memoryEpisodes: [],
+  isSearchingEpisodes: false,
 
   fetchMemories: async (filters) => {
     set({ isLoadingMemories: true, memoryError: null });
@@ -131,6 +139,12 @@ export const createMemorySlice: StateCreator<AgentStoreState, [], [], MemorySlic
       if (filters?.pinnedOnly) {
         params.set('pinned', 'true');
       }
+      if (typeof filters?.offset === 'number' && filters.offset > 0) {
+        params.set('offset', String(filters.offset));
+      }
+      if (typeof filters?.limit === 'number' && filters.limit > 0) {
+        params.set('limit', String(filters.limit));
+      }
       const workspaceRoot = filters?.workspaceRoot?.trim() || resolveActiveWorkspaceRoot(get());
       if (workspaceRoot) {
         params.set('workspaceRoot', workspaceRoot);
@@ -145,10 +159,26 @@ export const createMemorySlice: StateCreator<AgentStoreState, [], [], MemorySlic
       }
 
       const data = (await res.json()) as MemoryListResponse;
-      set({
-        memories: Array.isArray(data.memories) ? data.memories : [],
-        memoryStats: data.stats ?? { ...INITIAL_MEMORY_STATS },
-        memoryError: null,
+      const incoming = Array.isArray(data.memories) ? data.memories : [];
+      const nextTotal = typeof data.total === 'number' ? data.total : incoming.length;
+
+      set((state) => {
+        if (filters?.append) {
+          const existingIds = new Set(state.memories.map((m) => m.id));
+          const appended = incoming.filter((m) => !existingIds.has(m.id));
+          return {
+            memories: [...state.memories, ...appended],
+            memoryTotal: nextTotal,
+            memoryStats: data.stats ?? { ...INITIAL_MEMORY_STATS },
+            memoryError: null,
+          };
+        }
+        return {
+          memories: incoming,
+          memoryTotal: nextTotal,
+          memoryStats: data.stats ?? { ...INITIAL_MEMORY_STATS },
+          memoryError: null,
+        };
       });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : '無法載入記憶';
@@ -435,6 +465,7 @@ export const createMemorySlice: StateCreator<AgentStoreState, [], [], MemorySlic
             : state.memories,
         memoryError: null,
       }));
+      await get().fetchMemories();
       return report;
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : '檢測記憶過期失敗';
@@ -505,5 +536,123 @@ export const createMemorySlice: StateCreator<AgentStoreState, [], [], MemorySlic
       set({ memoryError: message });
       return null;
     }
+  },
+
+  handleMemoryLearned: (payload) => {
+    const incoming = Array.isArray(payload?.memories)
+      ? payload.memories.filter(
+          (m) => Boolean(m && typeof m.id === 'string' && typeof m.title === 'string'),
+        )
+      : [];
+    if (incoming.length === 0) return;
+
+    const now = Date.now();
+    let hasSummaryOnly = false;
+
+    set((state) => {
+      const activeRoot = resolveActiveWorkspaceRoot(state);
+      let nextMemories = [...state.memories];
+      let nextStats = state.memoryStats;
+
+      for (const rawItem of incoming) {
+        const isFullItem =
+          'content' in rawItem &&
+          typeof rawItem.content === 'string' &&
+          'tags' in rawItem &&
+          Array.isArray(rawItem.tags);
+        if (!isFullItem) {
+          hasSummaryOnly = true;
+          continue;
+        }
+
+        const item = rawItem as MemoryItem;
+        const matchesWorkspace =
+          item.scope === 'global' ||
+          !activeRoot ||
+          !item.workspaceRoot ||
+          item.workspaceRoot.toLowerCase() === activeRoot.toLowerCase();
+        if (!matchesWorkspace) continue;
+
+        const existingIndex = nextMemories.findIndex((m) => m.id === item.id);
+        const prevItem = existingIndex >= 0 ? nextMemories[existingIndex] : undefined;
+        if (existingIndex >= 0) {
+          nextMemories[existingIndex] = item;
+        } else {
+          nextMemories = [item, ...nextMemories];
+        }
+        nextStats = adjustStatsForUpsert(nextStats, item, prevItem);
+      }
+
+      const newEntries = incoming.map((item) => ({
+        id: item.id,
+        title: item.title,
+        category: item.category,
+        scope: item.scope,
+        source: item.source,
+        receivedAt: now,
+      }));
+      const seen = new Set<string>();
+      const mergedRecent = [...newEntries, ...state.recentLearnedMemories].filter((entry) => {
+        if (seen.has(entry.id)) return false;
+        seen.add(entry.id);
+        return true;
+      });
+
+      return {
+        memories: nextMemories,
+        memoryStats: nextStats,
+        recentLearnedMemories: mergedRecent.slice(0, 5),
+      };
+    });
+
+    if (hasSummaryOnly && get().memories.length > 0) {
+      void get().fetchMemories();
+    }
+  },
+
+  dismissRecentLearnedMemories: () => {
+    set({ recentLearnedMemories: [] });
+  },
+
+  searchMemoryEpisodes: async (query: string) => {
+    const trimmed = query.trim();
+    if (!trimmed) {
+      set({ memoryEpisodes: [] });
+      return;
+    }
+
+    set({ isSearchingEpisodes: true, memoryError: null });
+    try {
+      const params = new URLSearchParams({
+        q: trimmed,
+        limit: '10',
+      });
+      const workspaceRoot = resolveActiveWorkspaceRoot(get());
+      if (workspaceRoot) {
+        params.set('workspaceRoot', workspaceRoot);
+      }
+
+      const res = await apiFetch(`/api/memories/episodes?${params.toString()}`);
+      if (!res.ok) {
+        const message = await readApiErrorMessage(res, `搜尋歷史對話失敗 (${res.status})`);
+        set({ memoryError: message });
+        return;
+      }
+
+      const data = (await res.json()) as { episodes?: EpisodicRecallItem[] };
+      set({
+        memoryEpisodes: Array.isArray(data.episodes) ? data.episodes : [],
+        memoryError: null,
+      });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : '搜尋歷史對話失敗';
+      set({ memoryError: message });
+    } finally {
+      set({ isSearchingEpisodes: false });
+    }
+  },
+
+  clearMemoryEpisodes: () => {
+    set({ memoryEpisodes: [] });
   },
 });

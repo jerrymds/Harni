@@ -46,10 +46,11 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
   activeWorkspaceView: 'chat',
   sessionChangedFiles: {},
   swarmBoards: {},
+  swarmAlerts: {},
   sessionSchedules: {},
   wakeupLogs: {},
 
-  sendPrompt: (prompt, contextFiles, attachments) => {
+  sendPrompt: (prompt, contextFiles, attachments, options) => {
     const {
       ws,
       selectedMode,
@@ -129,6 +130,9 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
     const gitPlugin = workflowPlugins.find((p) => p.id === 'harni.git-workspace');
     const isAutoTestPluginEnabled = autoTestPlugin ? autoTestPlugin.enabled : get().autoTestEnabled;
     const isGitPluginEnabled = gitPlugin ? gitPlugin.enabled : true;
+    const isSwarmSlash = /^\/swarm(?:\s|$)/i.test(prompt.trimStart());
+    const resolvedSubagentsEnabled =
+      options?.subagentsEnabled ?? (isSwarmSlash ? true : get().subagentsEnabled);
 
     const msg = {
       type: 'user:prompt',
@@ -151,7 +155,7 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
         testCommand: get().autoTestCommand || undefined,
         enableWorktree: isGitPluginEnabled && get().worktreeIsolationEnabled,
         enableCheckpoint: isGitPluginEnabled && get().gitCheckpointEnabled,
-        subagentsEnabled: get().subagentsEnabled,
+        subagentsEnabled: resolvedSubagentsEnabled,
         modelTierMap: (get().subagentModelTierMaps || {})[selectedProvider] || {},
         strictOrchestration: Boolean(get().strictOrchestration),
         antigravityMode: get().antigravityMode,
@@ -415,6 +419,7 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
     const currentSubagents = omitSessionKey(get().subagents);
     const nextChangedFiles = omitSessionKey(get().sessionChangedFiles);
     const nextSwarmBoards = omitSessionKey(get().swarmBoards);
+    const nextSwarmAlerts = omitSessionKey(get().swarmAlerts);
     const nextSchedules = omitSessionKey(get().sessionSchedules);
     const nextWakeupLogs = omitSessionKey(get().wakeupLogs);
 
@@ -453,6 +458,7 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
         subagents: currentSubagents,
         sessionChangedFiles: nextChangedFiles,
         swarmBoards: nextSwarmBoards,
+        swarmAlerts: nextSwarmAlerts,
         sessionSchedules: nextSchedules,
         wakeupLogs: nextWakeupLogs,
       });
@@ -493,6 +499,7 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
       subagents: currentSubagents,
       sessionChangedFiles: nextChangedFiles,
       swarmBoards: nextSwarmBoards,
+      swarmAlerts: nextSwarmAlerts,
       sessionSchedules: nextSchedules,
       wakeupLogs: nextWakeupLogs,
     });
@@ -538,6 +545,7 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
     const currentSubagents = omitCurrent(get().subagents);
     const nextChangedFiles = omitCurrent(get().sessionChangedFiles);
     const nextSwarmBoards = omitCurrent(get().swarmBoards);
+    const nextSwarmAlerts = omitCurrent(get().swarmAlerts);
     const nextSchedules = omitCurrent(get().sessionSchedules);
     const nextWakeupLogs = omitCurrent(get().wakeupLogs);
 
@@ -566,6 +574,7 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
       subagents: currentSubagents,
       sessionChangedFiles: nextChangedFiles,
       swarmBoards: nextSwarmBoards,
+      swarmAlerts: nextSwarmAlerts,
       sessionSchedules: nextSchedules,
       wakeupLogs: nextWakeupLogs,
     });
@@ -769,5 +778,75 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
         }),
       );
     }
+  },
+
+  postSwarmMessage: (sessionId, content, channel) => {
+    const trimmed = content.trim();
+    if (!sessionId || !trimmed) return;
+    const { ws } = get();
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(
+      JSON.stringify({
+        type: 'swarm:post',
+        payload: {
+          sessionId,
+          content: trimmed,
+          ...(channel ? { channel } : {}),
+        },
+      }),
+    );
+  },
+
+  switchSwarmMemberModel: (sessionId, name, model) => {
+    const trimmedModel = model.trim();
+    if (!sessionId || !name || !trimmedModel) return;
+    const { ws } = get();
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(
+      JSON.stringify({
+        type: 'swarm:model',
+        payload: { sessionId, name, model: trimmedModel },
+      }),
+    );
+  },
+
+  manageSwarmWorktree: (sessionId, subagentId, action, commitMessage) => {
+    if (!sessionId || !subagentId) return;
+    const { ws } = get();
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(
+      JSON.stringify({
+        type: 'swarm:worktree',
+        payload: {
+          sessionId,
+          subagentId,
+          action,
+          ...(commitMessage ? { commitMessage } : {}),
+        },
+      }),
+    );
+  },
+
+  updateSwarmPlan: (sessionId, plan) => {
+    if (!sessionId) return;
+    const { ws } = get();
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(
+      JSON.stringify({
+        type: 'swarm:plan',
+        payload: { sessionId, plan },
+      }),
+    );
+  },
+
+  dismissSwarmAlert: (sessionId, alertId) => {
+    const { swarmAlerts } = get();
+    const prev = swarmAlerts[sessionId] || [];
+    set({
+      swarmAlerts: {
+        ...swarmAlerts,
+        [sessionId]: prev.filter((a) => a.id !== alertId),
+      },
+    });
   },
 });

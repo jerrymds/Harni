@@ -1,15 +1,16 @@
 import React from 'react';
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { SubagentPanel } from './SubagentPanel.js';
 import { useAgentStore } from '../../store/useAgentStore.js';
-import type { SubagentInstanceInfo } from '@harni/types';
+import type { SubagentInstanceInfo, SwarmBoardState } from '@harni/types';
 
 describe('SubagentPanel Component', () => {
   beforeEach(() => {
     useAgentStore.setState({
       currentSessionId: 'session_123',
       subagents: {},
+      swarmBoards: {},
     });
   });
 
@@ -308,6 +309,137 @@ describe('SubagentPanel Component', () => {
 
     const updated = useAgentStore.getState().subagents['session_123'];
     expect(updated[0].status).toBe('cancelled');
+  });
+
+  it('hides detailed subagent list by default when Swarm board is active and toggles on demand', () => {
+    const setActiveWorkspaceViewSpy = vi.fn();
+    const mockSubagents: SubagentInstanceInfo[] = [
+      {
+        id: 'sub_swarm_1',
+        parentId: 'task_swarm',
+        sessionId: 'session_123',
+        typeName: 'coder',
+        role: 'Swarm Worker Alpha',
+        prompt: 'Implement UI trim',
+        status: 'running',
+        depth: 1,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      },
+      {
+        id: 'sub_swarm_2',
+        parentId: 'task_swarm',
+        sessionId: 'session_123',
+        typeName: 'reviewer',
+        role: 'Swarm Reviewer Beta',
+        prompt: 'Review changes',
+        status: 'completed',
+        depth: 1,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      },
+    ];
+
+    const activeBoard: SwarmBoardState = {
+      sessionId: 'session_123',
+      title: 'UI Trim Swarm',
+      headSeq: 3,
+      channels: [{ name: 'main', createdBy: 'coordinator', createdAt: 100, members: ['coordinator', 'alpha', 'beta'] }],
+      members: [
+        {
+          name: 'alpha',
+          subagentId: 'sub_swarm_1',
+          role: 'Swarm Worker Alpha',
+          typeName: 'coder',
+          status: 'running',
+          addedBy: 'coordinator',
+          createdAt: 100,
+          updatedAt: 200,
+        },
+        {
+          name: 'beta',
+          subagentId: 'sub_swarm_2',
+          role: 'Swarm Reviewer Beta',
+          typeName: 'reviewer',
+          status: 'completed',
+          addedBy: 'coordinator',
+          createdAt: 100,
+          updatedAt: 250,
+        },
+      ],
+      messages: [
+        {
+          id: 'sm_1',
+          seq: 1,
+          sessionId: 'session_123',
+          channel: 'main',
+          sender: 'coordinator',
+          content: 'Start task',
+          mentions: ['alpha'],
+          timestamp: 101,
+        },
+        {
+          id: 'sm_2',
+          seq: 2,
+          sessionId: 'session_123',
+          channel: 'main',
+          sender: 'alpha',
+          content: 'Working on it',
+          mentions: [],
+          timestamp: 150,
+        },
+        {
+          id: 'sm_3',
+          seq: 3,
+          sessionId: 'session_123',
+          channel: 'main',
+          sender: 'beta',
+          content: 'Ready to review',
+          mentions: ['coordinator'],
+          timestamp: 200,
+        },
+      ],
+      updatedAt: 250,
+    };
+
+    useAgentStore.setState({
+      currentSessionId: 'session_123',
+      subagents: {
+        session_123: mockSubagents,
+      },
+      swarmBoards: {
+        session_123: activeBoard,
+      },
+      setActiveWorkspaceView: setActiveWorkspaceViewSpy,
+    });
+
+    render(<SubagentPanel />);
+
+    const compactBar = screen.getByTestId('swarm-subagent-compact-bar');
+    expect(compactBar).toBeInTheDocument();
+    expect(compactBar).toHaveTextContent('UI Trim Swarm');
+    expect(compactBar).toHaveTextContent('成員 2');
+    expect(compactBar).toHaveTextContent('執行中 1');
+    expect(compactBar).toHaveTextContent('看板訊息 3');
+
+    // Detailed subagent cards are hidden by default
+    expect(screen.queryByText(/階層式子代理人編排/)).not.toBeInTheDocument();
+    expect(screen.queryByText('Swarm Worker Alpha')).not.toBeInTheDocument();
+
+    // Clicking open Swarm board switches workspace view
+    fireEvent.click(screen.getByRole('button', { name: /開啟 Swarm 看板/ }));
+    expect(setActiveWorkspaceViewSpy).toHaveBeenCalledWith('orchestrator');
+
+    // Clicking toggle reveals detailed subagent cards
+    fireEvent.click(screen.getByRole('button', { name: '顯示子代理詳情' }));
+    expect(screen.getByText(/階層式子代理人編排/)).toBeInTheDocument();
+    expect(screen.getByText('Swarm Worker Alpha')).toBeInTheDocument();
+    expect(screen.getByText('Swarm Reviewer Beta')).toBeInTheDocument();
+
+    // Clicking toggle again hides detailed subagent cards
+    fireEvent.click(screen.getByRole('button', { name: '隱藏子代理詳情' }));
+    expect(screen.queryByText(/階層式子代理人編排/)).not.toBeInTheDocument();
+    expect(screen.queryByText('Swarm Worker Alpha')).not.toBeInTheDocument();
   });
 });
 

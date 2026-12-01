@@ -252,9 +252,7 @@ describe('Context Fork & SwarmTool', () => {
       script: [
         // Turn 1: Coordinator finishes initial setup
         { text: 'Swarm initialized. Waiting for updates.' },
-        // Turn 2 (Reactive Wakeup from Worker B background completion)
-        { text: 'Noted Worker B initial scan completion.' },
-        // Turn 3 (Reactive Wakeup from @coordinator): Respond to worker's swarm message
+        // Turn 2 (Reactive Wakeup from @coordinator): Respond to worker's swarm message
         { text: 'Coordinator acknowledged @coordinator report from worker-b.' },
       ],
     });
@@ -315,26 +313,12 @@ describe('Context Fork & SwarmTool', () => {
       addedBy: 'coordinator',
     });
 
-    // Wait for worker-b initial turn and coordinator Turn 2 wakeup to settle
+    // Wait for worker-b initial turn to finish; non-error Swarm subagent completion must NOT wake coordinator
     await subMgr.waitForSubagents([workerBRes.id], 'sess_p2p_wake');
     expect(subMgr.getInstance(workerBRes.id)?.getStatus()).toBe('completed');
-    await new Promise<void>((resolve, reject) => {
-      const deadline = Date.now() + 3000;
-      const check = () => {
-        const state = engine.getTaskState('sess_p2p_wake');
-        const hasTurn2 = state?.messages.some(
-          (m) => m.role === 'assistant' && m.content.includes('Noted Worker B initial scan completion'),
-        );
-        if (hasTurn2 && state?.status === 'completed') {
-          resolve();
-        } else if (Date.now() > deadline) {
-          reject(new Error('Timed out waiting for coordinator Turn 2'));
-        } else {
-          setTimeout(check, 15);
-        }
-      };
-      setTimeout(check, 15);
-    });
+    await new Promise((r) => setTimeout(r, 60));
+    const preMentionState = engine.getTaskState('sess_p2p_wake')!;
+    expect(preMentionState.messages.filter((m) => m.role === 'assistant')).toHaveLength(1);
 
     // Now simulate worker-a posting @worker-b on the swarm board (without mentioning @coordinator)
     board.postMessage({
@@ -367,7 +351,9 @@ describe('Context Fork & SwarmTool', () => {
     const coordState = engine.getTaskState('sess_p2p_wake')!;
     expect(
       coordState.messages.some(
-        (m) => m.role === 'user' && m.content.includes('Swarm @coordinator mention from worker-b'),
+        (m) =>
+          m.role === 'user' &&
+          m.content.includes('Swarm @coordinator mention #2 in #main from worker-b'),
       ),
     ).toBe(true);
 

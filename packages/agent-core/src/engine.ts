@@ -16,7 +16,8 @@ import { McpServerManager } from './mcp/mcpServerManager.js';
 import { SubagentManager } from './subagents/subagentManager.js';
 import { SubagentRegistry } from './subagents/subagentRegistry.js';
 import { SchedulerService } from './scheduler/schedulerService.js';
-import { SwarmBoardService } from './swarm/swarmBoardService.js';
+import { extractChannelMentions, SwarmBoardService } from './swarm/swarmBoardService.js';
+import { SwarmStallMonitor } from './swarm/swarmStallMonitor.js';
 import { AutoTestRunner } from './testing/autoTestRunner.js';
 import { GitCheckpointService } from './git/gitCheckpointService.js';
 import { ExperienceManager } from './harness/experienceManager.js';
@@ -51,9 +52,14 @@ import type {
   MemoryPromoteResult,
   MemoryPromoteTarget,
   MemoryStalenessReport,
+  ModelQuotaResponse,
   ServerToClientEvents,
   SubagentModelTier,
   SubagentStatus,
+  SwarmBoardState,
+  SwarmMessage,
+  SwarmPersistenceAdapter,
+  SwarmPlanOverview,
   TaskState,
   TokenUsage,
   ToolCall,
@@ -107,6 +113,8 @@ export interface AgentEngineConfig {
   memoryDbPath?: string;
   memoryLearningMode?: MemoryLearningMode;
   reflectionLlmCaller?: ReflectionLlmCaller;
+  swarmPersistenceAdapter?: SwarmPersistenceAdapter;
+  swarmStallIdleTimeoutMs?: number;
 }
 
 interface WakeupEvent {
@@ -180,6 +188,8 @@ export class AgentCoreEngine extends EventEmitter {
   private subagentManager: SubagentManager;
   private schedulerService: SchedulerService;
   private swarmBoardService: SwarmBoardService;
+  private stallMonitor: SwarmStallMonitor;
+  private quotaProvider?: () => Promise<ModelQuotaResponse | null>;
   private gitCheckpointService: GitCheckpointService;
   private mcpEnabled: boolean = false;
   private mcpServers?: Record<string, McpServerConfig>;
@@ -333,6 +343,9 @@ export class AgentCoreEngine extends EventEmitter {
     this.mcpManager = new McpServerManager({ workspaceRoot: config.workspaceRoot });
     this.schedulerService = new SchedulerService();
     this.swarmBoardService = new SwarmBoardService();
+    if (config.swarmPersistenceAdapter) {
+      this.swarmBoardService.setPersistenceAdapter(config.swarmPersistenceAdapter);
+    }
 
     this.pluginManager = config.pluginManager ?? new WorkflowPluginManager();
 
@@ -409,6 +422,15 @@ export class AgentCoreEngine extends EventEmitter {
     if (this.experienceLearningEnabled) {
       this.experienceManager = this.getExperienceManagerForRoot(this.workspaceRoot);
     }
+
+    this.stallMonitor = new SwarmStallMonitor({
+      boardService: this.swarmBoardService,
+      subagentManager: this.subagentManager,
+      idleTimeoutMs: config.swarmStallIdleTimeoutMs,
+      onStall: (payload) => {
+        this.emitEvent('swarm:stall', payload);
+      },
+    });
 
     this.bindSubagentEvents();
     this.bindSchedulerEvents();
@@ -499,12 +521,17 @@ export class AgentCoreEngine extends EventEmitter {
     }
 
     return async (prompt: string, systemPrompt: string): Promise<string> => {
-      const fastModel = SubagentRegistry.resolveModel({
+      const resolvedFastModel = SubagentRegistry.resolveModel({
         explicitModel: 'fast',
         provider: sessionTask.taskState.provider,
         parentModel: sessionTask.taskState.model,
         customTierMap: sessionTask.modelTierMap,
       });
+      const fastModel =
+        sessionTask.taskState.provider === 'antigravity' && resolvedFastModel
+          ? resolvedFastModel.replace(/:acp$/i, '')
+          : resolvedFastModel;
+      const ephemeralSessionId = `__fast_llm_${sessionTask.sessionId}_${crypto.randomUUID()}`;
 
       const fastProvider = ProviderFactory.create(sessionTask.taskState.provider, {
         apiKey: provider.getApiKey() || this.apiKey,
@@ -517,6 +544,7 @@ export class AgentCoreEngine extends EventEmitter {
         openaiOAuth: sessionTask.openaiOAuth,
         openaiAccountId: sessionTask.openaiAccountId,
         workspaceRoot: sessionTask.workspaceRoot,
+        sessionId: ephemeralSessionId,
       });
 
       const timeoutController = new AbortController();
@@ -549,6 +577,12 @@ export class AgentCoreEngine extends EventEmitter {
       } finally {
         clearTimeout(timer);
         taskSignal?.removeEventListener('abort', onTaskAbort);
+        if (fastProvider instanceof AntigravityProvider) {
+          await fastProvider.releaseSession(ephemeralSessionId).catch(() => {});
+        } else {
+          await AGY_ACP_SESSION_POOL.evictBySessionId(ephemeralSessionId).catch(() => {});
+          HARNI_ACP_MCP_BRIDGE.unregisterBySessionId(ephemeralSessionId);
+        }
       }
     };
   }
@@ -825,6 +859,82 @@ export class AgentCoreEngine extends EventEmitter {
     return this.swarmBoardService;
   }
 
+  public setQuotaProvider(fn: () => Promise<ModelQuotaResponse | null>): void {
+    this.quotaProvider = fn;
+    this.subagentManager.setQuotaProvider(fn);
+  }
+
+  public postUserSwarmMessage(
+    sessionId: string,
+    content: string,
+    channel?: string,
+  ): SwarmMessage {
+    return this.swarmBoardService.postMessage({
+      sessionId,
+      sender: 'user',
+      content,
+      channel: channel || 'main',
+      kind: 'user',
+    });
+  }
+
+  public async switchSwarmMemberModel(
+    sessionId: string,
+    name: string,
+    model: string,
+  ): Promise<{ success: boolean; subagentId?: string; model: string; message: string }> {
+    const member = this.swarmBoardService.resolveMember(sessionId, name);
+    if (!member) {
+      return {
+        success: false,
+        model,
+        message: `Swarm member '${name}' not found in session '${sessionId}'.`,
+      };
+    }
+
+    const res = await this.subagentManager.switchSubagentModel(
+      member.subagentId,
+      model,
+      sessionId,
+    );
+    if (res.success) {
+      this.swarmBoardService.updateMemberModel(sessionId, member.subagentId, model);
+      this.swarmBoardService.postMessage({
+        sessionId,
+        sender: 'user',
+        content: `Swarm member '${member.name}' switched model to '${model}'${res.resumed ? ' and resumed work.' : '.'}`,
+        channel: 'main',
+      });
+    }
+    return {
+      success: res.success,
+      subagentId: member.subagentId,
+      model,
+      message: res.message,
+    };
+  }
+
+  public async manageSwarmWorktree(
+    sessionId: string,
+    subagentId: string,
+    action: 'merge' | 'discard',
+    commitMessage?: string,
+  ): Promise<{ success: boolean; message: string }> {
+    const res =
+      action === 'merge'
+        ? await this.subagentManager.mergeSubagentWorktree(subagentId, commitMessage, sessionId)
+        : await this.subagentManager.discardSubagentWorktree(subagentId, sessionId);
+
+    if (res.success) {
+      this.swarmBoardService.updateMemberWorktree(sessionId, subagentId, undefined, undefined);
+    }
+    return res;
+  }
+
+  public setSwarmPlan(sessionId: string, plan: SwarmPlanOverview): SwarmBoardState {
+    return this.swarmBoardService.setPlan(sessionId, plan);
+  }
+
   public getMemoryService(): MemoryService | undefined {
     return this.memoryService;
   }
@@ -941,10 +1051,24 @@ export class AgentCoreEngine extends EventEmitter {
     this.swarmBoardService.on('swarm:updated', (board) => {
       this.emitEvent('swarm:updated', board);
     });
-    this.swarmBoardService.on('swarm:message', (msg: import('@harni/types').SwarmMessage) => {
+    this.swarmBoardService.on('swarm:message', (msg: SwarmMessage) => {
       this.emitEvent('swarm:message', msg);
 
+      if (
+        msg.sender === 'coordinator' &&
+        msg.kind === 'done' &&
+        msg.mentions.length === 0
+      ) {
+        this.stallMonitor.disarm(msg.sessionId);
+      } else if (msg.kind !== 'stall') {
+        this.stallMonitor.recordActivity(msg.sessionId);
+      }
+
       const hasAll = msg.mentions.some((m) => m.toLowerCase() === 'all');
+      const channelMentions = extractChannelMentions(msg.content);
+      const channelMentionSet = new Set(channelMentions.map((c) => c.toLowerCase()));
+      const msgChannelLower = (msg.channel || 'main').toLowerCase();
+      const members = this.swarmBoardService.listMembers(msg.sessionId);
       const notifiedSubagents = new Set<string>();
       let notifyCoordinator = false;
 
@@ -952,7 +1076,7 @@ export class AgentCoreEngine extends EventEmitter {
         if (msg.sender !== 'coordinator') {
           notifyCoordinator = true;
         }
-        for (const member of this.swarmBoardService.listMembers(msg.sessionId)) {
+        for (const member of members) {
           if (
             member.subagentId !== msg.senderSubagentId &&
             member.status !== 'cancelled'
@@ -968,31 +1092,87 @@ export class AgentCoreEngine extends EventEmitter {
             }
             continue;
           }
-          const member = this.swarmBoardService.resolveMember(msg.sessionId, tag);
+          const matchedMembers = this.swarmBoardService.resolveMembersByMention(
+            msg.sessionId,
+            tag,
+          );
+          for (const member of matchedMembers) {
+            if (
+              member.subagentId !== msg.senderSubagentId &&
+              member.status !== 'cancelled'
+            ) {
+              notifiedSubagents.add(member.subagentId);
+            }
+          }
+        }
+
+        if (channelMentionSet.size > 0) {
+          for (const member of members) {
+            if (
+              member.subagentId === msg.senderSubagentId ||
+              member.status === 'cancelled'
+            ) {
+              continue;
+            }
+            const subscribed = new Set(
+              ['main', ...(member.channels ?? [])].map((c) => c.toLowerCase()),
+            );
+            for (const ch of channelMentionSet) {
+              if (subscribed.has(ch)) {
+                notifiedSubagents.add(member.subagentId);
+                break;
+              }
+            }
+          }
+        }
+
+        for (const member of members) {
           if (
-            member &&
-            member.subagentId !== msg.senderSubagentId &&
-            member.status !== 'cancelled'
+            member.subagentId === msg.senderSubagentId ||
+            member.status === 'cancelled'
           ) {
-            notifiedSubagents.add(member.subagentId);
+            continue;
+          }
+          if (
+            member.waitingSinceSeq !== undefined &&
+            member.waitMentionsOnly === false &&
+            msg.seq > member.waitingSinceSeq
+          ) {
+            const subscribed = new Set(
+              ['main', ...(member.channels ?? [])].map((c) => c.toLowerCase()),
+            );
+            if (subscribed.has(msgChannelLower)) {
+              notifiedSubagents.add(member.subagentId);
+            }
           }
         }
       }
 
       for (const subId of notifiedSubagents) {
+        this.swarmBoardService.updateMemberWaitState(msg.sessionId, subId, {
+          waitingSinceSeq: undefined,
+          waitMentionsOnly: undefined,
+          waitReason: undefined,
+        });
         this.subagentManager.deliverSwarmMessage(
           subId,
-          `[SWARM_BOARD @mention from ${msg.sender}]\n${msg.content}`,
+          `[SWARM_BOARD #${msg.seq} in #${msg.channel} from ${msg.sender}]\n${msg.content}`,
         );
       }
 
       if (notifyCoordinator) {
+        const MAX_SWARM_WAKEUP_CHARS = 600;
+        const channel = msg.channel || 'main';
+        const payloadText =
+          msg.content.length > MAX_SWARM_WAKEUP_CHARS
+            ? `${msg.content.slice(0, MAX_SWARM_WAKEUP_CHARS)}\n... (truncated; call swarm read with seqs:[${msg.seq}] for full content)`
+            : msg.content;
         this.enqueueWakeupEvent(msg.sessionId, {
           id: `wakeup_swarm_${msg.id}`,
           source: 'message',
           sourceId: msg.sender,
-          summary: `Swarm @coordinator mention from ${msg.sender}`,
-          payloadText: msg.content,
+          summary: `Swarm @coordinator mention #${msg.seq} in #${channel} from ${msg.sender}`,
+          payloadText,
           timestamp: msg.timestamp,
         });
       }
@@ -1023,6 +1203,9 @@ export class AgentCoreEngine extends EventEmitter {
     this.subagentManager.on('subagent:spawned', (payload) => {
       this.emitEvent('subagent:spawned', payload);
       if (payload.sessionId) {
+        if (this.swarmBoardService.listMembers(payload.sessionId).length > 0) {
+          this.stallMonitor.rearm(payload.sessionId);
+        }
         const sessionTask = this.tasksBySession.get(payload.sessionId);
         if (sessionTask) {
           sessionTask.taskState.subagents = this.subagentManager.getInstancesBySession(payload.sessionId);
@@ -1037,6 +1220,9 @@ export class AgentCoreEngine extends EventEmitter {
           payload.subagentId,
           payload.status,
         );
+        if (this.swarmBoardService.listMembers(payload.sessionId).length > 0) {
+          this.stallMonitor.recordActivity(payload.sessionId);
+        }
         const sessionTask = this.tasksBySession.get(payload.sessionId);
         if (sessionTask) {
           sessionTask.taskState.subagents = this.subagentManager.getInstancesBySession(payload.sessionId);
@@ -1048,6 +1234,28 @@ export class AgentCoreEngine extends EventEmitter {
     });
     this.subagentManager.on('subagent:tool', (payload) => {
       this.emitEvent('subagent:tool', payload);
+      if (payload.sessionId && this.swarmBoardService.listMembers(payload.sessionId).length > 0) {
+        this.stallMonitor.recordActivity(payload.sessionId);
+      }
+    });
+    this.subagentManager.on('subagent:quota', (payload) => {
+      const now = Date.now();
+      this.emitEvent('swarm:quota', {
+        sessionId: payload.sessionId,
+        memberName: payload.memberName,
+        subagentId: payload.subagentId,
+        model: payload.model,
+        message: payload.message,
+        timestamp: now,
+      });
+      this.swarmBoardService.postMessage({
+        sessionId: payload.sessionId,
+        sender: payload.memberName || payload.subagentId,
+        senderSubagentId: payload.subagentId,
+        content: `[quota] Member '${payload.memberName || payload.subagentId}' hit rate limit / quota exhaustion on model '${payload.model || 'unknown'}': ${payload.message} (@coordinator consider switching model with action="model")`,
+        channel: 'main',
+        kind: 'quota',
+      });
     });
     this.subagentManager.on('subagent:completed', (payload) => {
       this.emitEvent('subagent:completed', payload);
@@ -1057,6 +1265,9 @@ export class AgentCoreEngine extends EventEmitter {
           payload.subagentId,
           payload.status,
         );
+        if (this.swarmBoardService.listMembers(payload.sessionId).length > 0) {
+          this.stallMonitor.recordActivity(payload.sessionId);
+        }
         const sessionTask = this.tasksBySession.get(payload.sessionId);
         if (sessionTask) {
           sessionTask.taskState.subagents = this.subagentManager.getInstancesBySession(payload.sessionId);
@@ -1116,20 +1327,38 @@ export class AgentCoreEngine extends EventEmitter {
 
           if (payload.background === true) {
             this.schedulerService.notifyWakeupEvent(payload.sessionId, payload.subagentId);
-            const roleLabel = payload.role ? `${payload.role} (${payload.subagentId})` : payload.subagentId;
-            const statusText = payload.status === 'completed' ? 'completed' : payload.status;
-            const body =
-              payload.status === 'completed'
-                ? payload.result
-                : payload.error || payload.result || `Subagent ${statusText}`;
-            this.enqueueWakeupEvent(payload.sessionId, {
-              id: `wakeup_sub_${payload.subagentId}_${Date.now()}`,
-              source: 'subagent',
-              sourceId: payload.subagentId,
-              summary: `Background subagent ${roleLabel} ${statusText}`,
-              payloadText: body,
-              timestamp: Date.now(),
-            });
+            const swarmMember = this.swarmBoardService.resolveMember(
+              payload.sessionId,
+              payload.subagentId,
+            );
+            if (swarmMember) {
+              // Swarm workers communicate via Swarm Board @coordinator mentions, not raw subagent dumps
+              if (payload.status === 'error') {
+                this.enqueueWakeupEvent(payload.sessionId, {
+                  id: `wakeup_sub_${payload.subagentId}_${Date.now()}`,
+                  source: 'subagent',
+                  sourceId: payload.subagentId,
+                  summary: `Swarm worker @${swarmMember.name} failed`,
+                  payloadText: payload.error || 'Worker terminated with error',
+                  timestamp: Date.now(),
+                });
+              }
+            } else {
+              const roleLabel = payload.role ? `${payload.role} (${payload.subagentId})` : payload.subagentId;
+              const statusText = payload.status === 'completed' ? 'completed' : payload.status;
+              const body =
+                payload.status === 'completed'
+                  ? payload.result
+                  : payload.error || payload.result || `Subagent ${statusText}`;
+              this.enqueueWakeupEvent(payload.sessionId, {
+                id: `wakeup_sub_${payload.subagentId}_${Date.now()}`,
+                source: 'subagent',
+                sourceId: payload.subagentId,
+                summary: `Background subagent ${roleLabel} ${statusText}`,
+                payloadText: body,
+                timestamp: Date.now(),
+              });
+            }
           }
         }
       }
@@ -1209,6 +1438,7 @@ export class AgentCoreEngine extends EventEmitter {
     this.cancelTask();
     this.compactionFlusher?.clearSession();
     this.schedulerService.dispose();
+    this.stallMonitor.dispose();
     this.swarmBoardService.dispose();
     await this.pluginManager.runDispose();
     await this.mcpManager.disconnectAll();
@@ -1228,6 +1458,7 @@ export class AgentCoreEngine extends EventEmitter {
       void AGY_ACP_SESSION_POOL.evictBySessionId(sessionId);
       this.cancelTask(sessionId);
       this.schedulerService.cancelSessionSchedules(sessionId, true);
+      this.stallMonitor.disarm(sessionId);
       this.swarmBoardService.clearSession(sessionId);
       this.subagentApprovalQueues.delete(sessionId);
       const sessionTask = this.tasksBySession.get(sessionId);
@@ -1809,6 +2040,9 @@ export class AgentCoreEngine extends EventEmitter {
               sessionTask.contextManager.addMessage(msg);
             }
           }
+          if (this.memoryService) {
+            await this.pluginManager.runTaskCompleted(pluginCtx);
+          }
           sessionTask.experienceSaved = true;
           this.setStatus(sessionTask, 'completed');
           this.syncTaskState(sessionTask);
@@ -1849,9 +2083,23 @@ export class AgentCoreEngine extends EventEmitter {
         timestamp: Date.now(),
       };
       sessionTask.contextManager.addMessage(pauseMsg);
+      if (this.memoryService) {
+        await this.pluginManager.runTaskCompleted(pluginCtx);
+      }
       sessionTask.experienceSaved = true;
       this.setStatus(sessionTask, 'completed');
       this.syncTaskState(sessionTask);
+    }
+
+    if (sessionTask.wakeupQueue.length === 0) {
+      if (provider instanceof AntigravityProvider) {
+        await provider.releaseSession(sessionId).catch(() => {});
+      } else {
+        await AGY_ACP_SESSION_POOL.evictBySessionId(sessionId, {
+          includeSubagents: false,
+        }).catch(() => {});
+        HARNI_ACP_MCP_BRIDGE.unregisterBySessionId(sessionId, { includeSubagents: false });
+      }
     }
 
     if (sessionTask.pendingExperiencePromise) {
@@ -1946,6 +2194,8 @@ export class AgentCoreEngine extends EventEmitter {
       swarmBoardService: this.swarmBoardService,
       memoryService: this.memoryService,
       getSessionMessages: () => sessionTask.contextManager.getMessages(),
+      getAvailableModelsWithQuota: () =>
+        this.quotaProvider ? this.quotaProvider() : Promise.resolve(null),
       resolveForkMessages: (source: string) =>
         this.subagentManager.resolveForkMessages(
           sessionTask.sessionId,
@@ -2232,8 +2482,8 @@ export class AgentCoreEngine extends EventEmitter {
 
     if (targetSessionId) {
       this.schedulerService.cancelSessionSchedules(targetSessionId, false);
-      if (this.tasksBySession.has(targetSessionId)) {
-        const task = this.tasksBySession.get(targetSessionId)!;
+      const task = this.tasksBySession.get(targetSessionId);
+      if (task) {
         task.wakeupQueue = [];
         task.abortController?.abort();
         if (task.pendingApproval) {
@@ -2245,7 +2495,12 @@ export class AgentCoreEngine extends EventEmitter {
           task.pendingQuestion = null;
         }
         this.setStatus(task, 'cancelled');
+        if (task.lastProvider instanceof AntigravityProvider) {
+          void task.lastProvider.releaseSession(targetSessionId).catch(() => {});
+        }
       }
+      void AGY_ACP_SESSION_POOL.evictBySessionId(targetSessionId);
+      HARNI_ACP_MCP_BRIDGE.unregisterBySessionId(targetSessionId);
       return;
     }
 
@@ -2264,6 +2519,11 @@ export class AgentCoreEngine extends EventEmitter {
             task.pendingQuestion = null;
           }
           this.setStatus(task, 'cancelled');
+          if (task.lastProvider instanceof AntigravityProvider) {
+            void task.lastProvider.releaseSession(task.sessionId).catch(() => {});
+          }
+          void AGY_ACP_SESSION_POOL.evictBySessionId(task.sessionId);
+          HARNI_ACP_MCP_BRIDGE.unregisterBySessionId(task.sessionId);
           return;
         }
       }
@@ -2284,7 +2544,12 @@ export class AgentCoreEngine extends EventEmitter {
         task.pendingQuestion = null;
       }
       this.setStatus(task, 'cancelled');
+      if (task.lastProvider instanceof AntigravityProvider) {
+        void task.lastProvider.releaseSession(task.sessionId).catch(() => {});
+      }
     }
+    void AGY_ACP_SESSION_POOL.shutdown();
+    void HARNI_ACP_MCP_BRIDGE.close();
   }
 
   private enqueueWakeupEvent(sessionId: string, event: WakeupEvent): void {
@@ -2395,12 +2660,21 @@ export class AgentCoreEngine extends EventEmitter {
         sessionTask.pendingQuestion = null;
       }
       this.syncTaskState(sessionTask);
-      if (
+      const willWakeImmediately =
         !sessionTask.isLoopRunning &&
         sessionTask.wakeupQueue.length > 0 &&
-        (sessionTask.taskState.status === 'completed' || sessionTask.taskState.status === 'idle')
-      ) {
+        (sessionTask.taskState.status === 'completed' || sessionTask.taskState.status === 'idle');
+      if (willWakeImmediately) {
         void this.wakeSession(sessionTask);
+      } else if (!sessionTask.isLoopRunning) {
+        if (provider instanceof AntigravityProvider) {
+          await provider.releaseSession(sessionId).catch(() => {});
+        } else {
+          await AGY_ACP_SESSION_POOL.evictBySessionId(sessionId, {
+            includeSubagents: false,
+          }).catch(() => {});
+          HARNI_ACP_MCP_BRIDGE.unregisterBySessionId(sessionId, { includeSubagents: false });
+        }
       }
     }
   }
@@ -2530,6 +2804,20 @@ export class AgentCoreEngine extends EventEmitter {
             sessionTask.pendingApproval = null;
             this.setStatus(sessionTask, 'executing_tool');
           }
+          if (
+            !result.approved &&
+            !signal?.aborted &&
+            result.feedback !== 'Subagent cancelled'
+          ) {
+            this.recordApprovalRejectionFeedback(
+              sessionTask,
+              request.name,
+              request.arguments,
+              result.feedback,
+              sessionTask.abortController?.signal,
+              sessionTask.lastProvider,
+            );
+          }
           resolve(result);
         };
 
@@ -2618,6 +2906,27 @@ export class AgentCoreEngine extends EventEmitter {
           if (sessionTask.pendingQuestion?.toolCallId === toolCallId) {
             sessionTask.pendingQuestion = null;
             this.setStatus(sessionTask, 'thinking');
+          }
+          if (
+            !signal?.aborted &&
+            result.customInput !== 'Task cancelled by user' &&
+            (result.answers.length > 0 || Boolean(result.customInput?.trim()))
+          ) {
+            const expPlugin = this.pluginManager.getPlugin<ExperienceLearningPlugin>(
+              'harni.experience-learning',
+            );
+            if (expPlugin) {
+              const pluginCtx = this.createPluginContext(
+                sessionTask,
+                sessionTask.abortController?.signal,
+                sessionTask.lastProvider,
+              );
+              expPlugin.recordQuestionDecision(pluginCtx, {
+                question: params.question,
+                answers: result.answers,
+                customInput: result.customInput?.trim() || undefined,
+              });
+            }
           }
           resolve(result);
         };

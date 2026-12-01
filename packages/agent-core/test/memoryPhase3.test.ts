@@ -843,5 +843,171 @@ describe('Phase 3 Core Memory Features', () => {
 
       engine.getMemoryService()?.close();
     });
+
+    it('MemoryStalenessChecker detects uncommitted working-tree changes even when gitCommit equals HEAD', async () => {
+      const repoDir = path.join(tempDir, 'ws-stale-working-tree');
+      await fs.mkdir(repoDir, { recursive: true });
+      await runGit(['init'], repoDir);
+      await runGit(['config', 'user.email', 'test@example.com'], repoDir);
+      await runGit(['config', 'user.name', 'Test User'], repoDir);
+
+      const targetFile = path.join(repoDir, 'module.ts');
+      await fs.writeFile(
+        targetFile,
+        Array.from({ length: 10 }, (_, i) => `export const line${i} = ${i};`).join('\n') + '\n',
+        'utf-8',
+      );
+      await runGit(['add', '.'], repoDir);
+      await runGit(['commit', '-m', 'init'], repoDir);
+
+      const gitSvc = new GitCheckpointService();
+      const headCommit = await gitSvc.getHeadCommit(repoDir);
+      const memoryService = new MemoryService({ dbPath: ':memory:' });
+      try {
+        const mem = memoryService.saveMemory({
+          scope: 'workspace',
+          workspaceRoot: repoDir,
+          category: 'fact',
+          title: 'Module structure note',
+          content: 'Original 10-line module structure.',
+          relatedFiles: ['module.ts'],
+          gitCommit: headCommit,
+        });
+
+        // Modify working tree without committing (>= 50 changed lines)
+        await fs.writeFile(
+          targetFile,
+          Array.from({ length: 70 }, (_, i) => `export const updated${i} = ${i * 2};`).join('\n') +
+            '\n',
+          'utf-8',
+        );
+
+        const checker = new MemoryStalenessChecker(memoryService, gitSvc);
+        const report = await checker.checkWorkspaceStaleness(repoDir, { diffLineThreshold: 50 });
+
+        expect(report.staleCount).toBe(1);
+        expect(report.staleIds).toEqual([mem.id]);
+        expect(memoryService.getMemory(mem.id)?.stale).toBe(true);
+      } finally {
+        memoryService.close();
+      }
+    });
+
+    it('MemoryService.reindexEmbeddings batches multiple pending memories into one POST /embeddings call', async () => {
+      const memoryService = new MemoryService({ dbPath: ':memory:' });
+      const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body)) as { model: string; input: string | string[] };
+        const inputs = Array.isArray(body.input) ? body.input : [body.input ?? ''];
+        return new Response(
+          JSON.stringify({
+            data: inputs.map((_, index) => ({
+              index,
+              embedding: [index + 0.1, 0.2, 0.3],
+            })),
+          }),
+          { status: 200 },
+        );
+      });
+
+      try {
+        memoryService.setEmbeddingConfig(
+          {
+            enabled: true,
+            provider: 'openai',
+            baseURL: 'https://api.example.com/v1',
+            model: 'text-embedding-batch',
+            apiKey: 'sk-test',
+          },
+          fetchMock as unknown as typeof fetch,
+        );
+
+        const m1 = memoryService.saveMemory({
+          scope: 'global',
+          category: 'fact',
+          title: 'Batch Item 1',
+          content: 'First batch embedding content.',
+        });
+        const m2 = memoryService.saveMemory({
+          scope: 'global',
+          category: 'fact',
+          title: 'Batch Item 2',
+          content: 'Second batch embedding content.',
+        });
+
+        // Clear any background single calls and reset embeddings to simulate pending batch reindex
+        memoryService.getStore().getDatabase().prepare('DELETE FROM memory_embeddings').run();
+        fetchMock.mockClear();
+
+        const res = await memoryService.reindexEmbeddings(undefined, 50);
+        expect(res).toEqual({ indexedCount: 2, failedCount: 0 });
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+
+        const sentBody = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)) as {
+          input: unknown;
+        };
+        expect(Array.isArray(sentBody.input)).toBe(true);
+        expect((sentBody.input as string[]).length).toBe(2);
+
+        const remaining = memoryService
+          .getStore()
+          .listIdsNeedingEmbedding('text-embedding-batch');
+        expect(remaining).toHaveLength(0);
+        expect(memoryService.getMemory(m1.id)).not.toBeNull();
+        expect(memoryService.getMemory(m2.id)).not.toBeNull();
+      } finally {
+        memoryService.close();
+      }
+    });
+
+    it('MemoryStalenessChecker batches git diff calls once per unique gitCommit', async () => {
+      const repoDir = path.join(tempDir, 'ws-stale-batch-commit');
+      await fs.mkdir(repoDir, { recursive: true });
+      await fs.writeFile(path.join(repoDir, 'a.ts'), 'export const a = 1;\n', 'utf-8');
+      await fs.writeFile(path.join(repoDir, 'b.ts'), 'export const b = 2;\n', 'utf-8');
+
+      const mockGit = {
+        isGitRepo: vi.fn(async () => true),
+        getHeadCommit: vi.fn(async () => 'commit_head'),
+        runGit: vi.fn(async () => ({
+          exitCode: 0,
+          stdout: '60\t10\ta.ts\n2\t1\tb.ts\n',
+          stderr: '',
+        })),
+      } as unknown as GitCheckpointService;
+
+      const memoryService = new MemoryService({ dbPath: ':memory:' });
+      try {
+        const memA = memoryService.saveMemory({
+          scope: 'workspace',
+          workspaceRoot: repoDir,
+          category: 'fact',
+          title: 'Memory A',
+          content: 'Covers a.ts',
+          relatedFiles: ['a.ts'],
+          gitCommit: 'commit_shared_1',
+        });
+        const memB = memoryService.saveMemory({
+          scope: 'workspace',
+          workspaceRoot: repoDir,
+          category: 'fact',
+          title: 'Memory B',
+          content: 'Covers b.ts',
+          relatedFiles: ['b.ts'],
+          gitCommit: 'commit_shared_1',
+        });
+
+        const checker = new MemoryStalenessChecker(memoryService, mockGit);
+        const report = await checker.checkWorkspaceStaleness(repoDir, { diffLineThreshold: 50 });
+
+        expect((mockGit.runGit as ReturnType<typeof vi.fn>)).toHaveBeenCalledTimes(1);
+        expect(report.staleCount).toBe(1);
+        expect(report.staleIds).toEqual([memA.id]);
+        expect(report.verifiedCount).toBe(1);
+        expect(memoryService.getMemory(memA.id)?.stale).toBe(true);
+        expect(memoryService.getMemory(memB.id)?.stale).toBe(false);
+      } finally {
+        memoryService.close();
+      }
+    });
   });
 });

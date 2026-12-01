@@ -14,6 +14,8 @@ import {
   FileText,
   Terminal,
   HelpCircle,
+  Users,
+  ExternalLink,
 } from 'lucide-react';
 import type { SubagentInstanceInfo, SubagentStatus } from '@harni/types';
 import { useAgentStore, useShallow } from '../../store/useAgentStore.js';
@@ -88,18 +90,29 @@ const getStatusBadge = (status: SubagentStatus) => {
 };
 
 export const SubagentPanel: React.FC = () => {
-  const { currentSessionId, subagentsMap, killSubagent, sessions, folders, activeFolderId, workspaceInfo } =
-    useAgentStore(
-      useShallow((s) => ({
-        currentSessionId: s.currentSessionId,
-        subagentsMap: s.subagents,
-        killSubagent: s.killSubagent,
-        sessions: s.sessions,
-        folders: s.folders,
-        activeFolderId: s.activeFolderId,
-        workspaceInfo: s.workspaceInfo,
-      })),
-    );
+  const {
+    currentSessionId,
+    subagentsMap,
+    swarmBoards,
+    killSubagent,
+    setActiveWorkspaceView,
+    sessions,
+    folders,
+    activeFolderId,
+    workspaceInfo,
+  } = useAgentStore(
+    useShallow((s) => ({
+      currentSessionId: s.currentSessionId,
+      subagentsMap: s.subagents,
+      swarmBoards: s.swarmBoards,
+      killSubagent: s.killSubagent,
+      setActiveWorkspaceView: s.setActiveWorkspaceView,
+      sessions: s.sessions,
+      folders: s.folders,
+      activeFolderId: s.activeFolderId,
+      workspaceInfo: s.workspaceInfo,
+    })),
+  );
 
   const currentSession = (sessions || []).find((s) => s.id === currentSessionId);
   const currentFolder = (folders || []).find(
@@ -108,10 +121,16 @@ export const SubagentPanel: React.FC = () => {
   const baseWorkspaceRoot = currentFolder?.path || workspaceInfo?.rootPath;
 
   const subagents: SubagentInstanceInfo[] = subagentsMap[currentSessionId] || [];
+  const swarmBoard = swarmBoards?.[currentSessionId];
+  const hasActiveSwarm = Boolean(
+    swarmBoard &&
+      (swarmBoard.title || swarmBoard.members.length > 0 || swarmBoard.messages.length > 0),
+  );
+  const [showSwarmSubagents, setShowSwarmSubagents] = useState(false);
   const [isPanelOpen, setIsPanelOpen] = useState(true);
   const [expandedSubagents, setExpandedSubagents] = useState<Record<string, boolean>>({});
 
-  if (subagents.length === 0) {
+  if (subagents.length === 0 && !hasActiveSwarm) {
     return null;
   }
 
@@ -126,8 +145,66 @@ export const SubagentPanel: React.FC = () => {
     (s) => s.status === 'running' || s.status === 'pending' || s.status === 'waiting_for_input',
   ).length;
 
+  const swarmMemberCount = swarmBoard?.members.length ?? 0;
+  const swarmRunningCount = swarmBoard
+    ? swarmBoard.members.filter((m) => m.status === 'running').length
+    : 0;
+  const runningCount =
+    swarmMemberCount > 0
+      ? swarmRunningCount
+      : subagents.filter((s) => s.status === 'running').length;
+  const swarmMessageCount = swarmBoard?.messages.length ?? 0;
+  const showDetailedPanel = (!hasActiveSwarm || showSwarmSubagents) && subagents.length > 0;
+
   return (
-    <div className="mx-4 my-3 bg-zinc-900/80 backdrop-blur-md rounded-xl border border-zinc-800 shadow-lg overflow-hidden transition-all duration-200">
+    <>
+      {hasActiveSwarm && (
+        <div
+          data-testid="swarm-subagent-compact-bar"
+          className="mx-4 my-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-500/30 bg-indigo-950/30 px-3.5 py-2 text-xs text-zinc-200 shadow-sm backdrop-blur-md"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Users className="w-4 h-4 text-indigo-400 shrink-0" />
+            <span className="font-semibold text-indigo-200 truncate">
+              {swarmBoard?.title || 'Swarm 協作中'}
+            </span>
+            <span className="px-2 py-0.5 rounded-full bg-zinc-800/80 text-zinc-300 font-mono text-[11px] shrink-0">
+              成員 {swarmMemberCount}
+            </span>
+            <span className="px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-300 font-mono text-[11px] shrink-0">
+              執行中 {runningCount}
+            </span>
+            <span className="px-2 py-0.5 rounded-full bg-zinc-800/80 text-zinc-300 font-mono text-[11px] shrink-0">
+              看板訊息 {swarmMessageCount}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {typeof setActiveWorkspaceView === 'function' && (
+              <button
+                type="button"
+                onClick={() => setActiveWorkspaceView('orchestrator')}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-indigo-500/40 bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-200 font-medium transition-colors cursor-pointer"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>開啟 Swarm 看板</span>
+              </button>
+            )}
+            {subagents.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowSwarmSubagents((prev) => !prev)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-zinc-700 bg-zinc-800/80 hover:bg-zinc-700/80 text-zinc-200 font-medium transition-colors cursor-pointer"
+              >
+                {showSwarmSubagents ? '隱藏子代理詳情' : '顯示子代理詳情'}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {showDetailedPanel && (
+        <div className="mx-4 my-3 bg-zinc-900/80 backdrop-blur-md rounded-xl border border-zinc-800 shadow-lg overflow-hidden transition-all duration-200">
       {/* Header Bar */}
       <button
         onClick={() => setIsPanelOpen(!isPanelOpen)}
@@ -394,5 +471,7 @@ export const SubagentPanel: React.FC = () => {
         </div>
       )}
     </div>
+      )}
+    </>
   );
 };

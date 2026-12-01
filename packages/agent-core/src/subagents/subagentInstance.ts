@@ -93,6 +93,7 @@ export interface SubagentInstanceOptions {
   initialMessages?: ChatMessage[];
   swarmBoardService?: SwarmBoardService;
   getSessionMessages?: () => ChatMessage[];
+  getAvailableModelsWithQuota?: () => Promise<import('@harni/types').ModelQuotaResponse | null>;
   memoryService?: MemoryService;
 }
 
@@ -104,7 +105,7 @@ export class SubagentInstance extends EventEmitter {
   public readonly definition: SubagentDefinition;
   public readonly role: string;
   public readonly prompt: string;
-  public readonly model?: string;
+  public model?: string;
   public readonly alias?: string;
   public readonly forkedFrom?: string;
   public workspaceRoot: string;
@@ -180,6 +181,7 @@ export class SubagentInstance extends EventEmitter {
   private pendingInbox: string[] = [];
   private swarmBoardService?: SwarmBoardService;
   private getSessionMessages?: () => ChatMessage[];
+  private getAvailableModelsWithQuota?: () => Promise<import('@harni/types').ModelQuotaResponse | null>;
   private memoryService?: MemoryService;
   private mainWorkspaceRoot?: string;
 
@@ -200,6 +202,7 @@ export class SubagentInstance extends EventEmitter {
     this.mainWorkspaceRoot = options.mainWorkspaceRoot || options.workspaceRoot;
     this.swarmBoardService = options.swarmBoardService;
     this.getSessionMessages = options.getSessionMessages;
+    this.getAvailableModelsWithQuota = options.getAvailableModelsWithQuota;
     this.memoryService = options.memoryService;
     this.provider = options.provider;
     this.toolRegistry = options.toolRegistry;
@@ -267,7 +270,7 @@ export class SubagentInstance extends EventEmitter {
           this.worktreeBranch = meta.branch;
         }
       },
-      getMainWorkspaceRoot: () => this.workspaceRoot,
+      getMainWorkspaceRoot: () => this.mainWorkspaceRoot || this.workspaceRoot,
       getPluginState: <T>(pluginId: string, initializer?: () => T): T => {
         let state = this.pluginStates.get(pluginId) as T;
         if (state === undefined && initializer) {
@@ -704,6 +707,22 @@ export class SubagentInstance extends EventEmitter {
     this.updatedAt = Date.now();
   }
 
+  public setModel(newModel: string): void {
+    this.model = newModel;
+    this.updatedAt = Date.now();
+    this.provider.setModel(newModel);
+    const maybeAcpHolder = this as unknown as {
+      acpSession?: { setModel?: (m: string) => Promise<void> | void };
+    };
+    const maybeProviderAcp = this.provider as unknown as {
+      acpSession?: { setModel?: (m: string) => Promise<void> | void };
+    };
+    const acpSession = maybeAcpHolder.acpSession ?? maybeProviderAcp.acpSession;
+    if (acpSession?.setModel) {
+      Promise.resolve(acpSession.setModel(newModel)).catch(() => {});
+    }
+  }
+
   public async executeExternalToolCall(
     name: string,
     args: Record<string, unknown>,
@@ -932,6 +951,7 @@ export class SubagentInstance extends EventEmitter {
     }
 
     this.abortController = new AbortController();
+    this.error = undefined;
     this.setStatus('running');
 
     let timeoutTimer: NodeJS.Timeout | null = null;
@@ -1250,6 +1270,9 @@ export class SubagentInstance extends EventEmitter {
         const errorMsg = err instanceof Error ? err.message : String(err);
         this.error = errorMsg;
         this.setStatus('error');
+        if (isRateLimitError(errorMsg)) {
+          this.emit('quota', { model: this.model, message: errorMsg });
+        }
       }
     } finally {
       if (timeoutTimer) {
@@ -1302,6 +1325,7 @@ export class SubagentInstance extends EventEmitter {
       memoryService: this.memoryService,
       agentAlias: this.alias || this.id,
       getSessionMessages: this.getSessionMessages,
+      getAvailableModelsWithQuota: this.getAvailableModelsWithQuota,
       resolveForkMessages: (source: string) =>
         this.subagentManager?.resolveForkMessages(
           this.sessionId,

@@ -5,19 +5,38 @@ import type { GitCheckpointService } from '../git/gitCheckpointService.js';
 import { resolveSafePath } from '../utils/pathSecurity.js';
 import type { MemoryService } from './memoryService.js';
 
-function parseGitDiffNumstatTotalLines(stdout: string): number {
-  let total = 0;
+function normalizeNumstatFilePath(rawPath: string): string {
+  let cleaned = rawPath.trim().replace(/^"(.*)"$/, '$1').replace(/\\/g, '/');
+  if (cleaned.includes('=>')) {
+    const braceMatch = cleaned.match(/^(.*)\{[^}]*=>\s*([^}]*)\}(.*)$/);
+    if (braceMatch) {
+      cleaned = `${braceMatch[1]}${braceMatch[2]}${braceMatch[3]}`.replace(/\/+/g, '/');
+    } else {
+      const arrowParts = cleaned.split('=>');
+      cleaned = (arrowParts[arrowParts.length - 1] ?? '').trim();
+    }
+  }
+  return cleaned.replace(/^\/+/, '');
+}
+
+function parseGitDiffNumstatPerFile(stdout: string): Map<string, number> {
+  const perFile = new Map<string, number>();
   for (const line of stdout.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed) continue;
     const parts = trimmed.split(/\t+/);
-    if (parts.length < 2) continue;
+    if (parts.length < 3) continue;
     const added = Number.parseInt(parts[0] ?? '0', 10);
     const deleted = Number.parseInt(parts[1] ?? '0', 10);
-    if (Number.isFinite(added) && added > 0) total += added;
-    if (Number.isFinite(deleted) && deleted > 0) total += deleted;
+    const linesChanged =
+      (Number.isFinite(added) && added > 0 ? added : 0) +
+      (Number.isFinite(deleted) && deleted > 0 ? deleted : 0);
+    const normPath = normalizeNumstatFilePath(parts.slice(2).join('\t'));
+    if (normPath) {
+      perFile.set(normPath, (perFile.get(normPath) ?? 0) + linesChanged);
+    }
   }
-  return total;
+  return perFile;
 }
 
 /**
@@ -41,15 +60,14 @@ export class MemoryStalenessChecker {
     const isRepo = this.gitCheckpointService
       ? await this.gitCheckpointService.isGitRepo(workspaceRoot)
       : false;
-    const headCommit =
-      isRepo && this.gitCheckpointService
-        ? await this.gitCheckpointService.getHeadCommit(workspaceRoot)
-        : '';
 
     let checkedCount = 0;
     let staleCount = 0;
     let verifiedCount = 0;
     const staleIds: string[] = [];
+
+    const surviving: Array<{ memory: MemoryItem; existingFiles: string[] }> = [];
+    const filesByCommit = new Map<string, Set<string>>();
 
     for (const memory of memories) {
       checkedCount++;
@@ -83,21 +101,67 @@ export class MemoryStalenessChecker {
         continue;
       }
 
+      surviving.push({ memory, existingFiles });
+
       if (
         isRepo &&
         this.gitCheckpointService &&
         memory.gitCommit &&
-        headCommit &&
-        memory.gitCommit !== headCommit &&
         existingFiles.length > 0
       ) {
+        let commitFiles = filesByCommit.get(memory.gitCommit);
+        if (!commitFiles) {
+          commitFiles = new Set<string>();
+          filesByCommit.set(memory.gitCommit, commitFiles);
+        }
+        for (const f of existingFiles) {
+          commitFiles.add(f);
+        }
+      }
+    }
+
+    const diffByCommit = new Map<string, Map<string, number> | 'error'>();
+    if (isRepo && this.gitCheckpointService) {
+      for (const [commit, fileSet] of filesByCommit.entries()) {
         const diffRes = await this.gitCheckpointService.runGit(
-          ['diff', '--numstat', `${memory.gitCommit}..${headCommit}`, '--', ...existingFiles],
+          ['diff', '--numstat', commit, '--', ...Array.from(fileSet)],
           workspaceRoot,
           5000,
         );
-        if (diffRes.exitCode === 0 && diffRes.stdout) {
-          const totalLines = parseGitDiffNumstatTotalLines(diffRes.stdout);
+        if (diffRes.exitCode !== 0) {
+          diffByCommit.set(commit, 'error');
+        } else {
+          diffByCommit.set(commit, parseGitDiffNumstatPerFile(diffRes.stdout || ''));
+        }
+      }
+    }
+
+    for (const { memory, existingFiles } of surviving) {
+      if (
+        isRepo &&
+        this.gitCheckpointService &&
+        memory.gitCommit &&
+        existingFiles.length > 0
+      ) {
+        const diffResult = diffByCommit.get(memory.gitCommit);
+        if (diffResult === 'error') {
+          continue;
+        }
+        if (diffResult) {
+          let totalLines = 0;
+          for (const relFile of existingFiles) {
+            const normTarget = relFile.replace(/\\/g, '/').replace(/^\/+/, '');
+            const direct = diffResult.get(normTarget);
+            if (direct !== undefined) {
+              totalLines += direct;
+            } else {
+              for (const [diffPath, lines] of diffResult.entries()) {
+                if (diffPath.endsWith(`/${normTarget}`)) {
+                  totalLines += lines;
+                }
+              }
+            }
+          }
           if (totalLines >= diffLineThreshold) {
             store.markStale(
               memory.id,

@@ -142,11 +142,12 @@ export class EpisodicRecallService {
 
     if (options.workspaceRoot?.trim()) {
       const matchingFolderIds = this.findMatchingFolderIds(options.workspaceRoot);
-      if (matchingFolderIds.length > 0) {
-        const placeholders = matchingFolderIds.map(() => '?').join(', ');
-        whereClauses.push(`s.folder_id IN (${placeholders})`);
-        params.push(...matchingFolderIds);
+      if (matchingFolderIds.length === 0) {
+        return [];
       }
+      const placeholders = matchingFolderIds.map(() => '?').join(', ');
+      whereClauses.push(`s.folder_id IN (${placeholders})`);
+      params.push(...matchingFolderIds);
     }
 
     const rows = this.db

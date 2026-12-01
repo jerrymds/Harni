@@ -5,6 +5,7 @@ import type {
   ChatMessage,
   HarnessExperience,
   LLMProviderType,
+  ModelQuotaResponse,
   SubagentDefinition,
   SubagentInstanceInfo,
   SubagentModelTier,
@@ -14,6 +15,7 @@ import type {
 import { DynamicSubagentHarness } from '../harness/dynamicSubagentHarness.js';
 import type { McpServerManager } from '../mcp/mcpServerManager.js';
 import { AGY_ACP_SESSION_POOL } from '../providers/agyAcpSession.js';
+import { AntigravityProvider } from '../providers/antigravityProvider.js';
 import { HARNI_ACP_MCP_BRIDGE } from '../providers/harniAcpMcpBridge.js';
 import { ProviderFactory } from '../providers/providerFactory.js';
 import type { SkillRegistry } from '../skills/skillRegistry.js';
@@ -29,6 +31,7 @@ import { ReplaceFileContentTool } from '../tools/replaceFileContent.js';
 import { SearchFilesTool } from '../tools/searchFiles.js';
 import { SendMessageTool } from '../tools/sendMessage.js';
 import { SwarmTool } from '../tools/swarm.js';
+import { SwarmWaitTool } from '../tools/swarmWait.js';
 import { ToolRegistry } from '../tools/toolRegistry.js';
 import { UseSkillTool } from '../tools/useSkill.js';
 import { WriteFileTool } from '../tools/writeFile.js';
@@ -89,6 +92,7 @@ export interface SubagentManagerConfig {
   ) => Promise<{ answers: string[]; customInput?: string }>;
   pluginManager?: import('../plugins/pluginManager.js').WorkflowPluginManager;
   memoryService?: MemoryService;
+  getAvailableModelsWithQuota?: () => Promise<ModelQuotaResponse | null>;
 }
 
 export class SubagentManager extends EventEmitter {
@@ -118,6 +122,7 @@ export class SubagentManager extends EventEmitter {
   private autoApprove: boolean = false;
   private pluginManager?: import('../plugins/pluginManager.js').WorkflowPluginManager;
   private memoryService?: MemoryService;
+  private getAvailableModelsWithQuota?: () => Promise<ModelQuotaResponse | null>;
   private getExperiencesForPrompt?: (
     query: string,
     workspaceRoot: string,
@@ -169,6 +174,7 @@ export class SubagentManager extends EventEmitter {
     this.askUserQuestion = config.askUserQuestion;
     this.pluginManager = config.pluginManager;
     this.memoryService = config.memoryService;
+    this.getAvailableModelsWithQuota = config.getAvailableModelsWithQuota;
     this.registry = new SubagentRegistry(true);
     if (config.modelTierMap) {
       this.registry.setModelTierMap(config.modelTierMap);
@@ -191,6 +197,10 @@ export class SubagentManager extends EventEmitter {
 
   public setMemoryService(memoryService?: MemoryService): void {
     this.memoryService = memoryService;
+  }
+
+  public setQuotaProvider(fn?: () => Promise<ModelQuotaResponse | null>): void {
+    this.getAvailableModelsWithQuota = fn;
   }
 
   public getRegistry(): SubagentRegistry {
@@ -696,6 +706,8 @@ export class SubagentManager extends EventEmitter {
           initialMessages: resolvedInitialMessages,
           swarmBoardService: params.swarmBoardService,
           getSessionMessages: params.getSessionMessages,
+          getAvailableModelsWithQuota:
+            params.getAvailableModelsWithQuota ?? this.getAvailableModelsWithQuota,
           memoryService: this.memoryService,
         });
         createdInstance = instance;
@@ -728,6 +740,16 @@ export class SubagentManager extends EventEmitter {
             toolName: payload.toolName,
             summary: payload.summary,
             status: payload.status,
+          });
+        });
+
+        instance.on('quota', (payload: { model?: string; message: string }) => {
+          this.emit('subagent:quota', {
+            sessionId: params.sessionId,
+            subagentId,
+            memberName: params.alias || params.role,
+            model: payload.model || instance.model,
+            message: payload.message,
           });
         });
 
@@ -886,6 +908,122 @@ export class SubagentManager extends EventEmitter {
     return affected.length > 0;
   }
 
+  public async switchSubagentModel(
+    subagentId: string,
+    newModel: string,
+    sessionId?: string,
+  ): Promise<{
+    success: boolean;
+    subagentId: string;
+    model: string;
+    resumed: boolean;
+    message: string;
+  }> {
+    const instance = this.instances.get(subagentId);
+    if (!instance || (sessionId && instance.sessionId !== sessionId)) {
+      return {
+        success: false,
+        subagentId,
+        model: newModel,
+        resumed: false,
+        message: `Subagent '${subagentId}' not found${sessionId ? ` in session '${sessionId}'` : ''}.`,
+      };
+    }
+    if (instance.getStatus() === 'cancelled') {
+      return {
+        success: false,
+        subagentId,
+        model: newModel,
+        resumed: false,
+        message: `Cannot switch model of cancelled subagent '${subagentId}'.`,
+      };
+    }
+
+    instance.setModel(newModel);
+    const storedParams = this.instanceParams.get(subagentId);
+    if (storedParams) {
+      storedParams.model = newModel;
+    }
+
+    const status = instance.getStatus();
+    let resumed = false;
+    if (
+      !instance.isRunning() &&
+      !this.resumingIds.has(subagentId) &&
+      (status === 'idle' || status === 'completed' || status === 'error')
+    ) {
+      instance.enqueueMessage(
+        `[SYSTEM] Your model has been switched to '${newModel}'. Resume any unfinished work.`,
+        false,
+      );
+      resumed = true;
+      void this.resumeSubagent(subagentId);
+    }
+
+    return {
+      success: true,
+      subagentId,
+      model: newModel,
+      resumed,
+      message: `Switched subagent '${subagentId}' model to '${newModel}'${resumed ? ' and resumed execution' : ''}.`,
+    };
+  }
+
+  public async mergeSubagentWorktree(
+    subagentId: string,
+    commitMessage?: string,
+    sessionId?: string,
+  ): Promise<{ success: boolean; message: string }> {
+    const instance = this.instances.get(subagentId);
+    if (!instance || (sessionId && instance.sessionId !== sessionId)) {
+      return {
+        success: false,
+        message: `Subagent '${subagentId}' not found${sessionId ? ` in session '${sessionId}'` : ''}.`,
+      };
+    }
+    if (!this.gitCheckpointService) {
+      return { success: false, message: 'GitCheckpointService is not configured.' };
+    }
+    const info = instance.getInfo();
+    if (!info.worktreePath) {
+      return { success: false, message: `Subagent '${subagentId}' has no active worktree.` };
+    }
+
+    const baseWorkspace = this.instanceParams.get(subagentId)?.workspaceRoot || this.workspaceRoot;
+    const msg =
+      commitMessage || `subagent(${info.alias || info.role}): merge worktree ${subagentId}`;
+    const res = await this.gitCheckpointService.mergeWorktree(baseWorkspace, subagentId, msg);
+    if (res.success) {
+      instance.clearWorktreeInfo();
+      instance.setWorkspaceRoot(baseWorkspace);
+    }
+    return res;
+  }
+
+  public async discardSubagentWorktree(
+    subagentId: string,
+    sessionId?: string,
+  ): Promise<{ success: boolean; message: string }> {
+    const instance = this.instances.get(subagentId);
+    if (!instance || (sessionId && instance.sessionId !== sessionId)) {
+      return {
+        success: false,
+        message: `Subagent '${subagentId}' not found${sessionId ? ` in session '${sessionId}'` : ''}.`,
+      };
+    }
+    if (!this.gitCheckpointService) {
+      return { success: false, message: 'GitCheckpointService is not configured.' };
+    }
+
+    const baseWorkspace = this.instanceParams.get(subagentId)?.workspaceRoot || this.workspaceRoot;
+    const res = await this.gitCheckpointService.discardWorktree(baseWorkspace, subagentId);
+    if (res.success) {
+      instance.clearWorktreeInfo();
+      instance.setWorkspaceRoot(baseWorkspace);
+    }
+    return res;
+  }
+
   public async waitForSubagent(subagentId: string): Promise<SubagentInstanceInfo | null> {
     const list = await this.waitForSubagents([subagentId]);
     return list[0] || null;
@@ -964,9 +1102,16 @@ export class SubagentManager extends EventEmitter {
     if (!info.worktreePath) {
       return;
     }
-    const baseWorkspace = this.instanceParams.get(inst.id)?.workspaceRoot || this.workspaceRoot;
+    const storedParams = this.instanceParams.get(inst.id);
+    const baseWorkspace = storedParams?.workspaceRoot || this.workspaceRoot;
     inst.clearWorktreeInfo();
     inst.setWorkspaceRoot(baseWorkspace);
+    storedParams?.swarmBoardService?.updateMemberWorktree(
+      inst.sessionId,
+      inst.id,
+      undefined,
+      undefined,
+    );
     if (this.gitCheckpointService) {
       void this.gitCheckpointService.discardWorktree(baseWorkspace, inst.id).catch(() => {});
     }
@@ -1091,9 +1236,13 @@ export class SubagentManager extends EventEmitter {
     const baseWorkspace = params.workspaceRoot || this.workspaceRoot;
     let createdWorktree: { worktreePath: string; branch: string } | null = null;
     const existingInfo = instance.getInfo();
+    const isWorktreeIsolation =
+      params.isolation === 'worktree' ||
+      params.isolation === 'share' ||
+      params.isolation === 'branch';
 
     if (
-      params.isolation === 'worktree' &&
+      isWorktreeIsolation &&
       this.gitCheckpointService &&
       (await this.gitCheckpointService.isGitRepo(baseWorkspace))
     ) {
@@ -1107,12 +1256,35 @@ export class SubagentManager extends EventEmitter {
           branch: existingInfo.worktreeBranch,
         };
         instance.setWorkspaceRoot(existingInfo.worktreePath);
+        params.swarmBoardService?.updateMemberWorktree(
+          params.sessionId,
+          subagentId,
+          existingInfo.worktreePath,
+          existingInfo.worktreeBranch,
+        );
       } else {
         try {
-          const wt = await this.gitCheckpointService.createWorktree(baseWorkspace, subagentId);
+          const wtMode =
+            params.isolation === 'share'
+              ? 'share'
+              : params.isolation === 'branch'
+                ? 'branch'
+                : 'worktree';
+          const wt = await this.gitCheckpointService.createWorktree(
+            baseWorkspace,
+            subagentId,
+            undefined,
+            { mode: wtMode },
+          );
           createdWorktree = wt;
           instance.setWorkspaceRoot(wt.worktreePath);
           instance.setWorktreeInfo(wt.worktreePath, wt.branch);
+          params.swarmBoardService?.updateMemberWorktree(
+            params.sessionId,
+            subagentId,
+            wt.worktreePath,
+            wt.branch,
+          );
         } catch (wtErr) {
           console.warn(`[SubagentManager] Failed to create worktree for ${subagentId}:`, wtErr);
           instance.clearWorktreeInfo();
@@ -1121,7 +1293,7 @@ export class SubagentManager extends EventEmitter {
       }
     }
 
-    let result: SubagentExecutionResult;
+    let result: SubagentExecutionResult | undefined;
     try {
       result = await instance.run();
 
@@ -1139,11 +1311,23 @@ export class SubagentManager extends EventEmitter {
           if (mergeRes.success) {
             instance.clearWorktreeInfo();
             instance.setWorkspaceRoot(baseWorkspace);
+            params.swarmBoardService?.updateMemberWorktree(
+              params.sessionId,
+              subagentId,
+              undefined,
+              undefined,
+            );
           }
         } else if (result.status === 'cancelled') {
           await this.gitCheckpointService!.discardWorktree(baseWorkspace, subagentId);
           instance.clearWorktreeInfo();
           instance.setWorkspaceRoot(baseWorkspace);
+          params.swarmBoardService?.updateMemberWorktree(
+            params.sessionId,
+            subagentId,
+            undefined,
+            undefined,
+          );
         }
       }
 
@@ -1164,13 +1348,21 @@ export class SubagentManager extends EventEmitter {
       });
     } finally {
       this.releaseConcurrencySlot();
-      if (!instance.hasPendingInbox()) {
+      const willResume =
+        result?.status === 'completed' &&
+        instance.hasPendingInbox() &&
+        !instance.isTokenBudgetExhausted();
+      if (!willResume) {
+        if (params.customProvider instanceof AntigravityProvider) {
+          void params.customProvider.releaseSession().catch(() => {});
+        }
         void AGY_ACP_SESSION_POOL.evictBySubagentId(subagentId);
         HARNI_ACP_MCP_BRIDGE.unregisterBySubagentId(subagentId);
       }
     }
 
     if (
+      result &&
       result.status === 'completed' &&
       instance.hasPendingInbox() &&
       !instance.isTokenBudgetExhausted()
@@ -1180,7 +1372,7 @@ export class SubagentManager extends EventEmitter {
       });
     }
 
-    return result;
+    return result!;
   }
 
   private createScopedToolRegistry(
@@ -1234,8 +1426,10 @@ export class SubagentManager extends EventEmitter {
       scopedRegistry.register(new ManageSubagentsTool());
       scopedRegistry.register(new DefineSubagentTool());
       scopedRegistry.register(new SwarmTool());
+      scopedRegistry.register(new SwarmWaitTool());
     } else if (swarmEnabled) {
       scopedRegistry.register(new SwarmTool());
+      scopedRegistry.register(new SwarmWaitTool());
     }
 
     // Skills integration

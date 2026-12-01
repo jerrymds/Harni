@@ -117,6 +117,14 @@ export abstract class BaseLLMProvider {
     this.workspaceRoot = workspaceRoot;
   }
 
+  public setModel(model: string): void {
+    this.model = model;
+  }
+
+  public getModel(): string {
+    return this.model;
+  }
+
   public getApiKey(): string | undefined {
     return this.apiKey;
   }

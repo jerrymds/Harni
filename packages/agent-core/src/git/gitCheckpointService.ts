@@ -499,7 +499,7 @@ export class GitCheckpointService {
     workspaceRoot: string,
     sessionId: string,
     baseCommit?: string,
-    options?: { timeoutMs?: number },
+    options?: { timeoutMs?: number; mode?: 'worktree' | 'share' | 'branch' },
   ): Promise<{ worktreePath: string; branch: string }> {
     const isGit = await this.isGitRepo(workspaceRoot);
     if (!isGit) {
@@ -555,6 +555,10 @@ export class GitCheckpointService {
 
     // Link dependencies (node_modules, .venv, .env) via junctions / symlinks
     await this.linkDependencies(workspaceRoot, worktreePath);
+
+    if (options?.mode === 'share') {
+      await this.copyWorkingTreeState(workspaceRoot, worktreePath);
+    }
 
     const record: ActiveWorktreeRecord = {
       sessionId,
@@ -623,6 +627,105 @@ export class GitCheckpointService {
       await fs.copyFile(sourceEnv, targetEnv);
     } catch {
       // .env doesn't exist
+    }
+  }
+
+  /**
+   * Copy uncommitted dirty tracked changes (including deletions) and untracked non-ignored files
+   * from workspaceRoot into a 'share' mode worktree.
+   */
+  private async copyWorkingTreeState(sourceRoot: string, worktreePath: string): Promise<void> {
+    const EXCLUDED_SEGMENTS = new Set([
+      '.git',
+      'node_modules',
+      '.harni-worktrees',
+      '.venv',
+      'venv',
+    ]);
+    const isExcluded = (relPath: string): boolean => {
+      const normalized = relPath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+      if (!normalized) return true;
+      return normalized.split('/').some((seg) => EXCLUDED_SEGMENTS.has(seg));
+    };
+
+    const copyRecursive = async (src: string, dest: string): Promise<void> => {
+      const stat = await fs.lstat(src);
+      if (stat.isDirectory()) {
+        const name = path.basename(src);
+        if (EXCLUDED_SEGMENTS.has(name)) return;
+        await fs.mkdir(dest, { recursive: true });
+        const entries = await fs.readdir(src, { withFileTypes: true });
+        for (const entry of entries) {
+          if (EXCLUDED_SEGMENTS.has(entry.name)) continue;
+          await copyRecursive(path.join(src, entry.name), path.join(dest, entry.name));
+        }
+      } else if (stat.isSymbolicLink()) {
+        await fs.mkdir(path.dirname(dest), { recursive: true });
+        const target = await fs.readlink(src);
+        await fs.rm(dest, { recursive: true, force: true }).catch(() => {});
+        await fs.symlink(target, dest);
+      } else {
+        await fs.mkdir(path.dirname(dest), { recursive: true });
+        await fs.copyFile(src, dest);
+      }
+    };
+
+    let statusStdout = '';
+    try {
+      const res = await this.executeGit(
+        ['status', '--porcelain=v1', '-z', '-uall'],
+        {
+          cwd: sourceRoot,
+          timeout: 30000,
+          windowsHide: true,
+          maxBuffer: 20 * 1024 * 1024,
+        },
+      );
+      statusStdout = res.stdout;
+    } catch {
+      return;
+    }
+    if (!statusStdout) {
+      return;
+    }
+
+    const tokens = statusStdout.split('\0');
+    for (let i = 0; i < tokens.length; i++) {
+      const entry = tokens[i];
+      if (!entry || entry.length < 4) continue;
+
+      const x = entry[0]!;
+      const y = entry[1]!;
+      const relPath = entry.slice(3);
+
+      let oldRelPath: string | undefined;
+      if (x === 'R' || x === 'C' || y === 'R' || y === 'C') {
+        oldRelPath = tokens[++i];
+      }
+
+      if ((x === 'R' || y === 'R') && oldRelPath && !isExcluded(oldRelPath)) {
+        const oldDest = path.join(worktreePath, oldRelPath);
+        await fs.rm(oldDest, { recursive: true, force: true }).catch(() => {});
+      }
+
+      if (isExcluded(relPath)) continue;
+
+      const srcAbs = path.join(sourceRoot, relPath);
+      const destAbs = path.join(worktreePath, relPath);
+      const isDeleted = y === 'D' || (x === 'D' && y === ' ');
+
+      if (isDeleted) {
+        await fs.rm(destAbs, { recursive: true, force: true }).catch(() => {});
+        continue;
+      }
+
+      try {
+        await fs.lstat(srcAbs);
+        await copyRecursive(srcAbs, destAbs);
+      } catch {
+        // Source no longer exists on disk -> treat as deleted in worktree
+        await fs.rm(destAbs, { recursive: true, force: true }).catch(() => {});
+      }
     }
   }
 

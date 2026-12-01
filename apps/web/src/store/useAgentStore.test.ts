@@ -1035,6 +1035,8 @@ describe('useAgentStore and Slices', () => {
           payload: {
             sessionId: 'sess_bg',
             title: 'Refactor Swarm',
+            headSeq: 0,
+            channels: [],
             members: [],
             messages: [],
             updatedAt: Date.now(),
@@ -1046,7 +1048,9 @@ describe('useAgentStore and Slices', () => {
           type: 'swarm:message',
           payload: {
             id: 'msg_sw_1',
+            seq: 1,
             sessionId: 'sess_bg',
+            channel: 'main',
             sender: 'worker-1',
             content: '@coordinator finished',
             mentions: ['coordinator'],
@@ -1110,6 +1114,134 @@ describe('useAgentStore and Slices', () => {
       useAgentStore.getState().cancelTaskForSession('sess_bg');
       expect(sentPayloads.some((m) => m.type === 'task:cancel' && m.payload.sessionId === 'sess_bg')).toBe(true);
       expect(useAgentStore.getState().sessions.find((s) => s.id === 'sess_bg')?.status).toBe('cancelled');
+    } finally {
+      globalThis.WebSocket = originalWS;
+    }
+  });
+
+  it('handles swarm:quota, swarm:stall WS events and emits swarm actions + /swarm sendPrompt', () => {
+    const sentPayloads: any[] = [];
+    let messageHandler: any = null;
+    let openHandler: any = null;
+    const fakeWs = {
+      readyState: 1,
+      send: (raw: string) => sentPayloads.push(JSON.parse(raw)),
+      set onmessage(fn: any) {
+        messageHandler = fn;
+      },
+      get onmessage() {
+        return messageHandler;
+      },
+      set onopen(fn: any) {
+        openHandler = fn;
+      },
+      get onopen() {
+        return openHandler;
+      },
+    };
+
+    const originalWS = globalThis.WebSocket;
+    try {
+      globalThis.WebSocket = Object.assign(
+        function () {
+          return fakeWs as any;
+        },
+        { OPEN: 1 },
+      ) as any;
+
+      useAgentStore.setState({
+        ws: null,
+        currentSessionId: 'sess_swarm_ws',
+        subagentsEnabled: false,
+        swarmAlerts: {},
+        sessions: [
+          {
+            id: 'sess_swarm_ws',
+            title: 'Swarm WS',
+            status: 'idle',
+            messages: [],
+            messageCount: 0,
+            mode: 'code',
+            createdAt: 1,
+            updatedAt: 1,
+            folderId: 'folder_default',
+          },
+        ],
+      });
+      useAgentStore.getState().connect();
+      openHandler?.();
+
+      messageHandler({
+        data: JSON.stringify({
+          type: 'swarm:quota',
+          payload: {
+            sessionId: 'sess_swarm_ws',
+            memberName: 'ui-dev',
+            subagentId: 'sub_1',
+            model: 'gemini-2.5-flash',
+            message: 'Low quota warning',
+            timestamp: 1001,
+          },
+        }),
+      });
+      messageHandler({
+        data: JSON.stringify({
+          type: 'swarm:stall',
+          payload: {
+            sessionId: 'sess_swarm_ws',
+            idleMs: 30000,
+            headSeq: 12,
+            message: 'Swarm idle for 30s',
+            timestamp: 1002,
+          },
+        }),
+      });
+
+      const alerts = useAgentStore.getState().swarmAlerts['sess_swarm_ws'];
+      expect(alerts).toHaveLength(2);
+      expect(alerts[0]).toMatchObject({ type: 'stall', headSeq: 12, idleMs: 30000 });
+      expect(alerts[1]).toMatchObject({ type: 'quota', memberName: 'ui-dev', model: 'gemini-2.5-flash' });
+
+      sentPayloads.length = 0;
+      useAgentStore.getState().postSwarmMessage('sess_swarm_ws', '@coordinator hello', 'frontend');
+      useAgentStore.getState().switchSwarmMemberModel('sess_swarm_ws', 'ui-dev', 'claude-sonnet-4');
+      useAgentStore.getState().manageSwarmWorktree('sess_swarm_ws', 'sub_1', 'merge', 'Merge ui-dev');
+      useAgentStore.getState().updateSwarmPlan('sess_swarm_ws', {
+        goal: { title: 'Goal', line: 'Line' },
+        tasks: { T1: 'Task 1' },
+        threads: [{ id: 'th1', title: 'Thread 1', goal: 'G', tasks: ['T1'] }],
+        updatedAt: 1003,
+      });
+
+      expect(sentPayloads).toEqual(
+        expect.arrayContaining([
+          { type: 'swarm:post', payload: { sessionId: 'sess_swarm_ws', content: '@coordinator hello', channel: 'frontend' } },
+          { type: 'swarm:model', payload: { sessionId: 'sess_swarm_ws', name: 'ui-dev', model: 'claude-sonnet-4' } },
+          { type: 'swarm:worktree', payload: { sessionId: 'sess_swarm_ws', subagentId: 'sub_1', action: 'merge', commitMessage: 'Merge ui-dev' } },
+          {
+            type: 'swarm:plan',
+            payload: {
+              sessionId: 'sess_swarm_ws',
+              plan: {
+                goal: { title: 'Goal', line: 'Line' },
+                tasks: { T1: 'Task 1' },
+                threads: [{ id: 'th1', title: 'Thread 1', goal: 'G', tasks: ['T1'] }],
+                updatedAt: 1003,
+              },
+            },
+          },
+        ]),
+      );
+
+      // sendPrompt with /swarm forces subagentsEnabled: true
+      sentPayloads.length = 0;
+      useAgentStore.getState().sendPrompt('/swarm build dashboard');
+      const promptMsg = sentPayloads.find((m) => m.type === 'user:prompt');
+      expect(promptMsg?.payload.subagentsEnabled).toBe(true);
+
+      // Dismiss alert
+      useAgentStore.getState().dismissSwarmAlert('sess_swarm_ws', alerts[0].id);
+      expect(useAgentStore.getState().swarmAlerts['sess_swarm_ws']).toHaveLength(1);
     } finally {
       globalThis.WebSocket = originalWS;
     }

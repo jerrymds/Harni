@@ -1,4 +1,4 @@
-import type { ToolParametersSchema, ToolResult } from '@harni/types';
+import type { SwarmWorkspaceMode, ToolParametersSchema, ToolResult } from '@harni/types';
 import { BaseTool, type ToolExecutionContext } from './baseTool.js';
 
 export interface InvokeSubagentParams {
@@ -10,7 +10,7 @@ export interface InvokeSubagentParams {
     background?: boolean;
     maxTokensBudget?: number;
     timeoutMs?: number;
-    isolation?: 'inherit' | 'worktree';
+    isolation?: SwarmWorkspaceMode;
     autoMergeWorktree?: boolean;
     fork?: string;
   }>;
@@ -63,9 +63,9 @@ export class InvokeSubagentTool extends BaseTool<InvokeSubagentParams> {
             },
             isolation: {
               type: 'string',
-              enum: ['inherit', 'worktree'],
+              enum: ['inherit', 'worktree', 'share', 'branch'],
               description:
-                'Workspace isolation mode: "inherit" (default, shares parent workspace) or "worktree" (creates an isolated Git worktree for safe parallel file modifications).',
+                'Workspace isolation mode: "inherit" (default, shares parent workspace), "worktree", "share" (isolated worktree with uncommitted changes copied), or "branch" (clean isolated worktree from HEAD).',
             },
             autoMergeWorktree: {
               type: 'boolean',

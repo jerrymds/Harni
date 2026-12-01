@@ -265,4 +265,194 @@ describe('Server SQLite DB REST Endpoints', () => {
       svc.close();
     }
   });
+
+  it('persists, loads, appends messages to, and deletes Swarm boards, and cascades on deleteSession', async () => {
+    const { SwarmBoardService } = await import('@harni/agent-core');
+    const dbPath = path.join(tempDir, `swarm-persist-${Date.now()}.db`);
+    const svc = new DBService({ dbPath });
+
+    try {
+      expect(svc.loadSwarmBoard('missing_sess')).toBeNull();
+
+      svc.saveSession({
+        id: 'sess_swarm_1',
+        title: 'Swarm Session',
+        mode: 'code',
+        createdAt: 1000,
+        updatedAt: 1000,
+      });
+
+      const boardState = {
+        sessionId: 'sess_swarm_1',
+        title: 'Wave 3 Swarm',
+        headSeq: 2,
+        channels: [
+          {
+            name: 'main',
+            topic: 'General',
+            createdBy: 'system',
+            createdAt: 1000,
+            archived: false,
+            members: ['server-dev'],
+          },
+          {
+            name: 'backend',
+            topic: 'Server work',
+            createdBy: 'coordinator',
+            createdAt: 1050,
+            archived: false,
+            members: ['server-dev'],
+          },
+        ],
+        members: [
+          {
+            name: 'server-dev',
+            subagentId: 'sub_srv_1',
+            role: 'Server Developer',
+            typeName: 'developer',
+            model: 'claude-3-7-sonnet',
+            status: 'running' as const,
+            addedBy: 'coordinator',
+            workspaceIsolation: 'share' as const,
+            channels: ['main', 'backend'],
+            waitingSinceSeq: 1,
+            waitMentionsOnly: true,
+            waitReason: 'Waiting on review',
+            worktreePath: '/tmp/wt/server-dev',
+            worktreeBranch: 'harni/server-dev',
+            forkedFrom: 'coordinator',
+            createdAt: 1100,
+            updatedAt: 1200,
+          },
+        ],
+        messages: [
+          {
+            id: 'smsg_1',
+            seq: 1,
+            sessionId: 'sess_swarm_1',
+            channel: 'main',
+            sender: 'coordinator',
+            content: '@server-dev start Wave 3',
+            kind: 'brief' as const,
+            mentions: ['server-dev'],
+            timestamp: 1110,
+          },
+          {
+            id: 'smsg_2',
+            seq: 2,
+            sessionId: 'sess_swarm_1',
+            channel: 'backend',
+            sender: 'server-dev',
+            senderSubagentId: 'sub_srv_1',
+            content: 'Working on it\nScreenshot: shot.png | DB schema ready',
+            kind: 'message' as const,
+            mentions: [],
+            screenshots: [{ path: 'shot.png', caption: 'DB schema ready' }],
+            timestamp: 1120,
+          },
+        ],
+        plan: {
+          goal: { title: 'Wave 3', line: 'Persist swarm state' },
+          tasks: { db: 'Add tables' },
+          threads: [{ id: 't1', title: 'DB', goal: 'SQLite', tasks: ['db'] }],
+          updatedAt: 1200,
+        },
+        stallMonitorEnabled: true,
+        lastActivityAt: 1120,
+        updatedAt: 1200,
+      };
+
+      svc.saveSwarmBoard(boardState);
+
+      const loaded = svc.loadSwarmBoard('sess_swarm_1');
+      expect(loaded).not.toBeNull();
+      expect(loaded?.title).toBe('Wave 3 Swarm');
+      expect(loaded?.headSeq).toBe(2);
+      expect(loaded?.stallMonitorEnabled).toBe(true);
+      expect(loaded?.plan?.goal.title).toBe('Wave 3');
+      expect(loaded?.channels.length).toBe(2);
+      expect(loaded?.members.length).toBe(1);
+      expect(loaded?.members[0]).toMatchObject({
+        name: 'server-dev',
+        subagentId: 'sub_srv_1',
+        workspaceIsolation: 'share',
+        waitingSinceSeq: 1,
+        waitMentionsOnly: true,
+        waitReason: 'Waiting on review',
+        worktreePath: '/tmp/wt/server-dev',
+        worktreeBranch: 'harni/server-dev',
+        forkedFrom: 'coordinator',
+      });
+      expect(loaded?.messages.length).toBe(2);
+      expect(loaded?.messages[1]?.screenshots).toEqual([
+        { path: 'shot.png', caption: 'DB schema ready' },
+      ]);
+
+      // appendSwarmMessage updates head_seq & preserves earlier messages
+      svc.appendSwarmMessage({
+        id: 'smsg_3',
+        seq: 3,
+        sessionId: 'sess_swarm_1',
+        channel: 'main',
+        sender: 'server-dev',
+        senderSubagentId: 'sub_srv_1',
+        content: '@coordinator [done] finished',
+        kind: 'done',
+        mentions: ['coordinator'],
+        timestamp: 1300,
+      });
+
+      const afterAppend = svc.loadSwarmBoard('sess_swarm_1');
+      expect(afterAppend?.headSeq).toBe(3);
+      expect(afterAppend?.messages.length).toBe(3);
+      expect(afterAppend?.messages[2]?.id).toBe('smsg_3');
+
+      // Hydrate into a fresh SwarmBoardService
+      const boardSvc = new SwarmBoardService();
+      boardSvc.setPersistenceAdapter(svc);
+      const hydrated = boardSvc.getBoardState('sess_swarm_1');
+      expect(hydrated.headSeq).toBe(3);
+      expect(hydrated.messages.length).toBe(3);
+      expect(hydrated.members[0]?.name).toBe('server-dev');
+
+      // deleteSession cascades to swarm_* tables
+      svc.deleteSession('sess_swarm_1');
+      expect(svc.getSession('sess_swarm_1')).toBeNull();
+      expect(svc.loadSwarmBoard('sess_swarm_1')).toBeNull();
+
+      const memberCount = svc
+        .getDatabase()
+        .prepare('SELECT COUNT(*) as c FROM swarm_members WHERE session_id = ?')
+        .get('sess_swarm_1') as { c: number };
+      const channelCount = svc
+        .getDatabase()
+        .prepare('SELECT COUNT(*) as c FROM swarm_channels WHERE session_id = ?')
+        .get('sess_swarm_1') as { c: number };
+      const msgCount = svc
+        .getDatabase()
+        .prepare('SELECT COUNT(*) as c FROM swarm_messages WHERE session_id = ?')
+        .get('sess_swarm_1') as { c: number };
+      expect(memberCount.c).toBe(0);
+      expect(channelCount.c).toBe(0);
+      expect(msgCount.c).toBe(0);
+
+      // Direct deleteSwarmBoard cleans up standalone boards
+      svc.appendSwarmMessage({
+        id: 'standalone_1',
+        seq: 1,
+        sessionId: 'sess_standalone',
+        channel: 'main',
+        sender: 'user',
+        content: 'hello',
+        kind: 'user',
+        mentions: [],
+        timestamp: 1400,
+      });
+      expect(svc.loadSwarmBoard('sess_standalone')).not.toBeNull();
+      svc.deleteSwarmBoard('sess_standalone');
+      expect(svc.loadSwarmBoard('sess_standalone')).toBeNull();
+    } finally {
+      svc.close();
+    }
+  });
 });

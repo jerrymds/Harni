@@ -260,4 +260,133 @@ export class MemoryEmbeddingClient {
       }
     }
   }
+
+  public async embedBatch(
+    texts: string[],
+    signal?: AbortSignal,
+  ): Promise<Array<Float32Array | null>> {
+    const results: Array<Float32Array | null> = texts.map(() => null);
+    if (
+      !this.config.enabled ||
+      !this.config.baseURL.trim() ||
+      !this.config.model.trim() ||
+      texts.length === 0
+    ) {
+      return results;
+    }
+
+    const validEntries: Array<{ idx: number; text: string }> = [];
+    for (let i = 0; i < texts.length; i++) {
+      const trimmed = texts[i]?.trim();
+      if (trimmed) {
+        validEntries.push({ idx: i, text: trimmed.slice(0, MAX_EMBEDDING_INPUT_CHARS) });
+      }
+    }
+    if (validEntries.length === 0) {
+      return results;
+    }
+
+    const endpoint = `${this.config.baseURL.replace(/\/+$/, '')}/embeddings`;
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    const apiKey = this.config.apiKey?.trim();
+    if (apiKey) {
+      headers.Authorization = `Bearer ${apiKey}`;
+    }
+
+    const BATCH_SIZE = 16;
+    for (let start = 0; start < validEntries.length; start += BATCH_SIZE) {
+      if (signal?.aborted) break;
+      const chunk = validEntries.slice(start, start + BATCH_SIZE);
+
+      const fallbackChunkSequential = async () => {
+        for (const entry of chunk) {
+          if (signal?.aborted) break;
+          results[entry.idx] = await this.embedText(entry.text, signal);
+        }
+      };
+
+      const timeoutController = new AbortController();
+      const timer = setTimeout(
+        () => timeoutController.abort(),
+        DEFAULT_EMBEDDING_TIMEOUT_MS,
+      );
+      const onExternalAbort = () => timeoutController.abort();
+      if (signal) {
+        signal.addEventListener('abort', onExternalAbort, { once: true });
+      }
+
+      let shouldFallback = false;
+      try {
+        const response = await this.fetchFn(endpoint, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            model: this.config.model,
+            input: chunk.length === 1 ? chunk[0]!.text : chunk.map((c) => c.text),
+          }),
+          signal: timeoutController.signal,
+        });
+
+        if (!response.ok) {
+          shouldFallback = true;
+        } else {
+          const payload: unknown = await response.json();
+          const data =
+            payload && typeof payload === 'object' && !Array.isArray(payload)
+              ? (payload as { data?: unknown }).data
+              : undefined;
+          if (!Array.isArray(data) || data.length !== chunk.length) {
+            shouldFallback = true;
+          } else {
+            const parsedVectors: Array<{ idx: number; vec: Float32Array }> = [];
+            for (let pos = 0; pos < data.length; pos++) {
+              const item = data[pos];
+              if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+              const rec = item as { index?: unknown; embedding?: unknown };
+              const targetPos =
+                typeof rec.index === 'number' &&
+                Number.isInteger(rec.index) &&
+                rec.index >= 0 &&
+                rec.index < chunk.length
+                  ? rec.index
+                  : pos;
+              const entry = chunk[targetPos];
+              if (!entry) continue;
+              if (
+                Array.isArray(rec.embedding) &&
+                rec.embedding.length > 0 &&
+                rec.embedding.every((n): n is number => typeof n === 'number' && Number.isFinite(n))
+              ) {
+                parsedVectors.push({ idx: entry.idx, vec: new Float32Array(rec.embedding) });
+              }
+            }
+            if (parsedVectors.length !== chunk.length) {
+              shouldFallback = true;
+            } else {
+              for (const item of parsedVectors) {
+                results[item.idx] = item.vec;
+              }
+            }
+          }
+        }
+      } catch {
+        if (!signal?.aborted) {
+          shouldFallback = true;
+        }
+      } finally {
+        clearTimeout(timer);
+        if (signal) {
+          signal.removeEventListener('abort', onExternalAbort);
+        }
+      }
+
+      if (shouldFallback && !signal?.aborted) {
+        await fallbackChunkSequential();
+      }
+    }
+
+    return results;
+  }
 }

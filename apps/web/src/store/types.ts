@@ -6,6 +6,7 @@ import type {
   ChatMessage,
   ChatSession,
   CreateMemoryInput,
+  EpisodicRecallItem,
   FileAttachment,
   FileDiff,
   FileNode,
@@ -35,6 +36,7 @@ import type {
   SubagentModelTier,
   SwarmBoardState,
   SwarmMessage,
+  SwarmPlanOverview,
   ThinkingDepth,
   TokenUsage,
   ToolCallRequest,
@@ -79,6 +81,7 @@ export type {
   SubagentModelTier,
   SwarmBoardState,
   SwarmMessage,
+  SwarmPlanOverview,
   ThinkingDepth,
   TokenUsage,
   ToolCallRequest,
@@ -87,6 +90,23 @@ export type {
   WorkspaceFolder,
   WorkspaceInfo,
 };
+
+export interface SwarmAlertItem {
+  id: string;
+  type: 'quota' | 'stall';
+  sessionId: string;
+  message: string;
+  timestamp: number;
+  memberName?: string;
+  subagentId?: string;
+  model?: string;
+  idleMs?: number;
+  headSeq?: number;
+}
+
+export interface SendPromptOptions {
+  subagentsEnabled?: boolean;
+}
 
 export type WorkspaceViewMode = 'chat' | 'orchestrator';
 
@@ -108,12 +128,18 @@ export interface ChatSliceState {
   activeWorkspaceView: WorkspaceViewMode;
   sessionChangedFiles: Record<string, SessionChangedFile[]>;
   swarmBoards: Record<string, SwarmBoardState>;
+  swarmAlerts: Record<string, SwarmAlertItem[]>;
   sessionSchedules: Record<string, ScheduleInfo[]>;
   wakeupLogs: Record<string, WakeupEventInfo[]>;
 }
 
 export interface ChatSliceActions {
-  sendPrompt: (prompt: string, contextFiles?: string[], attachments?: FileAttachment[]) => void;
+  sendPrompt: (
+    prompt: string,
+    contextFiles?: string[],
+    attachments?: FileAttachment[],
+    options?: SendPromptOptions,
+  ) => void;
   newSession: (folderId?: string) => void;
   switchSession: (sessionId: string) => void;
   deleteSession: (sessionId: string) => void;
@@ -133,6 +159,16 @@ export interface ChatSliceActions {
   killSubagentForSession: (sessionId: string, subagentId: string) => void;
   setActiveWorkspaceView: (view: WorkspaceViewMode) => void;
   openChangedFile: (sessionId: string, filePath: string) => void;
+  postSwarmMessage: (sessionId: string, content: string, channel?: string) => void;
+  switchSwarmMemberModel: (sessionId: string, name: string, model: string) => void;
+  manageSwarmWorktree: (
+    sessionId: string,
+    subagentId: string,
+    action: 'merge' | 'discard',
+    commitMessage?: string,
+  ) => void;
+  updateSwarmPlan: (sessionId: string, plan: SwarmPlanOverview) => void;
+  dismissSwarmAlert: (sessionId: string, alertId: string) => void;
 }
 
 export type ChatSlice = ChatSliceState & ChatSliceActions;
@@ -294,6 +330,7 @@ export type AuthSlice = AuthSliceState & AuthSliceActions;
 
 export interface MemorySliceState {
   memories: MemoryItem[];
+  memoryTotal: number;
   memoryStats: MemoryStats;
   isLoadingMemories: boolean;
   memoryError: string | null;
@@ -303,6 +340,16 @@ export interface MemorySliceState {
   isCheckingStaleness: boolean;
   isReindexingEmbeddings: boolean;
   lastStalenessReport: MemoryStalenessReport | null;
+  recentLearnedMemories: Array<{
+    id: string;
+    title: string;
+    category: MemoryCategory;
+    scope: MemoryScope;
+    source?: string;
+    receivedAt: number;
+  }>;
+  memoryEpisodes: EpisodicRecallItem[];
+  isSearchingEpisodes: boolean;
 }
 
 export interface MemorySliceActions {
@@ -312,6 +359,9 @@ export interface MemorySliceActions {
     category?: MemoryCategory | '';
     pinnedOnly?: boolean;
     workspaceRoot?: string;
+    offset?: number;
+    limit?: number;
+    append?: boolean;
   }) => Promise<void>;
   createMemory: (input: CreateMemoryInput) => Promise<MemoryItem | null>;
   updateMemory: (id: string, patch: UpdateMemoryInput) => Promise<MemoryItem | null>;
@@ -330,6 +380,13 @@ export interface MemorySliceActions {
   checkMemoryStaleness: () => Promise<MemoryStalenessReport | null>;
   verifyMemory: (id: string) => Promise<MemoryItem | null>;
   promoteMemory: (id: string, target: MemoryPromoteTarget) => Promise<MemoryPromoteResult | null>;
+  handleMemoryLearned: (payload: {
+    memories: Array<Pick<MemoryItem, 'id' | 'title' | 'category' | 'scope' | 'source'> | MemoryItem>;
+    sessionId?: string;
+  }) => void;
+  dismissRecentLearnedMemories: () => void;
+  searchMemoryEpisodes: (query: string) => Promise<void>;
+  clearMemoryEpisodes: () => void;
 }
 
 export type MemorySlice = MemorySliceState & MemorySliceActions;

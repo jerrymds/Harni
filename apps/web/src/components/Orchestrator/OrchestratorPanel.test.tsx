@@ -119,6 +119,8 @@ describe('OrchestratorPanel', () => {
         sess_2: {
           sessionId: 'sess_2',
           title: 'Auth Refactor Swarm',
+          headSeq: 1,
+          channels: [{ name: 'main', createdBy: 'coordinator', createdAt: 210, members: ['coordinator', 'auth-worker'] }],
           members: [
             {
               name: 'auth-worker',
@@ -135,7 +137,9 @@ describe('OrchestratorPanel', () => {
           messages: [
             {
               id: 'sw_m1',
+              seq: 1,
               sessionId: 'sess_2',
+              channel: 'main',
               sender: 'auth-worker',
               content: '@coordinator JWT middleware updated',
               mentions: ['coordinator'],

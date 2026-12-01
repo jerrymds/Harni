@@ -52,16 +52,31 @@ export function computeWorkspaceKey(
  */
 export function tokenizeForFts(text: string): string {
   if (!text) return '';
-  const lower = text.toLowerCase();
   const tokens: string[] = [];
 
-  const asciiWords = lower.split(/[^a-z0-9]+/);
-  for (const word of asciiWords) {
-    if (word.length >= 2 && !ENGLISH_STOPWORDS.has(word)) {
-      tokens.push(word);
+  const rawAsciiWords = text.split(/[^A-Za-z0-9]+/);
+  for (const rawWord of rawAsciiWords) {
+    if (!rawWord) continue;
+    const wordLower = rawWord.toLowerCase();
+    if (wordLower.length >= 2 && !ENGLISH_STOPWORDS.has(wordLower)) {
+      tokens.push(wordLower);
+    }
+
+    const splitCamel = rawWord
+      .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+      .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+      .toLowerCase()
+      .split(/\s+/);
+    if (splitCamel.length > 1) {
+      for (const sub of splitCamel) {
+        if (sub.length >= 2 && sub !== wordLower && !ENGLISH_STOPWORDS.has(sub)) {
+          tokens.push(sub);
+        }
+      }
     }
   }
 
+  const lower = text.toLowerCase();
   const cjkRuns = lower.match(/[\u4e00-\u9fff\u3400-\u4dbf]+/g);
   if (cjkRuns) {
     for (const run of cjkRuns) {

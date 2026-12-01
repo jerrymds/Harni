@@ -12,6 +12,7 @@ import {
   formatExperiencesForPrompt,
   type FormatExperiencesOptions,
 } from './experienceFormat.js';
+import { redactSensitiveContent } from '../memory/memoryTokenizer.js';
 
 const ENGLISH_STOPWORDS = new Set([
   'the',
@@ -75,6 +76,7 @@ export function tokenizeExperienceQuery(text: string): string[] {
  */
 function sanitizeExperienceField(value: string, maxLen: number, singleLine = false): string {
   let s = value.replace(/[\x00-\x08\x0B-\x1F\x7F]/g, '');
+  s = redactSensitiveContent(s);
   if (singleLine) {
     s = s.replace(/[\r\n\t]+/g, ' ').trim();
   }

@@ -361,13 +361,16 @@ export function normalizeToolArguments(
               'Workspace',
               'workspace',
             ]);
-            let isolation: 'worktree' | 'inherit' | undefined;
+            let isolation: 'worktree' | 'share' | 'branch' | 'inherit' | undefined;
             if (rawIsolation !== undefined) {
               const isoLower = String(rawIsolation).trim().toLowerCase();
-              if (isoLower === 'worktree' || isoLower === 'branch' || isoLower === 'share') {
-                isolation = 'worktree';
-              } else if (isoLower === 'inherit') {
-                isolation = 'inherit';
+              if (
+                isoLower === 'worktree' ||
+                isoLower === 'branch' ||
+                isoLower === 'share' ||
+                isoLower === 'inherit'
+              ) {
+                isolation = isoLower;
               }
             }
             const autoMergeWorktree = toOptionalBoolean(
@@ -589,6 +592,86 @@ export function normalizeToolArguments(
 
       const query = firstDefined<string>(args, ['query', 'Query', 'q', 'search']);
       if (query !== undefined) args.query = String(query);
+      break;
+    }
+
+    case 'swarm': {
+      const action = firstDefined<string>(args, ['action', 'Action']);
+      if (action !== undefined) args.action = String(action).trim().toLowerCase();
+
+      const title = firstDefined<string>(args, ['title', 'Title']);
+      if (title !== undefined) args.title = String(title);
+
+      const name = firstDefined<string>(args, ['name', 'Name']);
+      if (name !== undefined) args.name = String(name);
+
+      const brief = firstDefined<string>(args, ['brief', 'Brief']);
+      if (brief !== undefined) args.brief = String(brief);
+
+      const message = firstDefined<string>(args, ['message', 'Message', 'content', 'Content']);
+      if (message !== undefined) args.message = String(message);
+
+      const typeName = firstDefined<string>(args, ['typeName', 'TypeName', 'type_name']);
+      if (typeName !== undefined) args.typeName = String(typeName);
+
+      const model = firstDefined<string>(args, ['model', 'Model']);
+      if (model !== undefined) args.model = String(model);
+
+      const fork = firstDefined<string>(args, ['fork', 'Fork']);
+      if (fork !== undefined) args.fork = String(fork);
+
+      const rawWorkspace = firstDefined<string>(args, ['workspace', 'Workspace', 'isolation', 'Isolation']);
+      if (rawWorkspace !== undefined) {
+        const wsLower = String(rawWorkspace).trim().toLowerCase();
+        if (
+          wsLower === 'inherit' ||
+          wsLower === 'worktree' ||
+          wsLower === 'share' ||
+          wsLower === 'branch'
+        ) {
+          args.workspace = wsLower;
+        }
+      }
+
+      const autoMergeWorktree = toOptionalBoolean(
+        firstDefined(args, ['autoMergeWorktree', 'auto_merge_worktree', 'AutoMergeWorktree']),
+      );
+      if (autoMergeWorktree !== undefined) args.autoMergeWorktree = autoMergeWorktree;
+
+      const channels = toOptionalStringArray(firstDefined(args, ['channels', 'Channels']));
+      if (channels !== undefined) args.channels = channels;
+
+      const channel = firstDefined<string>(args, ['channel', 'Channel']);
+      if (channel !== undefined) args.channel = String(channel);
+
+      const op = firstDefined<string>(args, ['op', 'Op']);
+      if (op !== undefined) args.op = String(op).trim().toLowerCase();
+
+      const topic = firstDefined<string>(args, ['topic', 'Topic']);
+      if (topic !== undefined) args.topic = String(topic);
+
+      const since = toOptionalNumber(firstDefined(args, ['since', 'Since', 'sinceSeq', 'since_seq']));
+      if (since !== undefined) args.since = since;
+
+      const sinceId = firstDefined<string>(args, ['sinceId', 'since_id', 'SinceId']);
+      if (sinceId !== undefined) args.sinceId = String(sinceId);
+
+      const limit = toOptionalNumber(firstDefined(args, ['limit', 'Limit']));
+      if (limit !== undefined) args.limit = limit;
+      break;
+    }
+
+    case 'swarm_wait': {
+      const since = toOptionalNumber(firstDefined(args, ['since', 'Since', 'sinceSeq', 'since_seq']));
+      if (since !== undefined) args.since = since;
+
+      const mentionsOnly = toOptionalBoolean(
+        firstDefined(args, ['mentions_only', 'mentionsOnly', 'MentionsOnly']),
+      );
+      if (mentionsOnly !== undefined) args.mentions_only = mentionsOnly;
+
+      const reason = firstDefined<string>(args, ['reason', 'Reason']);
+      if (reason !== undefined) args.reason = String(reason);
       break;
     }
   }

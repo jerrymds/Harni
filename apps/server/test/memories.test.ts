@@ -796,4 +796,87 @@ describe('Server Memories REST Endpoints', () => {
     });
     expect(notFoundRes.status).toBe(404);
   });
+
+  it('validates embedding.baseURL scheme, confidence bounds [0, 1], and hides memory-embedding from /api/credentials', async () => {
+    const badSchemeRes = await fetch(`http://localhost:${port}/api/memories/settings`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        embedding: {
+          enabled: true,
+          provider: 'custom',
+          baseURL: 'ftp://invalid.example/v1',
+          model: 'text-embedding-3-small',
+        },
+      }),
+    });
+    expect(badSchemeRes.status).toBe(400);
+
+    const invalidUrlRes = await fetch(`http://localhost:${port}/api/memories/settings`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        embedding: {
+          enabled: true,
+          provider: 'openai',
+          baseURL: 'not-a-valid-url',
+          model: 'text-embedding-3-small',
+        },
+      }),
+    });
+    expect(invalidUrlRes.status).toBe(400);
+
+    const badPostConfidence = await fetch(`http://localhost:${port}/api/memories`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        scope: 'global',
+        category: 'fact',
+        title: 'Confidence Test',
+        content: 'Confidence out of range',
+        confidence: 1.5,
+      }),
+    });
+    expect(badPostConfidence.status).toBe(400);
+
+    const okCreate = await fetch(`http://localhost:${port}/api/memories`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        scope: 'global',
+        category: 'fact',
+        title: 'Valid Confidence Memory',
+        content: 'Confidence inside range',
+        confidence: 0.8,
+      }),
+    });
+    expect(okCreate.status).toBe(201);
+    const { memory: created } = (await okCreate.json()) as { memory: MemoryItem };
+
+    const badPatchConfidence = await fetch(`http://localhost:${port}/api/memories/${created.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ confidence: -0.2 }),
+    });
+    expect(badPatchConfidence.status).toBe(400);
+
+    await fetch(`http://localhost:${port}/api/memories/settings`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        embedding: {
+          enabled: true,
+          provider: 'openai',
+          baseURL: 'https://api.openai.com/v1',
+          model: 'text-embedding-3-small',
+          apiKey: 'sk-embed-internal-only',
+        },
+      }),
+    });
+
+    const credRes = await fetch(`http://localhost:${port}/api/credentials`);
+    expect(credRes.status).toBe(200);
+    const credData = (await credRes.json()) as Record<string, unknown>;
+    expect(credData['memory-embedding']).toBeUndefined();
+  });
 });

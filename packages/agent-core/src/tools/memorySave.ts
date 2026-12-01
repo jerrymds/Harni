@@ -92,12 +92,25 @@ export class MemorySaveTool extends BaseTool<MemorySaveParams> {
     }
 
     try {
+      const explicitId = params.id?.trim();
+      if (explicitId) {
+        const existing = memoryService.getMemory(explicitId);
+        if (existing?.pinned) {
+          return {
+            toolCallId: '',
+            isError: true,
+            output: `Cannot overwrite pinned memory '${existing.id}' via memory_save. Save a new memory without specifying 'id' or edit the pinned memory in Settings.`,
+            summary: `Blocked overwriting pinned memory ${existing.id}`,
+          };
+        }
+      }
+
       const scope = params.scope ?? 'workspace';
       const workspaceRoot =
         scope === 'workspace' ? context.mainWorkspaceRoot || context.workspaceRoot : undefined;
 
       const { memory, outcome } = memoryService.saveMemoryWithOutcome({
-        id: params.id,
+        id: explicitId || undefined,
         scope,
         workspaceRoot,
         category: params.category ?? 'fact',

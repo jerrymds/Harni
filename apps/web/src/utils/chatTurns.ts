@@ -97,3 +97,137 @@ export function groupMessagesIntoTurns(
 
   return turns;
 }
+
+export interface TurnAnchorItem {
+  id: string;
+  turnIndex: number;
+  turnNumber: number;
+  label: string;
+  timestamp?: number;
+  commandCount: number;
+  isFinished: boolean;
+  hasError: boolean;
+  attachmentCount: number;
+}
+
+export interface VirtualItemRange {
+  index: number;
+  start: number;
+  end: number;
+}
+
+function collapseAndTruncate(text: string, maxLength: number): string {
+  const normalized = text.replace(/\s+/g, ' ').trim();
+  if (!normalized) return '';
+  if (maxLength <= 0) return '';
+  if (normalized.length <= maxLength) return normalized;
+  if (maxLength === 1) return '…';
+  return `${normalized.slice(0, maxLength - 1)}…`;
+}
+
+/**
+ * Formats a concise single-line preview label for a turn anchor.
+ */
+export function formatTurnAnchorLabel(turn: ChatTurn, maxLength = 80): string {
+  const userContent = turn.userMessage?.content;
+  if (userContent) {
+    const collapsed = collapseAndTruncate(userContent, maxLength);
+    if (collapsed) return collapsed;
+  }
+
+  const attachments = turn.userMessage?.attachments;
+  if (attachments && attachments.length > 0) {
+    const attachmentSummary =
+      attachments.length === 1
+        ? `[附件] ${attachments[0].name}`
+        : `[附件] ${attachments[0].name} 等 ${attachments.length} 個檔案`;
+    const collapsedAttachment = collapseAndTruncate(attachmentSummary, maxLength);
+    if (collapsedAttachment) return collapsedAttachment;
+  }
+
+  const assistantContent = turn.finalAssistantMessage?.content;
+  if (assistantContent) {
+    const collapsedAssistant = collapseAndTruncate(assistantContent, maxLength);
+    if (collapsedAssistant) return collapsedAssistant;
+  }
+
+  return '對話輪次';
+}
+
+/**
+ * Extracts anchor metadata for every dialogue turn to power the floating navigation rail.
+ */
+export function extractTurnAnchors(turns: readonly ChatTurn[]): TurnAnchorItem[] {
+  return turns.map((turn, index) => {
+    const toolMessages = turn.intermediateCommands.filter(
+      (m) => m.role === 'tool' || Boolean(m.toolResult),
+    );
+    const commandCount =
+      toolMessages.length > 0 ? toolMessages.length : turn.intermediateCommands.length;
+    const hasError = turn.intermediateCommands.some(
+      (m) =>
+        Boolean(m.toolResult?.isError) ||
+        (m.role === 'tool' && Boolean(m.content?.toLowerCase().includes('fail'))),
+    );
+    const timestamp =
+      turn.userMessage?.timestamp ??
+      turn.finalAssistantMessage?.timestamp ??
+      turn.intermediateCommands[0]?.timestamp;
+    const attachmentCount = turn.userMessage?.attachments?.length ?? 0;
+
+    return {
+      id: turn.id,
+      turnIndex: index,
+      turnNumber: index + 1,
+      label: formatTurnAnchorLabel(turn),
+      timestamp,
+      commandCount,
+      isFinished: turn.isFinished,
+      hasError,
+      attachmentCount,
+    };
+  });
+}
+
+/**
+ * Resolves the currently active turn index based on virtualized item bounds and scroll viewport.
+ */
+export function resolveActiveTurnIndex(
+  virtualItems: readonly VirtualItemRange[],
+  totalTurns: number,
+  scrollTop: number,
+  clientHeight: number,
+  scrollHeight: number,
+): number {
+  if (totalTurns <= 0) return -1;
+  if (virtualItems.length === 0) return 0;
+
+  if (scrollHeight > 0 && clientHeight > 0 && scrollTop + clientHeight >= scrollHeight - 24) {
+    return totalTurns - 1;
+  }
+
+  const anchorLine = scrollTop + Math.min(clientHeight * 0.25, 140);
+  let resolvedIndex: number | undefined;
+
+  for (const item of virtualItems) {
+    if (item.start <= anchorLine && item.end > anchorLine) {
+      resolvedIndex = item.index;
+      break;
+    }
+  }
+
+  if (resolvedIndex === undefined) {
+    for (let i = virtualItems.length - 1; i >= 0; i--) {
+      if (virtualItems[i].start <= anchorLine) {
+        resolvedIndex = virtualItems[i].index;
+        break;
+      }
+    }
+  }
+
+  if (resolvedIndex === undefined) {
+    resolvedIndex = virtualItems[0].index;
+  }
+
+  return Math.max(0, Math.min(totalTurns - 1, resolvedIndex));
+}

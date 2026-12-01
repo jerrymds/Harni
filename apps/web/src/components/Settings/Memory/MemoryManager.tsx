@@ -126,9 +126,29 @@ function formatTimestamp(ts: number): string {
   }
 }
 
+const EMBEDDING_PRESETS: Partial<
+  Record<MemoryEmbeddingProvider, { baseURL: string; model: string }>
+> = {
+  ollama: { baseURL: 'http://127.0.0.1:11434/v1', model: 'nomic-embed-text' },
+  openai: { baseURL: 'https://api.openai.com/v1', model: 'text-embedding-3-small' },
+};
+
+const KNOWN_PRESET_URLS = new Set(
+  Object.values(EMBEDDING_PRESETS)
+    .map((p) => p?.baseURL)
+    .filter((v): v is string => Boolean(v)),
+);
+
+const KNOWN_PRESET_MODELS = new Set(
+  Object.values(EMBEDDING_PRESETS)
+    .map((p) => p?.model)
+    .filter((v): v is string => Boolean(v)),
+);
+
 export const MemoryManager: React.FC = () => {
   const {
     memories,
+    memoryTotal,
     memoryStats,
     isLoadingMemories,
     memoryError,
@@ -150,9 +170,20 @@ export const MemoryManager: React.FC = () => {
     checkMemoryStaleness,
     verifyMemory,
     promoteMemory,
+    fetchSkills,
+    memoryEpisodes,
+    isSearchingEpisodes,
+    searchMemoryEpisodes,
+    clearMemoryEpisodes,
+    sessions,
+    currentSessionId,
+    activeFolderId,
+    folders,
+    workspaceRootPath,
   } = useAgentStore(
     useShallow((s) => ({
       memories: s.memories,
+      memoryTotal: s.memoryTotal,
       memoryStats: s.memoryStats,
       isLoadingMemories: s.isLoadingMemories,
       memoryError: s.memoryError,
@@ -174,19 +205,38 @@ export const MemoryManager: React.FC = () => {
       checkMemoryStaleness: s.checkMemoryStaleness,
       verifyMemory: s.verifyMemory,
       promoteMemory: s.promoteMemory,
+      fetchSkills: s.fetchSkills,
+      memoryEpisodes: s.memoryEpisodes,
+      isSearchingEpisodes: s.isSearchingEpisodes,
+      searchMemoryEpisodes: s.searchMemoryEpisodes,
+      clearMemoryEpisodes: s.clearMemoryEpisodes,
+      sessions: s.sessions,
+      currentSessionId: s.currentSessionId,
+      activeFolderId: s.activeFolderId,
+      folders: s.folders,
+      workspaceRootPath: s.workspaceInfo?.rootPath,
     })),
   );
+
+  const currentSession = sessions.find((s) => s.id === currentSessionId);
+  const activeFolder =
+    folders.find((f) => f.id === currentSession?.folderId) ||
+    folders.find((f) => f.id === activeFolderId);
+  const activeWorkspaceRoot = (activeFolder?.path || workspaceRootPath || '').trim() || undefined;
 
   const [scopeFilter, setScopeFilter] = useState<MemoryScope | 'all'>('all');
   const [categoryFilter, setCategoryFilter] = useState<MemoryCategory | ''>('');
   const [searchQuery, setSearchQuery] = useState('');
   const [pinnedOnly, setPinnedOnly] = useState(false);
+  const [activeView, setActiveView] = useState<'memories' | 'episodes'>('memories');
+  const [episodeQuery, setEpisodeQuery] = useState('');
 
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [formState, setFormState] = useState<MemoryFormState>(DEFAULT_FORM_STATE);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [busyMemoryIds, setBusyMemoryIds] = useState<ReadonlySet<string>>(() => new Set());
 
   const [isEmbeddingPanelOpen, setIsEmbeddingPanelOpen] = useState(false);
   const [embeddingEnabled, setEmbeddingEnabled] = useState(memoryEmbeddingConfig.enabled);
@@ -214,8 +264,9 @@ export const MemoryManager: React.FC = () => {
       scope: scopeFilter,
       ...(categoryFilter ? { category: categoryFilter } : {}),
       ...(pinnedOnly ? { pinnedOnly: true } : {}),
+      ...(activeWorkspaceRoot ? { workspaceRoot: activeWorkspaceRoot } : {}),
     });
-  }, [fetchMemories, searchQuery, scopeFilter, categoryFilter, pinnedOnly]);
+  }, [fetchMemories, searchQuery, scopeFilter, categoryFilter, pinnedOnly, activeWorkspaceRoot]);
 
   useEffect(() => {
     void fetchMemorySettings();
@@ -311,11 +362,68 @@ export const MemoryManager: React.FC = () => {
     }
   };
 
-  const handleConfirmDelete = async (id: string) => {
-    const ok = await deleteMemory(id);
-    if (ok) {
-      setConfirmDeleteId(null);
+  const runCardAction = async (id: string, fn: () => Promise<void>) => {
+    if (busyMemoryIds.has(id)) return;
+    setBusyMemoryIds((prev) => new Set(prev).add(id));
+    try {
+      await fn();
+    } finally {
+      setBusyMemoryIds((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
     }
+  };
+
+  const handleConfirmDelete = async (id: string) => {
+    await runCardAction(id, async () => {
+      const ok = await deleteMemory(id);
+      if (ok) {
+        setConfirmDeleteId(null);
+      }
+    });
+  };
+
+  const handleEmbeddingProviderChange = (nextProvider: MemoryEmbeddingProvider) => {
+    setEmbeddingProvider(nextProvider);
+    const preset = EMBEDDING_PRESETS[nextProvider];
+    if (!preset) return;
+    const trimmedUrl = embeddingBaseURL.trim();
+    const trimmedModel = embeddingModel.trim();
+    if (!trimmedUrl || KNOWN_PRESET_URLS.has(trimmedUrl)) {
+      setEmbeddingBaseURL(preset.baseURL);
+    }
+    if (!trimmedModel || KNOWN_PRESET_MODELS.has(trimmedModel)) {
+      setEmbeddingModel(preset.model);
+    }
+  };
+
+  const handleClearEmbeddingApiKey = async () => {
+    setEmbeddingFeedback(null);
+    const ok = await updateMemoryEmbeddingConfig({
+      enabled: embeddingEnabled,
+      provider: embeddingProvider,
+      baseURL: embeddingBaseURL.trim(),
+      model: embeddingModel.trim(),
+      apiKey: '',
+    });
+    if (ok) {
+      setEmbeddingApiKey('');
+      setEmbeddingFeedback('已清除 API Key');
+    }
+  };
+
+  const handleLoadMore = () => {
+    void fetchMemories({
+      ...(searchQuery.trim() ? { query: searchQuery.trim() } : {}),
+      scope: scopeFilter,
+      ...(categoryFilter ? { category: categoryFilter } : {}),
+      ...(pinnedOnly ? { pinnedOnly: true } : {}),
+      ...(activeWorkspaceRoot ? { workspaceRoot: activeWorkspaceRoot } : {}),
+      offset: memories.length,
+      append: true,
+    });
   };
 
   const handleSaveEmbeddingSettings = async (e: React.FormEvent) => {
@@ -467,7 +575,7 @@ export const MemoryManager: React.FC = () => {
               <select
                 id="memory-embedding-provider"
                 value={embeddingProvider}
-                onChange={(e) => setEmbeddingProvider(e.target.value as MemoryEmbeddingProvider)}
+                onChange={(e) => handleEmbeddingProviderChange(e.target.value as MemoryEmbeddingProvider)}
                 className="w-full rounded-xl border border-ag-border bg-ag-panel px-2.5 py-1.5 text-xs text-ag-textPrimary outline-none focus:border-ag-primary"
               >
                 <option value="ollama">ollama</option>
@@ -533,6 +641,16 @@ export const MemoryManager: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap items-center justify-end gap-2">
+            {memoryEmbeddingConfig.hasApiKey && (
+              <button
+                type="button"
+                onClick={() => void handleClearEmbeddingApiKey()}
+                disabled={isSavingMemorySettings}
+                className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-50 cursor-pointer"
+              >
+                清除金鑰
+              </button>
+            )}
             <button
               type="button"
               onClick={() => void handleReindexEmbeddings()}
@@ -590,6 +708,123 @@ export const MemoryManager: React.FC = () => {
         </div>
       </div>
 
+      {/* View Tabs: Long-Term Memories vs Episodic Recall */}
+      <div className="inline-flex rounded-xl border border-ag-border bg-ag-sidebar p-0.5">
+        <button
+          type="button"
+          onClick={() => setActiveView('memories')}
+          className={`rounded-lg px-3 py-1 text-xs font-medium transition-colors cursor-pointer ${
+            activeView === 'memories'
+              ? 'bg-ag-panel text-ag-primary shadow-soft font-semibold'
+              : 'text-ag-textMuted hover:text-ag-textPrimary'
+          }`}
+        >
+          長期記憶
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveView('episodes')}
+          className={`rounded-lg px-3 py-1 text-xs font-medium transition-colors cursor-pointer ${
+            activeView === 'episodes'
+              ? 'bg-ag-panel text-ag-primary shadow-soft font-semibold'
+              : 'text-ag-textMuted hover:text-ag-textPrimary'
+          }`}
+        >
+          歷史對話回溯
+        </button>
+      </div>
+
+      {activeView === 'episodes' ? (
+        <div className="space-y-3">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void searchMemoryEpisodes(episodeQuery);
+            }}
+            className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2"
+          >
+            <div className="relative flex-1 min-w-0">
+              <Search className="absolute left-3 top-2 h-3.5 w-3.5 text-ag-textMuted" />
+              <input
+                type="text"
+                value={episodeQuery}
+                onChange={(e) => setEpisodeQuery(e.target.value)}
+                placeholder="搜尋過去的對話內容..."
+                className="w-full rounded-xl border border-ag-border bg-ag-panel pl-9 pr-3 py-1.5 text-xs text-ag-textPrimary placeholder-ag-textMuted outline-none focus:border-ag-primary"
+              />
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="submit"
+                disabled={isSearchingEpisodes || !episodeQuery.trim()}
+                className="rounded-xl bg-ag-primary px-3.5 py-1.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50 cursor-pointer"
+              >
+                {isSearchingEpisodes ? '搜尋中...' : '搜尋對話'}
+              </button>
+              {memoryEpisodes.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEpisodeQuery('');
+                    clearMemoryEpisodes();
+                  }}
+                  className="rounded-xl border border-ag-border bg-ag-panel px-3 py-1.5 text-xs text-ag-textSecondary hover:text-ag-textPrimary cursor-pointer"
+                >
+                  清除
+                </button>
+              )}
+            </div>
+          </form>
+
+          {memoryError && (
+            <div className="rounded-2xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700">
+              {memoryError}
+            </div>
+          )}
+
+          {memoryEpisodes.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-ag-border bg-ag-sidebar/20 p-8 text-center text-ag-textMuted space-y-2">
+              <Search className="h-6 w-6 mx-auto text-ag-textMuted" />
+              <p className="text-xs">
+                {isSearchingEpisodes
+                  ? '正在檢索歷史對話...'
+                  : '輸入關鍵字即可從過去工作區對話中回溯上下文片段'}
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {memoryEpisodes.map((ep) => (
+                <div
+                  key={`${ep.sessionId}-${ep.messageId}`}
+                  className="rounded-2xl border border-ag-border bg-ag-panel p-3.5 space-y-1.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px]">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className={`rounded-md border px-1.5 py-0.5 font-medium ${
+                          ep.role === 'user'
+                            ? 'border-sky-200 bg-sky-50 text-sky-700'
+                            : 'border-indigo-200 bg-indigo-50 text-indigo-700'
+                        }`}
+                      >
+                        {ep.role === 'user' ? '使用者' : '助手'}
+                      </span>
+                      <span className="font-semibold text-xs text-ag-textPrimary truncate">
+                        {ep.sessionTitle}
+                      </span>
+                    </div>
+                    <span className="text-ag-textMuted">{formatTimestamp(ep.timestamp)}</span>
+                  </div>
+                  <p className="text-[11.5px] text-ag-textSecondary whitespace-pre-wrap leading-relaxed">
+                    {ep.snippet}
+                  </p>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : (
+        <>
       {/* Filters Row */}
       <div className="flex flex-col md:flex-row md:items-center gap-2.5">
         {/* Scope Pills */}
@@ -853,6 +1088,7 @@ export const MemoryManager: React.FC = () => {
         <div className="space-y-3">
           {memories.map((item) => {
             const isDeletingThis = confirmDeleteId === item.id;
+            const isBusy = busyMemoryIds.has(item.id);
             return (
               <div
                 key={item.id}
@@ -917,8 +1153,13 @@ export const MemoryManager: React.FC = () => {
                       type="button"
                       aria-label={item.pinned ? '取消釘選' : '釘選記憶'}
                       title={item.pinned ? '取消釘選' : '釘選記憶'}
-                      onClick={() => void togglePinMemory(item.id, !item.pinned)}
-                      className={`rounded-lg p-1.5 border transition-colors cursor-pointer ${
+                      disabled={isBusy}
+                      onClick={() =>
+                        void runCardAction(item.id, async () => {
+                          await togglePinMemory(item.id, !item.pinned);
+                        })
+                      }
+                      className={`rounded-lg p-1.5 border transition-colors cursor-pointer disabled:opacity-50 ${
                         item.pinned
                           ? 'border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100'
                           : 'border-ag-border bg-ag-sidebar text-ag-textMuted hover:text-ag-primary hover:bg-ag-panel'
@@ -931,8 +1172,9 @@ export const MemoryManager: React.FC = () => {
                       type="button"
                       aria-label="編輯記憶"
                       title="編輯記憶"
+                      disabled={isBusy}
                       onClick={() => openEditForm(item)}
-                      className="rounded-lg border border-ag-border bg-ag-sidebar p-1.5 text-ag-textMuted hover:text-ag-primary hover:bg-ag-panel transition-colors cursor-pointer"
+                      className="rounded-lg border border-ag-border bg-ag-sidebar p-1.5 text-ag-textMuted hover:text-ag-primary hover:bg-ag-panel transition-colors cursor-pointer disabled:opacity-50"
                     >
                       <Edit2 className="h-3.5 w-3.5" />
                     </button>
@@ -941,15 +1183,17 @@ export const MemoryManager: React.FC = () => {
                       <div className="inline-flex items-center space-x-1 ml-1">
                         <button
                           type="button"
+                          disabled={isBusy}
                           onClick={() => void handleConfirmDelete(item.id)}
-                          className="rounded-lg border border-rose-300 bg-rose-600 px-2 py-1 text-[10.5px] font-semibold text-white hover:bg-rose-700 cursor-pointer"
+                          className="rounded-lg border border-rose-300 bg-rose-600 px-2 py-1 text-[10.5px] font-semibold text-white hover:bg-rose-700 cursor-pointer disabled:opacity-50"
                         >
                           確認刪除
                         </button>
                         <button
                           type="button"
+                          disabled={isBusy}
                           onClick={() => setConfirmDeleteId(null)}
-                          className="rounded-lg border border-ag-border bg-ag-panel px-2 py-1 text-[10.5px] text-ag-textSecondary hover:text-ag-textPrimary cursor-pointer"
+                          className="rounded-lg border border-ag-border bg-ag-panel px-2 py-1 text-[10.5px] text-ag-textSecondary hover:text-ag-textPrimary cursor-pointer disabled:opacity-50"
                         >
                           取消
                         </button>
@@ -959,8 +1203,9 @@ export const MemoryManager: React.FC = () => {
                         type="button"
                         aria-label="刪除記憶"
                         title="刪除記憶"
+                        disabled={isBusy}
                         onClick={() => setConfirmDeleteId(item.id)}
-                        className="rounded-lg border border-ag-border bg-ag-sidebar p-1.5 text-ag-textMuted hover:text-rose-600 hover:border-rose-200 hover:bg-rose-50 transition-colors cursor-pointer"
+                        className="rounded-lg border border-ag-border bg-ag-sidebar p-1.5 text-ag-textMuted hover:text-rose-600 hover:border-rose-200 hover:bg-rose-50 transition-colors cursor-pointer disabled:opacity-50"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -984,8 +1229,13 @@ export const MemoryManager: React.FC = () => {
                     </div>
                     <button
                       type="button"
-                      onClick={() => void verifyMemory(item.id)}
-                      className="inline-flex items-center space-x-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[10.5px] font-semibold text-amber-800 hover:bg-amber-100 shrink-0 cursor-pointer"
+                      disabled={isBusy}
+                      onClick={() =>
+                        void runCardAction(item.id, async () => {
+                          await verifyMemory(item.id);
+                        })
+                      }
+                      className="inline-flex items-center space-x-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[10.5px] font-semibold text-amber-800 hover:bg-amber-100 shrink-0 cursor-pointer disabled:opacity-50"
                     >
                       <CheckCircle2 className="h-3 w-3" />
                       <span>確認仍有效</span>
@@ -1048,16 +1298,29 @@ export const MemoryManager: React.FC = () => {
                         )}
                         <button
                           type="button"
-                          onClick={() => void promoteMemory(item.id, 'harnirules')}
-                          className="inline-flex items-center space-x-1 rounded-lg border border-ag-border bg-ag-sidebar px-2 py-0.5 text-[10px] font-medium text-ag-textSecondary hover:text-ag-primary hover:border-ag-primary/40 cursor-pointer"
+                          disabled={isBusy}
+                          onClick={() =>
+                            void runCardAction(item.id, async () => {
+                              await promoteMemory(item.id, 'harnirules');
+                            })
+                          }
+                          className="inline-flex items-center space-x-1 rounded-lg border border-ag-border bg-ag-sidebar px-2 py-0.5 text-[10px] font-medium text-ag-textSecondary hover:text-ag-primary hover:border-ag-primary/40 cursor-pointer disabled:opacity-50"
                         >
                           <ArrowUpRight className="h-2.5 w-2.5" />
                           <span>晉升規則</span>
                         </button>
                         <button
                           type="button"
-                          onClick={() => void promoteMemory(item.id, 'skill')}
-                          className="inline-flex items-center space-x-1 rounded-lg border border-ag-border bg-ag-sidebar px-2 py-0.5 text-[10px] font-medium text-ag-textSecondary hover:text-ag-primary hover:border-ag-primary/40 cursor-pointer"
+                          disabled={isBusy}
+                          onClick={() =>
+                            void runCardAction(item.id, async () => {
+                              const res = await promoteMemory(item.id, 'skill');
+                              if (res) {
+                                void fetchSkills(true);
+                              }
+                            })
+                          }
+                          className="inline-flex items-center space-x-1 rounded-lg border border-ag-border bg-ag-sidebar px-2 py-0.5 text-[10px] font-medium text-ag-textSecondary hover:text-ag-primary hover:border-ag-primary/40 cursor-pointer disabled:opacity-50"
                         >
                           <ArrowUpRight className="h-2.5 w-2.5" />
                           <span>晉升技能</span>
@@ -1069,7 +1332,24 @@ export const MemoryManager: React.FC = () => {
               </div>
             );
           })}
+          {memories.length < memoryTotal && (
+            <div className="flex items-center justify-between gap-2 rounded-2xl border border-ag-border bg-ag-sidebar/30 px-3.5 py-2 text-xs text-ag-textSecondary">
+              <span>
+                顯示 {memories.length} / {memoryTotal} 筆
+              </span>
+              <button
+                type="button"
+                onClick={handleLoadMore}
+                disabled={isLoadingMemories}
+                className="rounded-xl border border-ag-border bg-ag-panel px-3 py-1 text-xs font-medium text-ag-textPrimary hover:border-ag-primary/40 hover:text-ag-primary disabled:opacity-50 cursor-pointer"
+              >
+                {isLoadingMemories ? '載入中...' : '載入更多'}
+              </button>
+            </div>
+          )}
         </div>
+      )}
+        </>
       )}
     </div>
   );

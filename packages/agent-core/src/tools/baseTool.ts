@@ -41,6 +41,7 @@ export interface ToolExecutionContext {
   runContrastiveProbe?: (
     params: import('@harni/types').ContrastiveProbeParams,
   ) => Promise<import('@harni/types').ContrastiveProbeResult>;
+  getAvailableModelsWithQuota?: () => Promise<import('@harni/types').ModelQuotaResponse | null>;
   skipInlineDiagnostics?: boolean;
 }
 

@@ -522,9 +522,12 @@ export class AgyAcpSession {
     return cmd;
   }
 
-  public async start(): Promise<void> {
+  public async start(signal?: AbortSignal): Promise<void> {
     if (this.isAlive && this.acpSessionId) {
       return;
+    }
+    if (signal?.aborted) {
+      throw createAbortError();
     }
 
     if (this.geminiDir) {
@@ -579,6 +582,7 @@ export class AgyAcpSession {
           clientInfo: this.clientInfo,
         },
         this.startupTimeoutMs,
+        signal,
       );
 
       // Step 2: session/new
@@ -601,6 +605,7 @@ export class AgyAcpSession {
           },
         },
         this.startupTimeoutMs,
+        signal,
       );
 
       this.acpSessionId =
@@ -622,6 +627,7 @@ export class AgyAcpSession {
             modelId: this.model.replace(/:acp$/i, ''),
           },
           this.startupTimeoutMs,
+          signal,
         );
       }
 
@@ -1081,19 +1087,43 @@ export class AgyAcpSession {
 
     if (!this.exited) {
       if (this.spawnFn === spawn && process.platform === 'win32' && proc.pid) {
-        try {
-          const killer = spawn('taskkill', ['/pid', String(proc.pid), '/T', '/F'], {
-            stdio: 'ignore',
-            windowsHide: true,
-          });
-          killer.unref();
-        } catch {
-          try {
-            proc.kill('SIGKILL');
-          } catch {
-            // Ignore
+        await new Promise<void>((resolve) => {
+          let done = false;
+          const finish = () => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            resolve();
+          };
+          const timer = setTimeout(finish, 2000);
+          if (typeof timer.unref === 'function') {
+            timer.unref();
           }
-        }
+          try {
+            const killer = spawn('taskkill', ['/pid', String(proc.pid), '/T', '/F'], {
+              stdio: 'ignore',
+              windowsHide: true,
+            });
+            killer.once('exit', finish);
+            killer.once('close', finish);
+            killer.once('error', () => {
+              try {
+                proc.kill('SIGKILL');
+              } catch {
+                // Ignore
+              }
+              finish();
+            });
+            killer.unref();
+          } catch {
+            try {
+              proc.kill('SIGKILL');
+            } catch {
+              // Ignore
+            }
+            finish();
+          }
+        });
       } else {
         try {
           proc.kill('SIGKILL');
@@ -1197,6 +1227,7 @@ export class AgyAcpSession {
     method: string,
     params: Record<string, unknown>,
     timeoutMs: number,
+    signal?: AbortSignal,
   ): Promise<Record<string, any>> {
     const id = this.nextRpcId++;
     this.writeRpc({
@@ -1211,7 +1242,7 @@ export class AgyAcpSession {
       const remaining = Math.max(1, deadline - Date.now());
       let item: QueueItem;
       try {
-        item = await this.queue.next(remaining);
+        item = await this.queue.next(remaining, signal);
       } catch (err) {
         if (err instanceof TimeoutError) {
           throw formatAcpError(
@@ -1282,6 +1313,7 @@ export class AgyAcpSessionPool {
   private readonly sessions = new Map<string, AgyAcpSession>();
   private readonly maxSessions: number;
   private readonly idleTimeoutMs: number;
+  private reapTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(maxSessions = 12, idleTimeoutMs = 600_000) {
     this.maxSessions = maxSessions;
@@ -1291,6 +1323,7 @@ export class AgyAcpSessionPool {
   public async getOrCreateSession(
     sessionKey: string,
     options: AgyAcpSessionOptions,
+    signal?: AbortSignal,
   ): Promise<{ session: AgyAcpSession; isNew: boolean }> {
     await this.reapIdleSessions();
 
@@ -1314,10 +1347,12 @@ export class AgyAcpSessionPool {
 
       if (matches) {
         existing.lastUsed = Date.now();
+        this.ensureReapTimer();
         return { session: existing, isNew: false };
       }
 
       this.sessions.delete(sessionKey);
+      this.stopReapTimerIfEmpty();
       await existing.close();
     }
 
@@ -1326,8 +1361,9 @@ export class AgyAcpSessionPool {
     }
 
     const session = new AgyAcpSession(options);
-    await session.start();
+    await session.start(signal);
     this.sessions.set(sessionKey, session);
+    this.ensureReapTimer();
     return { session, isNew: true };
   }
 
@@ -1335,6 +1371,7 @@ export class AgyAcpSessionPool {
     const existing = this.sessions.get(sessionKey);
     if (!existing) return;
     this.sessions.delete(sessionKey);
+    this.stopReapTimerIfEmpty();
     await existing.close();
   }
 
@@ -1345,21 +1382,31 @@ export class AgyAcpSessionPool {
         matches.push([key, session]);
       }
     }
-    for (const [key, session] of matches) {
+    for (const [key] of matches) {
       this.sessions.delete(key);
+    }
+    this.stopReapTimerIfEmpty();
+    for (const [, session] of matches) {
       await session.close();
     }
   }
 
-  public async evictBySessionId(sessionId: string): Promise<void> {
+  public async evictBySessionId(
+    sessionId: string,
+    options?: { includeSubagents?: boolean },
+  ): Promise<void> {
+    const includeSubagents = options?.includeSubagents ?? true;
     const matches: Array<[string, AgyAcpSession]> = [];
     for (const [key, session] of this.sessions.entries()) {
-      if (session.sessionId === sessionId) {
+      if (session.sessionId === sessionId && (includeSubagents || !session.subagentId)) {
         matches.push([key, session]);
       }
     }
-    for (const [key, session] of matches) {
+    for (const [key] of matches) {
       this.sessions.delete(key);
+    }
+    this.stopReapTimerIfEmpty();
+    for (const [, session] of matches) {
       await session.close();
     }
   }
@@ -1371,13 +1418,28 @@ export class AgyAcpSessionPool {
         matches.push([key, session]);
       }
     }
-    for (const [key, session] of matches) {
+    for (const [key] of matches) {
       this.sessions.delete(key);
+    }
+    this.stopReapTimerIfEmpty();
+    for (const [, session] of matches) {
       await session.close();
     }
   }
 
+  public async setModelBySubagentId(subagentId: string, model: string): Promise<void> {
+    for (const session of this.sessions.values()) {
+      if (session.subagentId === subagentId) {
+        await session.setModel(model);
+      }
+    }
+  }
+
   public async shutdown(): Promise<void> {
+    if (this.reapTimer) {
+      clearInterval(this.reapTimer);
+      this.reapTimer = null;
+    }
     const all = Array.from(this.sessions.values());
     this.sessions.clear();
     await Promise.allSettled(all.map((s) => s.close()));
@@ -1395,6 +1457,24 @@ export class AgyAcpSessionPool {
     };
   }
 
+  private ensureReapTimer(): void {
+    if (this.reapTimer !== null || this.sessions.size === 0) return;
+    const intervalMs = Math.max(10, Math.min(this.idleTimeoutMs, 30_000));
+    this.reapTimer = setInterval(() => {
+      void this.reapIdleSessions().catch(() => {});
+    }, intervalMs);
+    if (typeof this.reapTimer.unref === 'function') {
+      this.reapTimer.unref();
+    }
+  }
+
+  private stopReapTimerIfEmpty(): void {
+    if (this.sessions.size === 0 && this.reapTimer !== null) {
+      clearInterval(this.reapTimer);
+      this.reapTimer = null;
+    }
+  }
+
   private async reapIdleSessions(): Promise<void> {
     const now = Date.now();
     const expired: Array<[string, AgyAcpSession]> = [];
@@ -1403,8 +1483,11 @@ export class AgyAcpSessionPool {
         expired.push([key, session]);
       }
     }
-    for (const [key, session] of expired) {
+    for (const [key] of expired) {
       this.sessions.delete(key);
+    }
+    this.stopReapTimerIfEmpty();
+    for (const [, session] of expired) {
       await session.close();
     }
   }
@@ -1421,6 +1504,7 @@ export class AgyAcpSessionPool {
     if (oldestKey) {
       const target = this.sessions.get(oldestKey);
       this.sessions.delete(oldestKey);
+      this.stopReapTimerIfEmpty();
       if (target) {
         await target.close();
       }

@@ -54,14 +54,27 @@ export class SystemPromptBuilder {
       sections.push(this.getToolsSection(tools));
     }
 
-    const hasMemoryTools = tools.some(
-      (t) => t.name === 'memory_search' || t.name === 'memory_save',
-    );
-    if (hasMemoryTools) {
-      sections.push(`==== LONG-TERM MEMORY GUIDELINES ====
-- Use \`memory_search\` to check stored user preferences, architectural decisions, workspace facts, and known pitfalls before making assumptions or repeating past errors.
-- Use \`memory_save\` when the user states a lasting preference (\`scope: "global"\`) or when you uncover an important project convention, decision, or non-obvious pitfall (\`scope: "workspace"\`). Never store secrets, API keys, or tokens.
-- Use \`memory_forget\` with an explicit \`id\` to remove outdated or incorrect memories (search with \`query\` first if you need to look up candidate IDs).`);
+    const hasMemorySearch = tools.some((t) => t.name === 'memory_search');
+    const hasMemorySave = tools.some((t) => t.name === 'memory_save');
+    const hasMemoryForget = tools.some((t) => t.name === 'memory_forget');
+    if (hasMemorySearch || hasMemorySave || hasMemoryForget) {
+      const memoryGuideLines: string[] = ['==== LONG-TERM MEMORY GUIDELINES ===='];
+      if (hasMemorySearch) {
+        memoryGuideLines.push(
+          '- Use `memory_search` to check stored user preferences, architectural decisions, workspace facts, and known pitfalls before making assumptions or repeating past errors.',
+        );
+      }
+      if (hasMemorySave) {
+        memoryGuideLines.push(
+          '- Use `memory_save` when the user states a lasting preference (`scope: "global"`) or when you uncover an important project convention, decision, or non-obvious pitfall (`scope: "workspace"`). Never store secrets, API keys, or tokens.',
+        );
+      }
+      if (hasMemoryForget) {
+        memoryGuideLines.push(
+          '- Use `memory_forget` with an explicit `id` to remove outdated or incorrect memories (search with `query` first if you need to look up candidate IDs).',
+        );
+      }
+      sections.push(memoryGuideLines.join('\n'));
     }
 
     // 5. Hierarchical Multi-Agent Orchestration Section

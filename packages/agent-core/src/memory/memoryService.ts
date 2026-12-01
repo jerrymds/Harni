@@ -130,6 +130,7 @@ export class MemoryService {
   private readonly store: SqliteMemoryStore;
   private readonly episodicRecall: EpisodicRecallService;
   private embeddingClient?: MemoryEmbeddingClient;
+  private closed = false;
 
   constructor(
     storeOrOptions: SqliteMemoryStore | SqliteMemoryStoreOptions = {},
@@ -151,6 +152,7 @@ export class MemoryService {
   }
 
   public close(): void {
+    this.closed = true;
     this.store.close();
   }
 
@@ -174,11 +176,8 @@ export class MemoryService {
     };
   }
 
-  public async indexMemoryEmbedding(item: MemoryItem): Promise<boolean> {
-    if (!this.embeddingClient || !this.embeddingClient.getConfig().enabled) {
-      return false;
-    }
-    const text = [
+  private formatMemoryForEmbedding(item: MemoryItem): string {
+    return [
       item.title,
       item.content,
       item.triggerCondition ?? '',
@@ -187,8 +186,15 @@ export class MemoryService {
     ]
       .filter(Boolean)
       .join('\n');
+  }
+
+  public async indexMemoryEmbedding(item: MemoryItem): Promise<boolean> {
+    if (this.closed || !this.embeddingClient || !this.embeddingClient.getConfig().enabled) {
+      return false;
+    }
+    const text = this.formatMemoryForEmbedding(item);
     const vec = await this.embeddingClient.embedText(text);
-    if (!vec) {
+    if (this.closed || !vec) {
       return false;
     }
     this.store.upsertEmbedding(item.id, this.embeddingClient.getConfig().model, vec);
@@ -199,16 +205,27 @@ export class MemoryService {
     workspaceRoot?: string,
     limit = 100,
   ): Promise<{ indexedCount: number; failedCount: number }> {
-    if (!this.embeddingClient || !this.embeddingClient.getConfig().enabled) {
+    if (this.closed || !this.embeddingClient || !this.embeddingClient.getConfig().enabled) {
       return { indexedCount: 0, failedCount: 0 };
     }
     const model = this.embeddingClient.getConfig().model;
     const pending = this.store.listIdsNeedingEmbedding(model, workspaceRoot, limit);
+    if (pending.length === 0) {
+      return { indexedCount: 0, failedCount: 0 };
+    }
+
+    const vectors = await this.embeddingClient.embedBatch(
+      pending.map((item) => this.formatMemoryForEmbedding(item)),
+    );
+
     let indexedCount = 0;
     let failedCount = 0;
-    for (const item of pending) {
-      const ok = await this.indexMemoryEmbedding(item);
-      if (ok) {
+    for (let i = 0; i < pending.length; i++) {
+      if (this.closed) break;
+      const item = pending[i]!;
+      const vec = vectors[i];
+      if (vec) {
+        this.store.upsertEmbedding(item.id, model, vec);
         indexedCount++;
       } else {
         failedCount++;
@@ -256,6 +273,8 @@ export class MemoryService {
           pinned: input.pinned !== undefined ? input.pinned : existingById.pinned,
           confidence:
             input.confidence !== undefined ? input.confidence : existingById.confidence,
+          stale: false,
+          staleReason: null,
           ...(input.gitCommit !== undefined ? { gitCommit: input.gitCommit } : {}),
         });
 
@@ -302,6 +321,8 @@ export class MemoryService {
         pinned: input.pinned !== undefined ? input.pinned : existingByTitle.pinned,
         confidence:
           input.confidence !== undefined ? input.confidence : existingByTitle.confidence,
+        stale: false,
+        staleReason: null,
         ...(input.gitCommit !== undefined ? { gitCommit: input.gitCommit } : {}),
       });
 
@@ -319,7 +340,15 @@ export class MemoryService {
   }
 
   public updateMemory(id: string, patch: UpdateMemoryInput): MemoryItem | null {
-    const updated = this.store.update(id, patch);
+    const effectivePatch: UpdateMemoryInput =
+      (patch.title !== undefined || patch.content !== undefined) && patch.stale === undefined
+        ? {
+            ...patch,
+            stale: false,
+            staleReason: patch.staleReason !== undefined ? patch.staleReason : null,
+          }
+        : patch;
+    const updated = this.store.update(id, effectivePatch);
     if (updated) {
       this.scheduleEmbeddingIndex(updated);
     }
@@ -368,7 +397,11 @@ export class MemoryService {
         ? computeWorkspaceKey(options.workspaceRoot)
         : null;
       const model = this.embeddingClient.getConfig().model;
-      const allEmbeddings = this.store.getAllEmbeddingsForScope(model, scope, workspaceKey);
+      const allEmbeddings = this.store.getAllEmbeddingsForScope(model, scope, workspaceKey, {
+        category: options.category,
+        pinnedOnly: options.pinnedOnly,
+        excludeStale: options.excludeStale,
+      });
 
       const scoredVectors = allEmbeddings
         .map((entry) => ({
@@ -408,16 +441,22 @@ export class MemoryService {
         return true;
       };
 
+      const missingIds = scoredVectors
+        .map((entry) => entry.id)
+        .filter((id) => !itemsById.has(id));
+      if (missingIds.length > 0) {
+        for (const loaded of this.store.getByIds(missingIds)) {
+          if (passesFilters(loaded)) {
+            itemsById.set(loaded.id, loaded);
+          }
+        }
+      }
+
       const filteredVectorRanked: Array<{ id: string; similarity: number }> = [];
       for (const entry of scoredVectors) {
-        let item = itemsById.get(entry.id);
-        if (!item) {
-          const loaded = this.store.getById(entry.id);
-          if (!loaded || !passesFilters(loaded)) continue;
-          itemsById.set(loaded.id, loaded);
-          item = loaded;
+        if (itemsById.has(entry.id)) {
+          filteredVectorRanked.push(entry);
         }
-        filteredVectorRanked.push(entry);
       }
 
       const fused = fuseRanksWithRrf({
@@ -465,13 +504,7 @@ export class MemoryService {
       return [];
     }
 
-    const candidates = this.store.search({
-      scope: 'all',
-      workspaceRoot,
-      excludeStale: true,
-      limit: 200,
-      recordAccess: false,
-    }).memories;
+    const candidates = this.store.listActiveMemoriesWithFiles(workspaceRoot);
 
     const targetBase = path.posix.basename(normalizedTarget);
 
@@ -536,12 +569,64 @@ export class MemoryService {
       workspaceRoot,
       excludeStale: true,
       limit: 12,
-      recordAccess: Boolean(trimmedQuery),
+      recordAccess: false,
     });
 
     const relevant = relevantRes.memories
       .filter((m) => !pinnedIds.has(m.id) && m.stale !== true)
       .slice(0, 5);
+
+    if (trimmedQuery && relevant.length > 0) {
+      const now = Date.now();
+      this.store.recordAccessByIds(relevant.map((m) => m.id));
+      for (const item of relevant) {
+        item.accessCount += 1;
+        item.lastAccessedAt = now;
+      }
+    }
+
+    return {
+      pinned: pinnedRes.memories,
+      relevant,
+    };
+  }
+
+  public async getPromptMemoriesAsync(
+    workspaceRoot: string,
+    query?: string,
+  ): Promise<{ pinned: MemoryItem[]; relevant: MemoryItem[] }> {
+    const pinnedRes = this.store.search({
+      scope: 'all',
+      workspaceRoot,
+      pinnedOnly: true,
+      limit: 20,
+      recordAccess: false,
+    });
+
+    const pinnedIds = new Set(pinnedRes.memories.map((m) => m.id));
+    const trimmedQuery = query?.trim();
+
+    const relevantRes = await this.searchMemoriesHybrid({
+      ...(trimmedQuery ? { query: trimmedQuery } : {}),
+      scope: 'all',
+      workspaceRoot,
+      excludeStale: true,
+      limit: 12,
+      recordAccess: false,
+    });
+
+    const relevant = relevantRes.memories
+      .filter((m) => !pinnedIds.has(m.id) && m.stale !== true)
+      .slice(0, 5);
+
+    if (trimmedQuery && relevant.length > 0) {
+      const now = Date.now();
+      this.store.recordAccessByIds(relevant.map((m) => m.id));
+      for (const item of relevant) {
+        item.accessCount += 1;
+        item.lastAccessedAt = now;
+      }
+    }
 
     return {
       pinned: pinnedRes.memories,
@@ -655,6 +740,11 @@ export class MemoryService {
     storageBaseDir: string,
     workspaceRoot: string,
   ): Promise<number> {
+    const sentinelKey = `legacy_migrated:${computeWorkspaceKey(workspaceRoot)}`;
+    if (this.store.getMeta(sentinelKey) !== null) {
+      return 0;
+    }
+
     const resolvedRoot = path.resolve(workspaceRoot);
     const legacyHash = crypto.createHash('sha1').update(resolvedRoot).digest('hex').slice(0, 12);
     const legacyDir = path.join(storageBaseDir, legacyHash);
@@ -669,6 +759,7 @@ export class MemoryService {
         'code' in err &&
         (err as { code: string }).code === 'ENOENT'
       ) {
+        this.store.setMeta(sentinelKey, String(Date.now()));
         return 0;
       }
       throw err;
@@ -717,6 +808,7 @@ export class MemoryService {
       }
     }
 
+    this.store.setMeta(sentinelKey, String(Date.now()));
     return importedCount;
   }
 }

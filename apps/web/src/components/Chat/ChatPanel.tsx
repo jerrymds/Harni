@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, memo } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
+  ArrowDown,
   Bot,
   Brain,
   CornerDownLeft,
@@ -13,15 +14,32 @@ import {
   Sparkles,
   Square,
   Trash2,
+  Users,
   X,
   Zap,
 } from 'lucide-react';
 import type { AgentMode, ChatMessage, FileAttachment, LLMProviderType, ModelInfo, TokenUsage, ToolCallRequest } from '@harni/types';
 
+const SLASH_COMMANDS = [
+  {
+    command: '/swarm',
+    description: '啟動多代理人 Swarm 協作團隊',
+    insertText: '/swarm ',
+  },
+] as const;
+
 function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function isInternalWakeupMessage(msg?: ChatMessage): boolean {
+  if (!msg) return false;
+  return (
+    Boolean(msg.id?.startsWith('msg_wakeup_')) ||
+    Boolean(msg.content?.startsWith('[SYSTEM_NOTIFICATION — Reactive Wakeup]'))
+  );
 }
 import { useAgentStore, useShallow } from '../../store/useAgentStore.js';
 import { resolveModelContextWindow, formatTokenCount } from '../../utils/modelContext.js';
@@ -33,7 +51,12 @@ import { BranchDropdown } from './BranchDropdown.js';
 import { SubagentPanel } from './SubagentPanel.js';
 import { ThinkingAccordion } from './ThinkingAccordion.js';
 import { CommandExecutionAccordion } from './CommandExecutionAccordion.js';
-import { groupMessagesIntoTurns } from '../../utils/chatTurns.js';
+import { TurnAnchorRail } from './TurnAnchorRail.js';
+import {
+  extractTurnAnchors,
+  groupMessagesIntoTurns,
+  resolveActiveTurnIndex,
+} from '../../utils/chatTurns.js';
 
 // --- Welcome Card Component (Memoized) ---
 interface WelcomeCardProps {
@@ -285,6 +308,7 @@ export const ChatPanel: React.FC = () => {
   const latestCheckpoint = sessionCheckpoints[0];
 
   const [inputPrompt, setInputPrompt] = useState('');
+  const [slashDismissed, setSlashDismissed] = useState(false);
   const [attachments, setAttachments] = useState<FileAttachment[]>([]);
   const [isDragging, setIsDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -298,7 +322,37 @@ export const ChatPanel: React.FC = () => {
     status === 'streaming' ||
     status === 'testing';
 
+  const trimmedLeadingPrompt = inputPrompt.trimStart();
+  const isSwarmPrompt = /^\/swarm(?:\s|$)/i.test(trimmedLeadingPrompt);
+  const matchingSlashCommands = useMemo(() => {
+    if (!/^\/\S*$/.test(trimmedLeadingPrompt)) return [];
+    const query = trimmedLeadingPrompt.toLowerCase();
+    return SLASH_COMMANDS.filter((item) => item.command.startsWith(query));
+  }, [trimmedLeadingPrompt]);
+  const isSlashPaletteOpen = !isBusy && !slashDismissed && matchingSlashCommands.length > 0;
+
   const turns = useMemo(() => groupMessagesIntoTurns(messages, isBusy), [messages, isBusy]);
+  const turnAnchors = useMemo(() => {
+    let visibleNumber = 1;
+    return extractTurnAnchors(turns)
+      .filter((anchor) => !isInternalWakeupMessage(turns[anchor.turnIndex]?.userMessage))
+      .map((anchor) => ({
+        ...anchor,
+        turnNumber: visibleNumber++,
+      }));
+  }, [turns]);
+
+  const [activeTurnIndex, setActiveTurnIndex] = useState(0);
+  const [highlightedTurnId, setHighlightedTurnId] = useState<string | null>(null);
+  const [isUserAtBottom, setIsUserAtBottom] = useState(true);
+  const isUserAtBottomRef = useRef(true);
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const programmaticJumpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isProgrammaticJumpRef = useRef(false);
+  const jumpRafRef = useRef<number | null>(null);
+  const scrollSyncRafRef = useRef<number | null>(null);
+  const turnsLengthRef = useRef(turns.length);
+  turnsLengthRef.current = turns.length;
 
   // Virtualizer for structured dialogue turns
   const virtualizer = useVirtualizer({
@@ -311,19 +365,189 @@ export const ChatPanel: React.FC = () => {
 
   const virtualItems = virtualizer.getVirtualItems();
 
+  const clearProgrammaticJump = useCallback(() => {
+    isProgrammaticJumpRef.current = false;
+    if (programmaticJumpTimerRef.current !== null) {
+      clearTimeout(programmaticJumpTimerRef.current);
+      programmaticJumpTimerRef.current = null;
+    }
+  }, []);
+
+  // Keep activeTurnIndex clamped and synced when turns.length changes
+  useEffect(() => {
+    if (turns.length === 0) {
+      isUserAtBottomRef.current = true;
+      setIsUserAtBottom(true);
+      setHighlightedTurnId(null);
+      clearProgrammaticJump();
+      if (highlightTimerRef.current !== null) {
+        clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = null;
+      }
+      if (jumpRafRef.current !== null) {
+        cancelAnimationFrame(jumpRafRef.current);
+        jumpRafRef.current = null;
+      }
+      setActiveTurnIndex(0);
+      return;
+    }
+    if (isUserAtBottomRef.current) {
+      setActiveTurnIndex(turns.length - 1);
+    } else {
+      setActiveTurnIndex((prev) => Math.max(0, Math.min(turns.length - 1, prev)));
+    }
+  }, [turns.length, clearProgrammaticJump]);
+
+  // Reset navigation & scroll state when switching sessions
+  useEffect(() => {
+    isUserAtBottomRef.current = true;
+    setIsUserAtBottom(true);
+    setHighlightedTurnId(null);
+    clearProgrammaticJump();
+    if (highlightTimerRef.current !== null) {
+      clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = null;
+    }
+    if (jumpRafRef.current !== null) {
+      cancelAnimationFrame(jumpRafRef.current);
+      jumpRafRef.current = null;
+    }
+    setActiveTurnIndex(Math.max(0, turnsLengthRef.current - 1));
+  }, [currentSessionId, clearProgrammaticJump]);
+
+  // Cleanup pending timers and animation frames on unmount
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        clearTimeout(highlightTimerRef.current);
+      }
+      if (programmaticJumpTimerRef.current !== null) {
+        clearTimeout(programmaticJumpTimerRef.current);
+      }
+      if (jumpRafRef.current !== null) {
+        cancelAnimationFrame(jumpRafRef.current);
+      }
+      if (scrollSyncRafRef.current !== null) {
+        cancelAnimationFrame(scrollSyncRafRef.current);
+      }
+    };
+  }, []);
+
+  const handleScroll = useCallback(() => {
+    if (scrollSyncRafRef.current !== null) {
+      cancelAnimationFrame(scrollSyncRafRef.current);
+    }
+    scrollSyncRafRef.current = requestAnimationFrame(() => {
+      scrollSyncRafRef.current = null;
+      const el = scrollContainerRef.current;
+      if (!el) return;
+
+      const distanceFromBottom = el.scrollHeight - (el.scrollTop + el.clientHeight);
+      const atBottom = distanceFromBottom <= 80;
+
+      if (!isProgrammaticJumpRef.current) {
+        isUserAtBottomRef.current = atBottom;
+        setIsUserAtBottom(atBottom);
+        const nextActive = resolveActiveTurnIndex(
+          virtualizer.getVirtualItems(),
+          turns.length,
+          el.scrollTop,
+          el.clientHeight,
+          el.scrollHeight,
+        );
+        if (nextActive >= 0) {
+          setActiveTurnIndex(nextActive);
+        }
+      }
+    });
+  }, [turns.length, virtualizer]);
+
+  const handleJumpToTurn = useCallback(
+    (turnIndex: number) => {
+      if (turnIndex < 0 || turnIndex >= turns.length) return;
+      const targetTurn = turns[turnIndex];
+      if (!targetTurn) return;
+
+      setActiveTurnIndex(turnIndex);
+      const atBottom = turnIndex === turns.length - 1;
+      isUserAtBottomRef.current = atBottom;
+      setIsUserAtBottom(atBottom);
+
+      clearProgrammaticJump();
+      isProgrammaticJumpRef.current = true;
+      programmaticJumpTimerRef.current = setTimeout(() => {
+        isProgrammaticJumpRef.current = false;
+        programmaticJumpTimerRef.current = null;
+      }, 500);
+
+      if (highlightTimerRef.current !== null) {
+        clearTimeout(highlightTimerRef.current);
+      }
+      setHighlightedTurnId(targetTurn.id);
+      highlightTimerRef.current = setTimeout(() => {
+        setHighlightedTurnId(null);
+        highlightTimerRef.current = null;
+      }, 1200);
+
+      if (jumpRafRef.current !== null) {
+        cancelAnimationFrame(jumpRafRef.current);
+        jumpRafRef.current = null;
+      }
+
+      const isRendered = virtualizer.getVirtualItems().some((item) => item.index === turnIndex);
+      if (isRendered) {
+        virtualizer.scrollToIndex(turnIndex, { align: 'start', behavior: 'smooth' });
+      } else {
+        virtualizer.scrollToIndex(turnIndex, { align: 'start', behavior: 'auto' });
+        jumpRafRef.current = requestAnimationFrame(() => {
+          jumpRafRef.current = null;
+          virtualizer.scrollToIndex(turnIndex, { align: 'start', behavior: 'auto' });
+        });
+      }
+    },
+    [turns, virtualizer, clearProgrammaticJump],
+  );
+
+  const handleScrollToBottom = useCallback(() => {
+    clearProgrammaticJump();
+    isUserAtBottomRef.current = true;
+    setIsUserAtBottom(true);
+    if (turns.length > 0) {
+      setActiveTurnIndex(turns.length - 1);
+    }
+    const el = scrollContainerRef.current;
+    if (el && typeof el.scrollTo === 'function') {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    } else {
+      messagesEndRef.current?.scrollIntoView?.({ behavior: 'smooth' });
+    }
+  }, [clearProgrammaticJump, turns.length]);
+
   const lastMsgContent = messages[messages.length - 1]?.content;
   const hasThinking = Boolean(activeThinking);
   const scrollRafRef = useRef<number | null>(null);
 
   useEffect(() => {
+    if (!isUserAtBottomRef.current) {
+      return;
+    }
+
+    if (turns.length > 0) {
+      setActiveTurnIndex(turns.length - 1);
+    }
+
     if (scrollRafRef.current !== null) {
       cancelAnimationFrame(scrollRafRef.current);
     }
     scrollRafRef.current = requestAnimationFrame(() => {
+      if (!isUserAtBottomRef.current) {
+        scrollRafRef.current = null;
+        return;
+      }
       if (status === 'streaming' || status === 'thinking') {
-        messagesEndRef.current?.scrollIntoView({ behavior: 'auto' });
+        messagesEndRef.current?.scrollIntoView?.({ behavior: 'auto' });
       } else {
-        messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+        messagesEndRef.current?.scrollIntoView?.({ behavior: 'smooth' });
       }
       scrollRafRef.current = null;
     });
@@ -334,7 +558,7 @@ export const ChatPanel: React.FC = () => {
         scrollRafRef.current = null;
       }
     };
-  }, [messages.length, lastMsgContent, hasThinking, pendingApproval, status]);
+  }, [messages.length, lastMsgContent, hasThinking, pendingApproval, status, turns.length]);
 
   const processFiles = useCallback((files: FileList | File[]) => {
     const fileArray = Array.from(files);
@@ -440,16 +664,42 @@ export const ChatPanel: React.FC = () => {
     }
   }, [processFiles]);
 
+  const handleSelectSlashCommand = useCallback((insertText: string) => {
+    setSlashDismissed(true);
+    setInputPrompt(insertText);
+    textareaRef.current?.focus();
+  }, []);
+
   const handleSubmit = useCallback((e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if ((!inputPrompt.trim() && attachments.length === 0) || isBusy) return;
 
-    sendPrompt(inputPrompt, undefined, attachments);
+    isUserAtBottomRef.current = true;
+    setIsUserAtBottom(true);
+    const isSwarm = /^\/swarm(?:\s|$)/i.test(inputPrompt.trimStart());
+    if (isSwarm) {
+      sendPrompt(inputPrompt, undefined, attachments, { subagentsEnabled: true });
+    } else {
+      sendPrompt(inputPrompt, undefined, attachments);
+    }
     setInputPrompt('');
+    setSlashDismissed(false);
     setAttachments([]);
   }, [inputPrompt, attachments, isBusy, sendPrompt]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (isSlashPaletteOpen && matchingSlashCommands.length > 0) {
+      if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+        e.preventDefault();
+        handleSelectSlashCommand(matchingSlashCommands[0].insertText);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setSlashDismissed(true);
+        return;
+      }
+    }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       handleSubmit();
@@ -477,113 +727,151 @@ export const ChatPanel: React.FC = () => {
       />
 
       {/* Main Conversation Stream with Virtual Scrolling */}
-      <div
-        ref={scrollContainerRef}
-        className="flex-1 overflow-y-auto px-4 py-6 custom-scrollbar"
-      >
-        <div className="mx-auto w-[90%]">
-          {/* Welcome Card if no messages */}
-          {messages.length === 0 ? (
-            <WelcomeCard onSelectPrompt={handleSelectPrompt} />
-          ) : (
-            <>
-              {/* Virtualized Turn List */}
-              <div
-                style={{
-                  height: `${virtualizer.getTotalSize()}px`,
-                  width: '100%',
-                  position: 'relative',
-                }}
-              >
-                {virtualItems.map((virtualRow) => {
-                  const turn = turns[virtualRow.index];
-                  if (!turn) return null;
-                  return (
-                    <div
-                      key={virtualRow.key}
-                      data-index={virtualRow.index}
-                      ref={virtualizer.measureElement}
-                      style={{
-                        position: 'absolute',
-                        top: 0,
-                        left: 0,
-                        width: '100%',
-                        transform: `translateY(${virtualRow.start}px)`,
-                      }}
-                      className="pb-4 space-y-2"
-                    >
-                      {turn.userMessage && <ChatMessageItem msg={turn.userMessage} />}
-                      {turn.intermediateCommands.length > 0 && (
-                        <CommandExecutionAccordion
-                          intermediateCommands={turn.intermediateCommands}
-                          isFinished={turn.isFinished}
-                        />
-                      )}
-                      {turn.finalAssistantMessage && (
-                        <ChatMessageItem msg={turn.finalAssistantMessage} />
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
+      <div className="relative flex-1 min-h-0 flex flex-col">
+        {messages.length > 0 && turnAnchors.length > 0 && (
+          <TurnAnchorRail
+            anchors={turnAnchors}
+            activeTurnIndex={activeTurnIndex}
+            onJumpToTurn={handleJumpToTurn}
+          />
+        )}
 
-              {/* Live Streaming Reasoning / Thinking Stream */}
-              {activeThinking && isBusy && (
-                <div className="mt-2">
-                  <ThinkingAccordion thinking={activeThinking} isStreaming={true} />
+        <div
+          ref={scrollContainerRef}
+          onScroll={handleScroll}
+          onWheel={clearProgrammaticJump}
+          onTouchStart={clearProgrammaticJump}
+          className="flex-1 overflow-y-auto px-4 py-6 custom-scrollbar"
+        >
+          <div className="mx-auto w-[90%]">
+            {/* Welcome Card if no messages */}
+            {messages.length === 0 ? (
+              <WelcomeCard onSelectPrompt={handleSelectPrompt} />
+            ) : (
+              <>
+                {/* Virtualized Turn List */}
+                <div
+                  style={{
+                    height: `${virtualizer.getTotalSize()}px`,
+                    width: '100%',
+                    position: 'relative',
+                  }}
+                >
+                  {virtualItems.map((virtualRow) => {
+                    const turn = turns[virtualRow.index];
+                    if (!turn) return null;
+                    return (
+                      <div
+                        key={virtualRow.key}
+                        data-index={virtualRow.index}
+                        data-turn-id={turn.id}
+                        data-turn-highlighted={highlightedTurnId === turn.id ? 'true' : 'false'}
+                        ref={virtualizer.measureElement}
+                        style={{
+                          position: 'absolute',
+                          top: 0,
+                          left: 0,
+                          width: '100%',
+                          transform: `translateY(${virtualRow.start}px)`,
+                        }}
+                        className="pb-4"
+                      >
+                        <div
+                          className={`space-y-2 rounded-2xl transition-shadow duration-300 ${
+                            highlightedTurnId === turn.id
+                              ? 'ring-2 ring-ag-primary/50 ring-offset-4 ring-offset-ag-bg'
+                              : ''
+                          }`}
+                        >
+                          {turn.userMessage && !isInternalWakeupMessage(turn.userMessage) && (
+                            <ChatMessageItem msg={turn.userMessage} />
+                          )}
+                          {turn.intermediateCommands.length > 0 && (
+                            <CommandExecutionAccordion
+                              intermediateCommands={turn.intermediateCommands}
+                              isFinished={turn.isFinished}
+                            />
+                          )}
+                          {turn.finalAssistantMessage && (
+                            <ChatMessageItem msg={turn.finalAssistantMessage} />
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
-              )}
 
-              {/* Initial Live Thinking Beacon if activeThinking text is not yet streamed */}
-              {isBusy && status === 'thinking' && !activeThinking && (
-                <div className="my-2.5 flex items-center space-x-3 rounded-2xl border border-ag-primary/35 bg-ag-primaryLight p-4 shadow-soft animate-in fade-in duration-200">
-                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-ag-panel border border-ag-primary/25 shadow-xs">
-                    <Brain className="h-4 w-4 text-ag-primary animate-pulse" />
+                {/* Live Streaming Reasoning / Thinking Stream */}
+                {activeThinking && isBusy && (
+                  <div className="mt-2">
+                    <ThinkingAccordion thinking={activeThinking} isStreaming={true} />
                   </div>
-                  <div className="flex flex-col space-y-0.5">
-                    <div className="flex items-center space-x-2">
-                      <span className="font-semibold text-ag-textPrimary text-xs tracking-wide">
-                        AI 思考與推理中 (Reasoning)...
-                      </span>
-                      <span className="flex h-2 w-2 relative">
-                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-ag-primary opacity-75" />
-                        <span className="relative inline-flex rounded-full h-2 w-2 bg-ag-primary" />
+                )}
+
+                {/* Initial Live Thinking Beacon if activeThinking text is not yet streamed */}
+                {isBusy && status === 'thinking' && !activeThinking && (
+                  <div className="my-2.5 flex items-center space-x-3 rounded-2xl border border-ag-primary/35 bg-ag-primaryLight p-4 shadow-soft animate-in fade-in duration-200">
+                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-ag-panel border border-ag-primary/25 shadow-xs">
+                      <Brain className="h-4 w-4 text-ag-primary animate-pulse" />
+                    </div>
+                    <div className="flex flex-col space-y-0.5">
+                      <div className="flex items-center space-x-2">
+                        <span className="font-semibold text-ag-textPrimary text-xs tracking-wide">
+                          AI 思考與推理中 (Reasoning)...
+                        </span>
+                        <span className="flex h-2 w-2 relative">
+                          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-ag-primary opacity-75" />
+                          <span className="relative inline-flex rounded-full h-2 w-2 bg-ag-primary" />
+                        </span>
+                      </div>
+                      <span className="text-[11px] text-ag-textSecondary font-mono">
+                        Agent 正在分析上下文與構思方案...
                       </span>
                     </div>
-                    <span className="text-[11px] text-ag-textSecondary font-mono">
-                      Agent 正在分析上下文與構思方案...
-                    </span>
                   </div>
-                </div>
-              )}
+                )}
 
-              {/* Pending Approval Card */}
-              {pendingApproval && (
-                <ApprovalCard
-                  toolCall={pendingApproval}
-                  onApprove={(toolCallId, approved, feedback) =>
-                    approveTool(toolCallId, approved, feedback)
-                  }
-                />
-              )}
+                {/* Pending Approval Card */}
+                {pendingApproval && (
+                  <ApprovalCard
+                    toolCall={pendingApproval}
+                    onApprove={(toolCallId, approved, feedback) =>
+                      approveTool(toolCallId, approved, feedback)
+                    }
+                  />
+                )}
 
-              {/* Interactive Question Prompt Card */}
-              {pendingQuestion && (
-                <QuestionCard
-                  prompt={pendingQuestion}
-                  onSubmit={(toolCallId, answers, customInput) =>
-                    answerQuestion(toolCallId, answers, customInput)
-                  }
-                />
-              )}
+                {/* Interactive Question Prompt Card */}
+                {pendingQuestion && (
+                  <QuestionCard
+                    prompt={pendingQuestion}
+                    onSubmit={(toolCallId, answers, customInput) =>
+                      answerQuestion(toolCallId, answers, customInput)
+                    }
+                  />
+                )}
 
-              {/* Hierarchical Subagent Orchestration Live View */}
-              <SubagentPanel />
+                {/* Hierarchical Subagent Orchestration Live View */}
+                <SubagentPanel />
 
-              <div ref={messagesEndRef} />
-            </>
-          )}
+                <div ref={messagesEndRef} />
+              </>
+            )}
+          </div>
         </div>
+
+        {messages.length > 0 && !isUserAtBottom && (
+          <button
+            type="button"
+            data-testid="scroll-to-bottom-btn"
+            aria-label="回到底部"
+            onClick={handleScrollToBottom}
+            className="absolute bottom-3 right-6 z-20 flex items-center space-x-1.5 rounded-full border border-ag-border bg-ag-panel/95 px-3 py-1.5 text-xs font-medium text-ag-textPrimary shadow-card backdrop-blur-md hover:border-ag-primary/50 hover:text-ag-primary transition-all cursor-pointer"
+          >
+            <ArrowDown className="h-3.5 w-3.5" />
+            <span>回到底部</span>
+          </button>
+        )}
       </div>
 
       {/* Floating Bottom Prompt Composer */}
@@ -633,12 +921,67 @@ export const ChatPanel: React.FC = () => {
             onDragOver={handleDragOver}
             onDragLeave={handleDragLeave}
             onDrop={handleDrop}
-            className={`flex flex-col rounded-2xl border bg-ag-panel shadow-soft p-3 transition-all duration-150 ${
+            className={`relative flex flex-col rounded-2xl border bg-ag-panel shadow-soft p-3 transition-all duration-150 ${
               isDragging
                 ? 'border-ag-primary ring-2 ring-ag-primary/30 bg-ag-primaryLight/20'
                 : 'border-ag-border focus-within:border-ag-primary focus-within:ring-2 focus-within:ring-ag-primaryLight'
             }`}
           >
+            {/* Slash Command Palette */}
+            {isSlashPaletteOpen && (
+              <div
+                role="listbox"
+                aria-label="Slash 指令選單"
+                data-testid="slash-command-palette"
+                className="absolute bottom-full left-0 mb-2 w-80 max-w-full rounded-2xl border border-ag-border bg-ag-panel p-1.5 shadow-card z-30 backdrop-blur-md"
+              >
+                <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-ag-textMuted border-b border-ag-border/60 mb-1">
+                  Slash 指令
+                </div>
+                {matchingSlashCommands.map((cmd) => (
+                  <button
+                    key={cmd.command}
+                    type="button"
+                    role="option"
+                    aria-selected="true"
+                    onClick={() => handleSelectSlashCommand(cmd.insertText)}
+                    className="w-full flex items-center justify-between gap-3 rounded-xl px-2.5 py-2 text-left hover:bg-ag-primaryLight/70 bg-ag-primaryLight/40 border border-ag-primary/25 transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Users className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="font-mono text-xs font-semibold text-ag-primary">
+                          {cmd.command}
+                        </div>
+                        <div className="text-[11px] text-ag-textSecondary truncate">
+                          {cmd.description}
+                        </div>
+                      </div>
+                    </div>
+                    <span className="shrink-0 rounded-md border border-ag-border bg-ag-sidebar px-1.5 py-0.5 font-mono text-[10px] text-ag-textMuted">
+                      Tab / Enter
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Subtle Swarm Mode Indicator Badge */}
+            {isSwarmPrompt && (
+              <div
+                data-testid="swarm-mode-badge"
+                className="mb-1.5 flex items-center justify-between rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-1 text-[11px] text-indigo-700 dark:text-indigo-300"
+              >
+                <span className="inline-flex items-center gap-1.5 font-medium">
+                  <Users className="h-3.5 w-3.5 text-indigo-500" />
+                  <span>Swarm 多代理人協作模式</span>
+                </span>
+                <span className="font-mono text-[10px] text-indigo-600/80 dark:text-indigo-300/80">
+                  自動啟用 Subagents
+                </span>
+              </div>
+            )}
+
             {/* Hidden file input for uploading files */}
             <input
               ref={fileInputRef}
@@ -695,7 +1038,10 @@ export const ChatPanel: React.FC = () => {
               ref={textareaRef}
               rows={3}
               value={inputPrompt}
-              onChange={(e) => setInputPrompt(e.target.value)}
+              onChange={(e) => {
+                setSlashDismissed(false);
+                setInputPrompt(e.target.value);
+              }}
               onKeyDown={handleKeyDown}
               onPaste={handlePaste}
               placeholder={

@@ -7,6 +7,7 @@ import type {
   SubagentInstanceInfo,
   SubagentModelTier,
   SubagentStatus,
+  SwarmPlanOverview,
   TaskState,
   ThinkingDepth,
 } from './agent.js';
@@ -81,6 +82,8 @@ export interface ServerToClientEvents {
   };
   'swarm:updated': import('./agent.js').SwarmBoardState;
   'swarm:message': import('./agent.js').SwarmMessage;
+  'swarm:quota': { sessionId: string; memberName?: string; subagentId?: string; model?: string; message: string; timestamp: number };
+  'swarm:stall': { sessionId: string; idleMs: number; headSeq: number; message: string; timestamp: number };
   'test:result': {
     passed: boolean;
     command: string;
@@ -147,6 +150,10 @@ export interface ClientToServerEvents {
   'checkpoint:prune': { workspaceRoot?: string; maxRetained?: number } | Record<string, never>;
   'worktree:merge': { sessionId?: string; commitMessage?: string; workspaceRoot?: string };
   'worktree:discard': { sessionId?: string; workspaceRoot?: string };
+  'swarm:post': { sessionId: string; content: string; channel?: string };
+  'swarm:model': { sessionId: string; name: string; model: string };
+  'swarm:worktree': { sessionId: string; subagentId: string; action: 'merge' | 'discard'; commitMessage?: string };
+  'swarm:plan': { sessionId: string; plan: SwarmPlanOverview };
   'tool:approve': {
     sessionId?: string;
     toolCallId: string;

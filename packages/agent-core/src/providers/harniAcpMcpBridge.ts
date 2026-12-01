@@ -234,9 +234,13 @@ export class HarniAcpMcpBridge {
     this.entriesById.delete(existing.bridgeId);
   }
 
-  public unregisterBySessionId(sessionId: string): void {
+  public unregisterBySessionId(
+    sessionId: string,
+    options?: { includeSubagents?: boolean },
+  ): void {
+    const includeSubagents = options?.includeSubagents ?? true;
     for (const [key, entry] of Array.from(this.entriesByKey.entries())) {
-      if (entry.sessionId === sessionId) {
+      if (entry.sessionId === sessionId && (includeSubagents || !entry.subagentId)) {
         this.entriesByKey.delete(key);
         this.entriesById.delete(entry.bridgeId);
       }
