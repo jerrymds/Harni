@@ -292,6 +292,9 @@ export class SubagentInstance extends EventEmitter {
       syncTaskState: () => {},
       emitEvent: () => {},
       invokeLLM: async (prompt: string, systemPrompt?: string) => {
+        if (this.provider.providerType === 'antigravity') {
+          throw new Error('Direct non-agent LLM completion is disabled for Antigravity provider');
+        }
         const comp = await this.provider.streamCompletion(
           [
             {

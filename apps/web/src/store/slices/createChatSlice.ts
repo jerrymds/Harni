@@ -158,7 +158,6 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
         subagentsEnabled: resolvedSubagentsEnabled,
         modelTierMap: (get().subagentModelTierMaps || {})[selectedProvider] || {},
         strictOrchestration: Boolean(get().strictOrchestration),
-        antigravityMode: get().antigravityMode,
         thinkingDepth: get().thinkingDepth,
         contextWindow:
           (selectedModel && get().modelContextWindows[selectedModel]) ||

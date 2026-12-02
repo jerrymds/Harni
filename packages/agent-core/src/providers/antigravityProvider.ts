@@ -23,7 +23,6 @@ import {
   type HarniAcpMcpBridgeHandle,
 } from './harniAcpMcpBridge.js';
 import { AgyBinaryResolver } from '../utils/agyBinaryResolver.js';
-import { normalizeToolCall } from '../tools/toolAdapter.js';
 import type {
   ChatMessage,
   LLMProviderType,
@@ -80,6 +79,8 @@ export function toAgyAcpModelId(model?: string, depth?: ThinkingDepth): string {
 
 /** 串流 idle timeout：超過此時間未收到任何資料即視為 ACP 逾時並拋錯 (預設 300 秒) */
 const DEFAULT_IDLE_TIMEOUT_MS = DEFAULT_ACP_TURN_TIMEOUT_MS;
+
+let loggedLegacyDirectModeWarning = false;
 
 export interface AntigravityProviderOptions extends ProviderOptions {
   authData?: Record<string, unknown>;
@@ -174,33 +175,28 @@ export class AntigravityProvider extends BaseLLMProvider {
       dangerouslySkipPermissions = !interactivePermissions;
     }
 
-    const modelForcesAcp = (this.model || '').toLowerCase().includes(':acp');
-    const authModeDirect =
-      String(authData.agy_mode || authData.mode || '').toLowerCase() === 'direct';
-    const isDirectMode =
-      !modelForcesAcp && (this.antigravityMode === 'direct' || authModeDirect);
+    const hasLegacyDirectAuthFlag =
+      String(authData.agy_mode || authData.mode || '').toLowerCase() === 'direct' ||
+      authData.disable_builtin_tools === true ||
+      authData.allow_tools === false;
+    if (hasLegacyDirectAuthFlag && !loggedLegacyDirectModeWarning) {
+      loggedLegacyDirectModeWarning = true;
+      console.warn(
+        '[AntigravityProvider] Legacy direct execution mode flags (agy_mode/mode/disable_builtin_tools/allow_tools) are deprecated and ignored; running in ACP mode.',
+      );
+    }
 
-    const disableBuiltinTools =
-      authData.disable_builtin_tools !== undefined
-        ? Boolean(authData.disable_builtin_tools)
-        : isDirectMode;
-    const allowTools =
-      authData.allow_tools !== undefined
-        ? Boolean(authData.allow_tools)
-        : !disableBuiltinTools;
-
-    const toolPolicy: 'allow' | 'deny' = allowTools ? 'allow' : 'deny';
     let bridgeTools: ToolDefinition[] = [];
     let bridgedToolNames: string[] = [];
     let mcpToolsSignature = '';
     let preamble: string;
     let turns: string[];
 
-    if (toolPolicy === 'allow' && this.executeAcpTool) {
+    if (this.executeAcpTool) {
       bridgeTools = tools.filter((t) => !AGY_BUILTIN_OVERLAP_TOOLS.has(t.name));
       bridgedToolNames = bridgeTools.map((t) => t.name).sort();
       mcpToolsSignature = bridgedToolNames.join(',');
-      const built = buildAgyPromptParts(messages, systemPrompt, tools, toolPolicy, {
+      const built = buildAgyPromptParts(messages, systemPrompt, tools, {
         acpMcpServerName: bridgeTools.length > 0 ? this.mcpBridge.serverName : undefined,
         acpMcpToolNames: bridgedToolNames,
         disableSubagents: !tools.some((t) => t.name === 'invoke_subagent'),
@@ -208,7 +204,9 @@ export class AntigravityProvider extends BaseLLMProvider {
       preamble = built.preamble;
       turns = built.turns;
     } else {
-      const built = buildAgyPromptParts(messages, systemPrompt, tools, toolPolicy);
+      const built = buildAgyPromptParts(messages, systemPrompt, tools, {
+        disableSubagents: !tools.some((t) => t.name === 'invoke_subagent'),
+      });
       preamble = built.preamble;
       turns = built.turns;
     }
@@ -228,20 +226,16 @@ export class AntigravityProvider extends BaseLLMProvider {
     });
 
     let bridgeHandle: HarniAcpMcpBridgeHandle | undefined;
-    if (toolPolicy === 'allow' && this.executeAcpTool) {
-      if (bridgeTools.length > 0) {
-        const executeTool = this.executeAcpTool;
-        bridgeHandle = await this.mcpBridge.register(
-          sessionKey,
-          {
-            getTools: () => bridgeTools,
-            executeTool,
-          },
-          { sessionId: this.sessionId, subagentId: this.subagentId },
-        );
-      } else {
-        this.mcpBridge.unregister(sessionKey);
-      }
+    if (this.executeAcpTool && bridgeTools.length > 0) {
+      const executeTool = this.executeAcpTool;
+      bridgeHandle = await this.mcpBridge.register(
+        sessionKey,
+        {
+          getTools: () => bridgeTools,
+          executeTool,
+        },
+        { sessionId: this.sessionId, subagentId: this.subagentId },
+      );
     } else {
       this.mcpBridge.unregister(sessionKey);
     }
@@ -270,7 +264,6 @@ export class AntigravityProvider extends BaseLLMProvider {
         geminiDir,
         dangerouslySkipPermissions,
         interactivePermissions,
-        disableBuiltinTools,
         turnTimeoutMs: this.idleTimeoutMs,
       },
       signal,
@@ -286,7 +279,6 @@ export class AntigravityProvider extends BaseLLMProvider {
     let fullText = '';
     let fullThinking = '';
     let lastUsage: Partial<TokenUsage> | undefined;
-    const toolCalls: Array<{ id: string; name: string; arguments: Record<string, unknown> }> = [];
 
     try {
       for await (const event of session.sendTurn(currentPrompt, {
@@ -335,18 +327,9 @@ export class AntigravityProvider extends BaseLLMProvider {
       throw err;
     }
 
-    if (fullText.trim()) {
-      const extracted = AntigravityProvider.extractTextToolCalls(fullText);
-      for (const call of extracted) {
-        toolCalls.push(call);
-        onChunk({ type: 'tool_call', ...call });
-      }
-    }
-
     return {
       text: fullText,
       thinking: fullThinking || undefined,
-      toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
       ...(lastUsage ? { usage: lastUsage } : {}),
     };
   }
@@ -369,198 +352,6 @@ export class AntigravityProvider extends BaseLLMProvider {
     if (!targetSessionId) return;
     await this.sessionPool.evictBySessionId(targetSessionId, { includeSubagents: false });
     this.mcpBridge.unregisterBySessionId(targetSessionId, { includeSubagents: false });
-  }
-
-  /**
-   * Sanitizes malformed JSON strings emitted by LLMs in text-formatted tool calls.
-   * Scans char-by-char tracking string literals and escapes unescaped raw newlines/control characters
-   * and non-standard backslash escapes (e.g. \`, \s, \S, \', \d, etc.).
-   */
-  public static sanitizeMalformedJson(raw: string): string {
-    let result = '';
-    let inString = false;
-    const len = raw.length;
-
-    for (let i = 0; i < len; i++) {
-      const ch = raw[i];
-
-      if (!inString) {
-        if (ch === '"') {
-          inString = true;
-        }
-        result += ch;
-        continue;
-      }
-
-      // Inside string literal
-      if (ch === '"') {
-        inString = false;
-        result += ch;
-        continue;
-      }
-
-      if (ch === '\\') {
-        const next = i + 1 < len ? raw[i + 1] : '';
-        if (
-          next === '"' ||
-          next === '\\' ||
-          next === '/' ||
-          next === 'b' ||
-          next === 'f' ||
-          next === 'n' ||
-          next === 'r' ||
-          next === 't'
-        ) {
-          result += '\\' + next;
-          i++;
-          continue;
-        }
-        if (
-          next === 'u' &&
-          i + 5 < len &&
-          /^[0-9a-fA-F]{4}$/.test(raw.slice(i + 2, i + 6))
-        ) {
-          result += raw.slice(i, i + 6);
-          i += 5;
-          continue;
-        }
-        // Invalid JSON escape sequence -> escape the backslash itself so next char is processed normally
-        result += '\\\\';
-        continue;
-      }
-
-      // Unescaped control characters in JSON string (< 0x20)
-      const code = ch.charCodeAt(0);
-      if (ch === '\n') {
-        result += '\\n';
-      } else if (ch === '\r') {
-        result += '\\r';
-      } else if (ch === '\t') {
-        result += '\\t';
-      } else if (code < 0x20) {
-        result += '\\u' + code.toString(16).padStart(4, '0');
-      } else {
-        result += ch;
-      }
-    }
-
-    return result;
-  }
-
-  /**
-   * Extracts one or more text-formatted tool calls (`Calling tool <name> with arguments: {...}`)
-   * using balanced brace counting so trailing prose/code with `}` or multiple tool calls do not corrupt JSON.parse.
-   */
-  public static extractTextToolCalls(
-    text: string,
-  ): Array<{ id: string; name: string; arguments: Record<string, unknown> }> {
-    const results: Array<{ id: string; name: string; arguments: Record<string, unknown> }> = [];
-    if (!text || !/calling tool\s+/i.test(text)) {
-      return results;
-    }
-
-    const pattern = /Calling tool [`']?([a-zA-Z0-9_-]+)[`']?\s+with arguments:\s*/gi;
-    let match: RegExpExecArray | null;
-
-    while ((match = pattern.exec(text)) !== null) {
-      const toolName = match[1]?.trim();
-      const jsonStart = pattern.lastIndex;
-      if (!toolName || jsonStart >= text.length || text[jsonStart] !== '{') {
-        continue;
-      }
-
-      let depth = 0;
-      let inString = false;
-      let escape = false;
-      let jsonEnd = -1;
-
-      for (let i = jsonStart; i < text.length; i++) {
-        const ch = text[i];
-        if (escape) {
-          escape = false;
-          continue;
-        }
-        if (ch === '\\' && inString) {
-          escape = true;
-          continue;
-        }
-        if (ch === '"') {
-          inString = !inString;
-          continue;
-        }
-        if (!inString) {
-          if (ch === '{') {
-            depth++;
-          } else if (ch === '}') {
-            depth--;
-            if (depth === 0) {
-              jsonEnd = i + 1;
-              break;
-            }
-          }
-        }
-      }
-
-      const tryParseCandidate = (str: string): Record<string, unknown> | null => {
-        try {
-          const parsed = JSON.parse(str);
-          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-            return parsed as Record<string, unknown>;
-          }
-        } catch {
-          try {
-            const sanitized = AntigravityProvider.sanitizeMalformedJson(str);
-            const parsed = JSON.parse(sanitized);
-            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-              return parsed as Record<string, unknown>;
-            }
-          } catch {
-            return null;
-          }
-        }
-        return null;
-      };
-
-      let parsedArgs: Record<string, unknown> | null = null;
-      let usedEnd = jsonEnd;
-
-      if (jsonEnd !== -1) {
-        const rawJson = text.slice(jsonStart, jsonEnd);
-        parsedArgs = tryParseCandidate(rawJson);
-      } else if (depth > 0) {
-        const rawJson = text.slice(jsonStart);
-        parsedArgs = tryParseCandidate(rawJson);
-        if (!parsedArgs) {
-          const suffixes = ['"}', '"\n}', '}', '"}}', '}}'];
-          for (const suffix of suffixes) {
-            parsedArgs = tryParseCandidate(rawJson + suffix);
-            if (parsedArgs) {
-              usedEnd = text.length;
-              break;
-            }
-          }
-        } else {
-          usedEnd = text.length;
-        }
-      }
-
-      if (parsedArgs && typeof parsedArgs === 'object') {
-        const normalized = normalizeToolCall(
-          toolName,
-          parsedArgs,
-        );
-        results.push({
-          id: `ag_call_text_${Date.now()}_${results.length}`,
-          name: normalized.name,
-          arguments: normalized.arguments,
-        });
-        if (usedEnd !== -1) {
-          pattern.lastIndex = usedEnd;
-        }
-      }
-    }
-
-    return results;
   }
 
   private static normalizeAcpToolTitle(title: string): string {

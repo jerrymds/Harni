@@ -85,7 +85,8 @@ const LEARNING_MODE_OPTIONS: ReadonlyArray<{
   {
     id: 'auto',
     label: '自動反思',
-    title: '使用 Fast 模型進行背景反思、衝突整合與壓縮前搶救',
+    title:
+      '使用 Fast 模型進行背景反思、衝突整合與壓縮前搶救（Google Antigravity 會自動降級為本機規則萃取，不啟動背景 agy 呼叫）',
   },
 ];
 

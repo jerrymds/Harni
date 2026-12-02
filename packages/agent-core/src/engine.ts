@@ -9,7 +9,7 @@ import { AntigravityProvider } from './providers/antigravityProvider.js';
 import { AGY_ACP_SESSION_POOL } from './providers/agyAcpSession.js';
 import { HARNI_ACP_MCP_BRIDGE } from './providers/harniAcpMcpBridge.js';
 import { ProviderFactory } from './providers/providerFactory.js';
-import { normalizeToolCall } from './tools/toolAdapter.js';
+import { isMutatingNativeTool, normalizeToolCall } from './tools/toolAdapter.js';
 import { ToolRegistry } from './tools/toolRegistry.js';
 import { SkillRegistry } from './skills/skillRegistry.js';
 import { McpServerManager } from './mcp/mcpServerManager.js';
@@ -107,6 +107,7 @@ export interface AgentEngineConfig {
   experienceLearningEnabled?: boolean;
   experienceStorageDir?: string;
   dynamicHarnessEnabled?: boolean;
+  /** @deprecated Antigravity now runs exclusively in ACP mode; ignored. */
   antigravityMode?: AntigravityExecutionMode;
   pluginManager?: WorkflowPluginManager;
   memoryService?: MemoryService;
@@ -360,7 +361,6 @@ export class AgentCoreEngine extends EventEmitter {
       maxConcurrent: config.maxSubagentConcurrent,
       modelTierMap: config.modelTierMap,
       dynamicHarnessEnabled: this.dynamicHarnessEnabled,
-      antigravityMode: config.antigravityMode,
       executeTerminalCommand: this.executeTerminalCommand,
       mcpManager: this.mcpManager,
       skillRegistry: this.skillRegistry,
@@ -516,21 +516,22 @@ export class AgentCoreEngine extends EventEmitter {
     if (this.reflectionLlmCaller) {
       return this.reflectionLlmCaller;
     }
-    if (sessionTask.usingCustomProvider || !provider) {
+    if (
+      sessionTask.usingCustomProvider ||
+      !provider ||
+      sessionTask.taskState.provider === 'antigravity' ||
+      provider instanceof AntigravityProvider
+    ) {
       return undefined;
     }
 
     return async (prompt: string, systemPrompt: string): Promise<string> => {
-      const resolvedFastModel = SubagentRegistry.resolveModel({
+      const fastModel = SubagentRegistry.resolveModel({
         explicitModel: 'fast',
         provider: sessionTask.taskState.provider,
         parentModel: sessionTask.taskState.model,
         customTierMap: sessionTask.modelTierMap,
       });
-      const fastModel =
-        sessionTask.taskState.provider === 'antigravity' && resolvedFastModel
-          ? resolvedFastModel.replace(/:acp$/i, '')
-          : resolvedFastModel;
       const ephemeralSessionId = `__fast_llm_${sessionTask.sessionId}_${crypto.randomUUID()}`;
 
       const fastProvider = ProviderFactory.create(sessionTask.taskState.provider, {
@@ -539,7 +540,6 @@ export class AgentCoreEngine extends EventEmitter {
         model: fastModel,
         thinkingDepth: 'low',
         maxTokens: 2048,
-        antigravityMode: 'direct',
         anthropicOAuth: sessionTask.anthropicOAuth,
         openaiOAuth: sessionTask.openaiOAuth,
         openaiAccountId: sessionTask.openaiAccountId,
@@ -577,12 +577,6 @@ export class AgentCoreEngine extends EventEmitter {
       } finally {
         clearTimeout(timer);
         taskSignal?.removeEventListener('abort', onTaskAbort);
-        if (fastProvider instanceof AntigravityProvider) {
-          await fastProvider.releaseSession(ephemeralSessionId).catch(() => {});
-        } else {
-          await AGY_ACP_SESSION_POOL.evictBySessionId(ephemeralSessionId).catch(() => {});
-          HARNI_ACP_MCP_BRIDGE.unregisterBySessionId(ephemeralSessionId);
-        }
       }
     };
   }
@@ -716,6 +710,9 @@ export class AgentCoreEngine extends EventEmitter {
       invokeLLM: async (prompt: string, systemPrompt?: string): Promise<string> => {
         if (!provider) {
           throw new Error('LLM Provider not initialized in plugin context');
+        }
+        if (provider instanceof AntigravityProvider || provider.providerType === 'antigravity') {
+          throw new Error('Direct non-agent LLM completion is disabled for Antigravity provider');
         }
         const comp = await provider.streamCompletion(
           [
@@ -1520,16 +1517,13 @@ export class AgentCoreEngine extends EventEmitter {
       subagentsEnabled?: boolean;
       modelTierMap?: Partial<Record<SubagentModelTier, string>>;
       strictOrchestration?: boolean;
-      antigravityMode?: AntigravityExecutionMode;
+      /** @deprecated Antigravity now runs exclusively in ACP mode; ignored. */
+  antigravityMode?: AntigravityExecutionMode;
       contextWindow?: number;
     } = {},
   ): Promise<void> {
     const sessionId = options.sessionId || 'default';
     this.lastActiveSessionId = sessionId;
-
-    if (options.antigravityMode) {
-      this.subagentManager.setAntigravityMode(options.antigravityMode);
-    }
 
     let sessionTask = this.tasksBySession.get(sessionId);
     const sessionWorkspaceRoot = options.workspaceRoot
@@ -1787,13 +1781,15 @@ export class AgentCoreEngine extends EventEmitter {
     if (options.customProvider) {
       provider = options.customProvider;
     } else {
+      const enforceReadOnlyNativeTools =
+        sessionTask.taskState.mode === 'ask' ||
+        (sessionTask.strictOrchestration && sessionTask.subagentsEnabled);
       provider = ProviderFactory.create(providerType, {
         apiKey: effectiveApiKey,
         baseURL: effectiveBaseUrl,
         model: model || undefined,
         thinkingDepth: options.thinkingDepth,
-        antigravityMode: options.antigravityMode,
-        autoApprove: this.autoApprove,
+        autoApprove: enforceReadOnlyNativeTools ? false : this.autoApprove,
         anthropicOAuth: options.anthropicOAuth,
         openaiOAuth: options.openaiOAuth,
         openaiAccountId: options.openaiAccountId,
@@ -1843,6 +1839,13 @@ export class AgentCoreEngine extends EventEmitter {
           }
         },
         requestApproval: async (req) => {
+          if (enforceReadOnlyNativeTools && isMutatingNativeTool(req.name)) {
+            const reason =
+              sessionTask.taskState.mode === 'ask'
+                ? `Tool '${req.name}' is disabled in 'ask' mode (read-only). Switch to 'code' mode to modify files or run commands.`
+                : `Tool '${req.name}' is disabled for the primary coordinator in strict orchestration mode. Delegate this work via invoke_subagent.`;
+            return { approved: false, feedback: reason };
+          }
           if (this.autoApprove) {
             return { approved: true };
           }
@@ -2261,37 +2264,43 @@ export class AgentCoreEngine extends EventEmitter {
         }
         return answer;
       },
-      runContrastiveProbe: async (probeParams: ContrastiveProbeParams): Promise<ContrastiveProbeResult> => {
-        const llmCaller = async (promptText: string): Promise<string> => {
-          const comp = await provider.streamCompletion(
-            [
-              {
-                id: `msg_probe_${Date.now()}`,
-                role: 'user',
-                content: promptText,
-                timestamp: Date.now(),
-              },
-            ],
-            'You are an expert evaluator assessing and comparing code solution candidates.',
-            [],
-            () => {},
-            effectiveSignal,
-          );
-          return comp.text;
-        };
+      ...(provider instanceof AntigravityProvider || provider.providerType === 'antigravity'
+        ? {}
+        : {
+            runContrastiveProbe: async (
+              probeParams: ContrastiveProbeParams,
+            ): Promise<ContrastiveProbeResult> => {
+              const llmCaller = async (promptText: string): Promise<string> => {
+                const comp = await provider.streamCompletion(
+                  [
+                    {
+                      id: `msg_probe_${Date.now()}`,
+                      role: 'user',
+                      content: promptText,
+                      timestamp: Date.now(),
+                    },
+                  ],
+                  'You are an expert evaluator assessing and comparing code solution candidates.',
+                  [],
+                  () => {},
+                  effectiveSignal,
+                );
+                return comp.text;
+              };
 
-        const probeResult = await ContrastiveProbeRunner.evaluateCandidates({
-          taskDescription: probeParams.taskDescription,
-          candidates: probeParams.candidates,
-          llmCaller,
-        });
-        this.emitEvent('probe:result', {
-          sessionId,
-          taskId: sessionTask.taskState.id,
-          result: probeResult,
-        });
-        return probeResult;
-      },
+              const probeResult = await ContrastiveProbeRunner.evaluateCandidates({
+                taskDescription: probeParams.taskDescription,
+                candidates: probeParams.candidates,
+                llmCaller,
+              });
+              this.emitEvent('probe:result', {
+                sessionId,
+                taskId: sessionTask.taskState.id,
+                result: probeResult,
+              });
+              return probeResult;
+            },
+          }),
     };
 
     const coreExecutor = async (): Promise<ToolResult> => {

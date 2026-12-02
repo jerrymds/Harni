@@ -127,8 +127,9 @@ export type ThinkingDepth = 'off' | 'low' | 'medium' | 'high' | 'ultra';
 
 /**
  * Antigravity Bridge Execution Mode
+ * @deprecated Direct mode has been removed; Antigravity now runs exclusively in ACP mode.
  */
-export type AntigravityExecutionMode = 'acp' | 'direct';
+export type AntigravityExecutionMode = 'acp';
 
 /**
  * Model info structure returned dynamically from API or presets

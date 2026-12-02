@@ -1,7 +1,6 @@
 import { EventEmitter } from 'node:events';
 import * as fs from 'node:fs';
 import type {
-  AntigravityExecutionMode,
   ChatMessage,
   HarnessExperience,
   LLMProviderType,
@@ -33,6 +32,7 @@ import { SendMessageTool } from '../tools/sendMessage.js';
 import { SwarmTool } from '../tools/swarm.js';
 import { SwarmWaitTool } from '../tools/swarmWait.js';
 import { ToolRegistry } from '../tools/toolRegistry.js';
+import { isMutatingNativeTool, resolveCanonicalToolName } from '../tools/toolAdapter.js';
 import { UseSkillTool } from '../tools/useSkill.js';
 import { WriteFileTool } from '../tools/writeFile.js';
 import { MemorySearchTool } from '../tools/memorySearch.js';
@@ -62,7 +62,6 @@ export interface SubagentManagerConfig {
   mcpManager?: McpServerManager;
   skillRegistry?: SkillRegistry;
   dynamicHarnessEnabled?: boolean;
-  antigravityMode?: AntigravityExecutionMode;
   getExperiencesForPrompt?: (
     query: string,
     workspaceRoot: string,
@@ -118,7 +117,6 @@ export class SubagentManager extends EventEmitter {
   private mcpManager?: McpServerManager;
   private skillRegistry?: SkillRegistry;
   private dynamicHarnessEnabled: boolean;
-  private antigravityMode?: AntigravityExecutionMode;
   private autoApprove: boolean = false;
   private pluginManager?: import('../plugins/pluginManager.js').WorkflowPluginManager;
   private memoryService?: MemoryService;
@@ -164,7 +162,6 @@ export class SubagentManager extends EventEmitter {
     this.maxRateLimitRetries = config.maxRateLimitRetries ?? 2;
     this.rateLimitBaseDelayMs = config.rateLimitBaseDelayMs ?? 1000;
     this.dynamicHarnessEnabled = config.dynamicHarnessEnabled ?? true;
-    this.antigravityMode = config.antigravityMode;
     this.getExperiencesForPrompt = config.getExperiencesForPrompt;
     this.gitCheckpointService = config.gitCheckpointService;
     this.mcpManager = config.mcpManager;
@@ -226,14 +223,6 @@ export class SubagentManager extends EventEmitter {
 
   public getDynamicHarnessEnabled(): boolean {
     return this.dynamicHarnessEnabled;
-  }
-
-  public setAntigravityMode(mode?: AntigravityExecutionMode): void {
-    this.antigravityMode = mode;
-  }
-
-  public getAntigravityMode(): AntigravityExecutionMode | undefined {
-    return this.antigravityMode;
   }
 
   public setAutoApprove(enabled: boolean): void {
@@ -623,6 +612,15 @@ export class SubagentManager extends EventEmitter {
         });
 
         const roleLabel = params.role || effectiveDefinition.role || effectiveDefinition.name;
+        const allowedCanonical = effectiveDefinition.allowedTools?.map((t) =>
+          resolveCanonicalToolName(t),
+        );
+        const isReadOnlySubagent =
+          effectiveDefinition.enableWriteTools === false &&
+          (!allowedCanonical ||
+            (!allowedCanonical.includes('run_command') &&
+              !allowedCanonical.includes('write_file') &&
+              !allowedCanonical.includes('edit_file')));
         let createdInstance: SubagentInstance | undefined;
 
         // Create provider for subagent
@@ -639,8 +637,7 @@ export class SubagentManager extends EventEmitter {
             openaiAccountId: params.openaiAccountId,
             sessionId: params.sessionId,
             subagentId,
-            antigravityMode: this.antigravityMode,
-            autoApprove: this.autoApprove,
+            autoApprove: isReadOnlySubagent ? false : this.autoApprove,
             executeAcpTool: async (name, args, meta) => {
               if (!createdInstance) {
                 return {
@@ -652,21 +649,34 @@ export class SubagentManager extends EventEmitter {
               }
               return await createdInstance.executeExternalToolCall(name, args, meta);
             },
-            requestApproval: this.requestToolApproval
-              ? async (req) => {
-                  return await this.requestToolApproval!(
-                    params.sessionId || 'default',
-                    {
-                      id: req.toolCallId,
-                      name: req.name,
-                      arguments: req.arguments,
-                      requiresApproval: true,
-                      subagentId,
-                      subagentRole: roleLabel,
-                    },
-                  );
-                }
-              : undefined,
+            requestApproval:
+              isReadOnlySubagent || this.requestToolApproval
+                ? async (req) => {
+                    if (isReadOnlySubagent && isMutatingNativeTool(req.name)) {
+                      return {
+                        approved: false,
+                        feedback: `Tool '${req.name}' is not permitted for read-only subagent '${roleLabel}'.`,
+                      };
+                    }
+                    if (this.autoApprove) {
+                      return { approved: true };
+                    }
+                    if (this.requestToolApproval) {
+                      return await this.requestToolApproval(
+                        params.sessionId || 'default',
+                        {
+                          id: req.toolCallId,
+                          name: req.name,
+                          arguments: req.arguments,
+                          requiresApproval: true,
+                          subagentId,
+                          subagentRole: roleLabel,
+                        },
+                      );
+                    }
+                    return { approved: false };
+                  }
+                : undefined,
           });
 
         const instance = new SubagentInstance({

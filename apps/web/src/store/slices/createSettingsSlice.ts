@@ -80,7 +80,6 @@ export const createSettingsSlice: StateCreator<AgentStoreState, [], [], Settings
   modelContextWindows: loadSavedModelContextWindows(),
   quotaInfo: null,
   isLoadingQuota: false,
-  antigravityMode: ((localStorage.getItem('harni_web_antigravity_mode') as 'acp' | 'direct') || 'acp'),
   workflowPlugins: [],
   isLoadingPlugins: false,
 
@@ -94,12 +93,6 @@ export const createSettingsSlice: StateCreator<AgentStoreState, [], [], Settings
     localStorage.setItem('harni_web_auto_approve', String(enabled));
     set({ autoApprove: enabled });
     syncSettingsToDB({ auto_approve: String(enabled) });
-  },
-
-  setAntigravityMode: (mode) => {
-    localStorage.setItem('harni_web_antigravity_mode', mode);
-    set({ antigravityMode: mode });
-    syncSettingsToDB({ antigravity_bridge_mode: mode });
   },
 
   setCustomApiKey: (key) => {

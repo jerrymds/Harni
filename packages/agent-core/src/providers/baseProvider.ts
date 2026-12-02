@@ -1,5 +1,4 @@
 import type {
-  AntigravityExecutionMode,
   ChatMessage,
   LLMProviderType,
   ThinkingDepth,
@@ -43,7 +42,6 @@ export interface ProviderOptions {
   /** OpenAI access token issued by the Codex ChatGPT subscription OAuth flow. */
   openaiOAuth?: boolean;
   openaiAccountId?: string;
-  antigravityMode?: AntigravityExecutionMode;
   autoApprove?: boolean;
   requestApproval?: (request: {
     toolCallId: string;
@@ -83,7 +81,6 @@ export abstract class BaseLLMProvider {
   protected thinkingDepth: ThinkingDepth;
   protected workspaceRoot?: string;
   protected subagentId?: string;
-  protected antigravityMode?: AntigravityExecutionMode;
   protected autoApprove?: boolean;
   protected requestApproval?: (request: {
     toolCallId: string;
@@ -107,7 +104,6 @@ export abstract class BaseLLMProvider {
     this.workspaceRoot = options.workspaceRoot;
     this.sessionId = options.sessionId;
     this.subagentId = options.subagentId;
-    this.antigravityMode = options.antigravityMode;
     this.autoApprove = options.autoApprove;
     this.requestApproval = options.requestApproval;
     this.executeAcpTool = options.executeAcpTool;

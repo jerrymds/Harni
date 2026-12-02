@@ -241,7 +241,10 @@ export class AutoTestRepairPlugin implements WorkflowPlugin {
       } else {
         // Exceeded max retries: run contrastive probe if multiple attempts exist
         let probeReport = '';
-        if (state.testFailureDiffs.length >= 2) {
+        if (
+          state.testFailureDiffs.length >= 2 &&
+          ctx.taskState?.provider !== 'antigravity'
+        ) {
           try {
             const diffSlice = state.testFailureDiffs.slice(-3);
             const candidates: ProbeCandidate[] = diffSlice.map((diff, idx) => ({

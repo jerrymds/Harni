@@ -2,8 +2,12 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { AntigravityProvider } from '../src/providers/antigravityProvider.js';
-import { normalizeToolArguments, normalizeToolCall, resolveCanonicalToolName } from '../src/tools/toolAdapter.js';
+import {
+  isMutatingNativeTool,
+  normalizeToolArguments,
+  normalizeToolCall,
+  resolveCanonicalToolName,
+} from '../src/tools/toolAdapter.js';
 import { ToolRegistry } from '../src/tools/toolRegistry.js';
 
 describe('toolAdapter & ToolRegistry agy compatibility', () => {
@@ -145,25 +149,7 @@ describe('toolAdapter & ToolRegistry agy compatibility', () => {
     expect(findRes.output).not.toContain('beta.md');
   });
 
-  it('normalizes agy text tool calls in AntigravityProvider.extractTextToolCalls', () => {
-    const text =
-      'Calling tool `view_file` with arguments: {"AbsolutePath": "src/main.ts", "StartLine": 10, "EndLine": 30}\n' +
-      'Calling tool `run_command` with arguments: {"CommandLine": "npm test", "Cwd": "packages/agent-core"}\n';
-
-    const calls = AntigravityProvider.extractTextToolCalls(text);
-    expect(calls).toHaveLength(2);
-    expect(calls[0]!.name).toBe('read_file');
-    expect(calls[0]!.arguments).toMatchObject({
-      path: 'src/main.ts',
-      startLine: 10,
-      endLine: 30,
-    });
-    expect(calls[1]!.name).toBe('run_command');
-    expect(calls[1]!.arguments).toMatchObject({
-      command: 'npm test',
-      cwd: 'packages/agent-core',
-    });
-
+  it('normalizes invoke_subagent PascalCase parameters and classifies mutating native tools', () => {
     const subCall = normalizeToolCall('invoke_subagent', {
       Subagents: [{ TypeName: 'agy-worker', Role: 'Implementer', Prompt: 'Fix bug', Model: 'inherit' }],
     });
@@ -171,6 +157,14 @@ describe('toolAdapter & ToolRegistry agy compatibility', () => {
     expect(subCall.arguments.subagents).toEqual([
       { typeName: 'agy-worker', role: 'Implementer', prompt: 'Fix bug' },
     ]);
+
+    expect(isMutatingNativeTool('write_to_file')).toBe(true);
+    expect(isMutatingNativeTool('replace_file_content')).toBe(true);
+    expect(isMutatingNativeTool('run_command')).toBe(true);
+    expect(isMutatingNativeTool('execute_command')).toBe(true);
+    expect(isMutatingNativeTool('view_file')).toBe(false);
+    expect(isMutatingNativeTool('grep_search')).toBe(false);
+    expect(isMutatingNativeTool('list_dir')).toBe(false);
   });
 
   it('strips mcp_harni_ prefix without touching mcp__other__tool and normalizes flat/extended invoke_subagent args', () => {

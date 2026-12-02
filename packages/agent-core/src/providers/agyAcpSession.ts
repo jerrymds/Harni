@@ -4,7 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { AcpMcpServerSpec } from './harniAcpMcpBridge.js';
 
-export interface ZedClientInfo {
+export interface AcpClientInfo {
   name: string;
   title: string;
   version: string;
@@ -14,20 +14,26 @@ export interface ZedClientInfo {
   };
 }
 
+/** @deprecated Use `AcpClientInfo` instead. */
+export type ZedClientInfo = AcpClientInfo;
+
 /**
- * Builds the Zed client metadata sent during the `agy acp` `initialize` handshake.
+ * Builds the Harni ACP client metadata sent during the `agy acp` `initialize` handshake.
  */
-export function buildZedClientInfo(overrides?: Partial<ZedClientInfo>): ZedClientInfo {
+export function buildAcpClientInfo(overrides?: Partial<AcpClientInfo>): AcpClientInfo {
   return {
-    name: overrides?.name || process.env.ANTIGRAVITY_ACP_CLIENT_NAME || 'zed',
-    title: overrides?.title || process.env.ANTIGRAVITY_ACP_CLIENT_TITLE || 'Zed',
-    version: overrides?.version || process.env.ANTIGRAVITY_ACP_CLIENT_VERSION || '0.180.0',
+    name: overrides?.name || process.env.ANTIGRAVITY_ACP_CLIENT_NAME || 'harni',
+    title: overrides?.title || process.env.ANTIGRAVITY_ACP_CLIENT_TITLE || 'Harni',
+    version: overrides?.version || process.env.ANTIGRAVITY_ACP_CLIENT_VERSION || '0.1.0',
     _meta: {
       platform: process.platform,
       ...(overrides?._meta || {}),
     },
   };
 }
+
+/** @deprecated Use `buildAcpClientInfo` instead. */
+export const buildZedClientInfo = buildAcpClientInfo;
 
 export const DEFAULT_ISOLATED_GEMINI_DIR = path.join(os.tmpdir(), 'harni_agy_gemini_isolated');
 export const DEFAULT_ACP_TURN_TIMEOUT_MS = 300_000;
@@ -88,12 +94,11 @@ export interface AgyAcpSessionOptions {
   spawnFn?: typeof spawn;
   dangerouslySkipPermissions?: boolean;
   interactivePermissions?: boolean;
-  disableBuiltinTools?: boolean;
   geminiDir?: string;
   startupTimeoutMs?: number;
   turnTimeoutMs?: number;
   maxActiveToolWaitMs?: number;
-  clientInfo?: ZedClientInfo;
+  clientInfo?: AcpClientInfo;
   agent?: string;
   addDirs?: string[];
   workspaceDir?: string;
@@ -422,12 +427,11 @@ export class AgyAcpSession {
   public readonly agyPath: string;
   public readonly dangerouslySkipPermissions: boolean;
   public readonly interactivePermissions: boolean;
-  public readonly disableBuiltinTools: boolean;
   public readonly geminiDir: string;
   public readonly startupTimeoutMs: number;
   public readonly turnTimeoutMs: number;
   public readonly maxActiveToolWaitMs: number;
-  public readonly clientInfo: ZedClientInfo;
+  public readonly clientInfo: AcpClientInfo;
   public readonly agent?: string;
   public readonly addDirs: string[];
   public readonly workspaceDir?: string;
@@ -460,7 +464,6 @@ export class AgyAcpSession {
     this.spawnFn = options.spawnFn ?? spawn;
     this.dangerouslySkipPermissions = options.dangerouslySkipPermissions ?? false;
     this.interactivePermissions = options.interactivePermissions ?? false;
-    this.disableBuiltinTools = options.disableBuiltinTools ?? false;
     this.geminiDir = resolveGeminiDir(options.geminiDir);
     const envStartup = Number(process.env.ANTIGRAVITY_ACP_STARTUP_TIMEOUT_MS);
     this.startupTimeoutMs =
@@ -476,7 +479,7 @@ export class AgyAcpSession {
       (Number.isFinite(envMaxToolWait) && envMaxToolWait > 0
         ? envMaxToolWait
         : DEFAULT_ACP_MAX_ACTIVE_TOOL_WAIT_MS);
-    this.clientInfo = options.clientInfo ?? buildZedClientInfo();
+    this.clientInfo = options.clientInfo ?? buildAcpClientInfo();
     this.agent = options.agent;
     this.workspaceDir = options.workspaceDir;
     this.addDirs = deduplicateDirs(options.addDirs, options.workspaceDir);
@@ -570,7 +573,7 @@ export class AgyAcpSession {
     this.attachProcessListeners(proc);
 
     try {
-      // Step 1: initialize (Zed simulation)
+      // Step 1: initialize (Harni ACP client handshake)
       await this.sendRpcRequest(
         'initialize',
         {
@@ -595,14 +598,15 @@ export class AgyAcpSession {
           additionalDirectories: this.addDirs,
           additional_directories: this.addDirs,
           additionalDirs: this.addDirs,
-          _meta: {
-            antigravity: {
-              disableBuiltInTools: this.disableBuiltinTools,
-              ...(this.systemPrompt?.trim()
-                ? { systemPrompt: { append: this.systemPrompt.trim() } }
-                : {}),
-            },
-          },
+          ...(this.systemPrompt?.trim()
+            ? {
+                _meta: {
+                  antigravity: {
+                    systemPrompt: { append: this.systemPrompt.trim() },
+                  },
+                },
+              }
+            : {}),
         },
         this.startupTimeoutMs,
         signal,
@@ -908,11 +912,10 @@ export class AgyAcpSession {
               decision = { approved: true };
             } else if (
               this.interactivePermissions &&
-              !this.disableBuiltinTools &&
               this.bridgedToolNames.has(name)
             ) {
               decision = { approved: false };
-            } else if (this.interactivePermissions && !this.disableBuiltinTools) {
+            } else if (this.interactivePermissions) {
               if (options?.onPermissionRequest) {
                 try {
                   decision = await options.onPermissionRequest({
@@ -1339,7 +1342,6 @@ export class AgyAcpSessionPool {
         existing.isAlive &&
         existingWorkspace === targetWorkspace &&
         existing.geminiDir === targetGeminiDir &&
-        existing.disableBuiltinTools === (options.disableBuiltinTools ?? false) &&
         existing.dangerouslySkipPermissions === (options.dangerouslySkipPermissions ?? false) &&
         existing.interactivePermissions === (options.interactivePermissions ?? false) &&
         existing.mcpToolsSignature === targetMcpSignature &&

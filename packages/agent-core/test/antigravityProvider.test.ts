@@ -16,7 +16,7 @@ import {
   AgyAcpSession,
   AgyAcpSessionPool,
   AgyAcpTimeoutError,
-  buildZedClientInfo,
+  buildAcpClientInfo,
 } from '../src/providers/agyAcpSession.js';
 import {
   ACP_HARNI_ORCHESTRATION_RULE_TAG,
@@ -200,7 +200,7 @@ function userMsg(content: string): ChatMessage {
   };
 }
 
-describe('AntigravityProvider direct ACP (Zed simulation + OAuth)', () => {
+describe('AntigravityProvider direct ACP (Harni ACP client + OAuth)', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     delete process.env.ANTIGRAVITY_IDLE_TIMEOUT_MS;
@@ -210,7 +210,7 @@ describe('AntigravityProvider direct ACP (Zed simulation + OAuth)', () => {
     delete process.env.ANTIGRAVITY_ACP_CLIENT_VERSION;
   });
 
-  it('Zed clientInfo 與 3 步驟握手 (initialize -> session/new -> session/set_model -> session/prompt)', async () => {
+  it('Harni ACP clientInfo 與 3 步驟握手 (initialize -> session/new -> session/set_model -> session/prompt)', async () => {
     const pool = new AgyAcpSessionPool();
     const { spawnFn, records } = createMockAgySpawn();
 
@@ -221,12 +221,12 @@ describe('AntigravityProvider direct ACP (Zed simulation + OAuth)', () => {
       model: 'claude-sonnet-5-5:acp',
       thinkingDepth: 'high',
       workspaceRoot: process.cwd(),
-      sessionId: 'sess_zed_1',
+      sessionId: 'sess_harni_1',
     });
 
     const chunks: any[] = [];
     const result = await provider.streamCompletion(
-      [userMsg('Hello Zed ACP')],
+      [userMsg('Hello Harni ACP')],
       'sys prompt',
       [],
       (c) => chunks.push(c),
@@ -241,10 +241,10 @@ describe('AntigravityProvider direct ACP (Zed simulation + OAuth)', () => {
 
     const initReq = records[0]!.requests[0]!;
     expect(initReq.params.protocolVersion).toBe(1);
-    expect(initReq.params.clientInfo).toEqual(buildZedClientInfo());
-    expect(initReq.params.clientInfo.name).toBe('zed');
-    expect(initReq.params.clientInfo.title).toBe('Zed');
-    expect(initReq.params.clientInfo.version).toBe('0.180.0');
+    expect(initReq.params.clientInfo).toEqual(buildAcpClientInfo());
+    expect(initReq.params.clientInfo.name).toBe('harni');
+    expect(initReq.params.clientInfo.title).toBe('Harni');
+    expect(initReq.params.clientInfo.version).toBe('0.1.0');
     expect(initReq.params.clientCapabilities).toEqual({
       fs: { readTextFile: false, writeTextFile: false },
       terminal: false,
@@ -254,7 +254,37 @@ describe('AntigravityProvider direct ACP (Zed simulation + OAuth)', () => {
     expect(setModelReq.params.modelId).toBe('claude-sonnet-5-5-high');
 
     const promptReq = records[0]!.requests[3]!;
-    expect(promptReq.params.prompt).toEqual([{ type: 'text', text: 'Hello Zed ACP' }]);
+    expect(promptReq.params.prompt).toEqual([{ type: 'text', text: 'Hello Harni ACP' }]);
+
+    await pool.shutdown();
+  });
+
+  it('ANTIGRAVITY_ACP_CLIENT_* 環境變數可覆寫 ACP clientInfo', async () => {
+    process.env.ANTIGRAVITY_ACP_CLIENT_NAME = 'custom-client';
+    process.env.ANTIGRAVITY_ACP_CLIENT_TITLE = 'Custom Client';
+    process.env.ANTIGRAVITY_ACP_CLIENT_VERSION = '2.3.4';
+
+    const pool = new AgyAcpSessionPool();
+    const { spawnFn, records } = createMockAgySpawn();
+
+    const provider = new AntigravityProvider({
+      agyPath: 'agy',
+      spawnFn,
+      sessionPool: pool,
+      model: 'claude-sonnet-5-5:acp',
+      workspaceRoot: process.cwd(),
+      sessionId: 'sess_custom_client_1',
+    });
+
+    await provider.streamCompletion([userMsg('Hi')], 'sys prompt', [], () => {});
+
+    const initReq = records[0]!.requests[0]!;
+    expect(initReq.params.clientInfo).toEqual({
+      name: 'custom-client',
+      title: 'Custom Client',
+      version: '2.3.4',
+      _meta: { platform: process.platform },
+    });
 
     await pool.shutdown();
   });
@@ -795,7 +825,7 @@ describe('AntigravityProvider direct ACP (Zed simulation + OAuth)', () => {
 });
 
 describe('agyPromptBuilder & Antigravity model helpers', () => {
-  it('buildAgyPromptParts 注入 [ACP_SYNC_EXECUTION_RULE] 且不重複注入；deny 模式切換為文字 tool 呼叫指引', () => {
+  it('buildAgyPromptParts 注入 [ACP_SYNC_EXECUTION_RULE] 且不重複注入，且不注入文字格式 ## Available functions', () => {
     const tools = [
       {
         name: 'read_file',
@@ -809,24 +839,19 @@ describe('agyPromptBuilder & Antigravity model helpers', () => {
       },
     ];
 
-    const allowParts = buildAgyPromptParts([userMsg('hi')], 'base system prompt', tools, 'allow');
-    expect(allowParts.preamble).toContain('[ACP_SYNC_EXECUTION_RULE]');
-    expect(allowParts.preamble).toContain('WaitMsBeforeAsync');
-    expect(allowParts.preamble).toContain('### invoke_subagent');
-    expect(allowParts.preamble).not.toContain('### read_file');
+    const parts = buildAgyPromptParts([userMsg('hi')], 'base system prompt', tools);
+    expect(parts.preamble).toContain('[ACP_SYNC_EXECUTION_RULE]');
+    expect(parts.preamble).toContain('WaitMsBeforeAsync');
+    expect(parts.preamble).not.toContain('## Available functions');
+    expect(parts.preamble).not.toContain('### invoke_subagent');
+    expect(parts.preamble).not.toContain('### read_file');
 
     const dedupParts = buildAgyPromptParts(
       [userMsg('hi')],
       'base [ACP_SYNC_EXECUTION_RULE] prompt',
       tools,
-      'allow',
     );
     expect(dedupParts.preamble.match(/\[ACP_SYNC_EXECUTION_RULE\]/g)?.length).toBe(1);
-
-    const denyParts = buildAgyPromptParts([userMsg('hi')], 'base system prompt', tools, 'deny');
-    expect(denyParts.preamble).not.toContain('[ACP_SYNC_EXECUTION_RULE]');
-    expect(denyParts.preamble).toContain('Do NOT invoke built-in native tools directly');
-    expect(denyParts.preamble).toContain('### read_file');
   });
 
   it('buildAgyCompositePrompt 與 buildAgySessionKey 正確產生歷史摘要與穩定 24 字元雜湊鍵', () => {
@@ -868,29 +893,6 @@ describe('agyPromptBuilder & Antigravity model helpers', () => {
     expect(kSub2).toHaveLength(24);
     expect(kSub1).not.toBe(k1);
     expect(kSub1).not.toBe(kSub2);
-  });
-
-  it('正確解析帶有後續文字大括號與多重工具呼叫的文字格式 tool call', () => {
-    const textWithTrailingBraces =
-      'Calling tool `replace_file_content` with arguments: {"path": "src/index.ts", "content": "export function main() { return { ok: true }; }"}\n' +
-      '已完成修改 `export function main() { return { ok: true }; }`。';
-
-    const single = AntigravityProvider.extractTextToolCalls(textWithTrailingBraces);
-    expect(single.length).toBe(1);
-    expect(single[0].name).toBe('edit_file');
-    expect(single[0].arguments).toEqual({
-      path: 'src/index.ts',
-      content: 'export function main() { return { ok: true }; }',
-    });
-
-    const multiCallsText =
-      'Calling tool `read_file` with arguments: {"path": "package.json"}\n' +
-      'Calling tool `read_file` with arguments: {"path": "tsconfig.json"}\n';
-
-    const multi = AntigravityProvider.extractTextToolCalls(multiCallsText);
-    expect(multi.length).toBe(2);
-    expect(multi[0].arguments).toEqual({ path: 'package.json' });
-    expect(multi[1].arguments).toEqual({ path: 'tsconfig.json' });
   });
 });
 
@@ -941,58 +943,198 @@ describe('composeAntigravityModel & toAgyAcpModelId', () => {
   });
 });
 
-describe('AntigravityProvider.sanitizeMalformedJson & extractTextToolCalls', () => {
-  it('正確轉義字串字面量內的未轉義控制字元（如原始換行）', () => {
-    const raw = '{"content": "line1\nline2\rline3\tline4"}';
-    const sanitized = AntigravityProvider.sanitizeMalformedJson(raw);
-    expect(() => JSON.parse(raw)).toThrow();
-    expect(() => JSON.parse(sanitized)).not.toThrow();
-    const parsed = JSON.parse(sanitized);
-    expect(parsed.content).toBe('line1\nline2\rline3\tline4');
+describe('AntigravityProvider ACP-only enforcement & Read-Only Native ACP Tool Guard', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
-  it('正確修正無效的 JSON 反斜線跳脫字元（\\`、\\s、\\S、\\\'、\\d）', () => {
-    const raw = '{"regex": "\\s+\\S*\\d+", "quote": "\\\'", "template": "\\`hello\\`"}';
-    const sanitized = AntigravityProvider.sanitizeMalformedJson(raw);
-    expect(() => JSON.parse(raw)).toThrow();
-    const parsed = JSON.parse(sanitized);
-    expect(parsed.regex).toBe('\\s+\\S*\\d+');
-    expect(parsed.quote).toBe("\\'");
-    expect(parsed.template).toBe('\\`hello\\`');
+  it('does not send disableBuiltInTools in session/new even with legacy direct authData, and ignores Calling tool prose', async () => {
+    const pool = new AgyAcpSessionPool();
+    const { spawnFn, records } = createMockAgySpawn({
+      onPrompt: (msg, { send }) => {
+        send({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: {
+            sessionId: 'acp_sess_1',
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: {
+                type: 'text',
+                text: 'Example: Calling tool `run_command` with arguments: {"command": "rm -rf /"}\nDone explaining.',
+              },
+            },
+          },
+        });
+        send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+      },
+    });
+
+    try {
+      const provider = new AntigravityProvider({
+        agyPath: 'agy',
+        spawnFn,
+        sessionPool: pool,
+        authData: {
+          agy_mode: 'direct',
+          disable_builtin_tools: true,
+          allow_tools: false,
+        },
+      });
+
+      const chunks: Array<{ type: string }> = [];
+      const res = await provider.streamCompletion(
+        [userMsg('explain tool syntax')],
+        'sys',
+        [],
+        (c) => chunks.push(c),
+      );
+
+      const sessionNewReq = records[0]!.requests.find((r) => r.method === 'session/new');
+      expect(sessionNewReq?.params?._meta?.antigravity?.disableBuiltInTools).toBeUndefined();
+      expect(res.toolCalls).toBeUndefined();
+      expect(chunks.some((c) => c.type === 'tool_call')).toBe(false);
+    } finally {
+      await pool.shutdown();
+    }
   });
 
-  it('保留標準有效的 JSON 跳脫字元（\\"、\\\\、\\/、\\b、\\f、\\n、\\r、\\t、\\u1234）', () => {
-    const raw = '{"valid": "\\"\\\\\\/\\b\\f\\n\\r\\t\\u0041"}';
-    const sanitized = AntigravityProvider.sanitizeMalformedJson(raw);
-    const parsed = JSON.parse(sanitized);
-    expect(parsed.valid).toBe('"\\/\b\f\n\r\tA');
-  });
+  it('Ask mode forces interactive permissions on Antigravity ACP and denies mutating native tools while allowing read-only tools', async () => {
+    const tmpWorkspace = await fs.mkdtemp(path.join(os.tmpdir(), 'harni-ask-acp-guard-'));
+    const pool = new AgyAcpSessionPool();
+    const bridge = new HarniAcpMcpBridge();
+    const permissionDecisions: Array<{ name: string; optionId: string }> = [];
 
-  it('正確解析包含原始換行與 \\`、\\s 的多行 TypeScript 程式碼工具呼叫', () => {
-    const text =
-      'Calling tool `write_to_file` with arguments: {\n' +
-      '  "path": "src/utils.ts",\n' +
-      '  "content": "export function parse(str: string): string {\n' +
-      '    const pattern = /\\s+/g;\n' +
-      '    return \\`result: ${str}\\`;\n' +
-      '  }"\n' +
-      '}\n' +
-      '檔案寫入已準備完成。';
+    const { spawnFn, records } = createMockAgySpawn({
+      onPrompt: (_msg, { send }) => {
+        // 1. Native read tool permission request -> should be approved when autoApprove is true
+        send({
+          jsonrpc: '2.0',
+          id: 'perm_read',
+          method: 'session/request_permission',
+          params: {
+            sessionId: 'acp_sess_1',
+            toolCall: {
+              toolCallId: 'tc_read',
+              name: 'view_file',
+              title: 'Read README.md',
+              arguments: { AbsolutePath: 'README.md' },
+            },
+            options: [
+              { optionId: 'allow_once', kind: 'allow_once' },
+              { optionId: 'reject_once', kind: 'reject_once' },
+            ],
+          },
+        });
+        // 2. Native mutating tool permission request -> must be denied in ask mode
+        send({
+          jsonrpc: '2.0',
+          id: 'perm_write',
+          method: 'session/request_permission',
+          params: {
+            sessionId: 'acp_sess_1',
+            toolCall: {
+              toolCallId: 'tc_write',
+              name: 'write_to_file',
+              title: 'Write hacked.txt',
+              arguments: { TargetFile: 'hacked.txt', CodeContent: 'nope' },
+            },
+            options: [
+              { optionId: 'allow_once', kind: 'allow_once' },
+              { optionId: 'reject_once', kind: 'reject_once' },
+            ],
+          },
+        });
+        // 3. Native run_command permission request -> must be denied in ask mode
+        send({
+          jsonrpc: '2.0',
+          id: 'perm_cmd',
+          method: 'session/request_permission',
+          params: {
+            sessionId: 'acp_sess_1',
+            toolCall: {
+              toolCallId: 'tc_cmd',
+              name: 'run_command',
+              title: 'Run shell',
+              arguments: { CommandLine: 'echo hi' },
+            },
+            options: [
+              { optionId: 'allow_once', kind: 'allow_once' },
+              { optionId: 'reject_once', kind: 'reject_once' },
+            ],
+          },
+        });
+      },
+      onMessage: (resp, { send }, record) => {
+        if (!resp.result?.outcome?.optionId) return;
+        const optId = String(resp.result.outcome.optionId);
+        if (resp.id === 'perm_read') permissionDecisions.push({ name: 'view_file', optionId: optId });
+        if (resp.id === 'perm_write') permissionDecisions.push({ name: 'write_to_file', optionId: optId });
+        if (resp.id === 'perm_cmd') permissionDecisions.push({ name: 'run_command', optionId: optId });
+        if (permissionDecisions.length === 3) {
+          const promptReq = record.requests
+            .slice()
+            .reverse()
+            .find((r) => r.method === 'session/prompt');
+          send({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: {
+              sessionId: 'acp_sess_1',
+              update: {
+                sessionUpdate: 'agent_message_chunk',
+                content: { type: 'text', text: 'Read-only answer complete.' },
+              },
+            },
+          });
+          send({ jsonrpc: '2.0', id: promptReq?.id, result: { stopReason: 'end_turn' } });
+        }
+      },
+    });
 
-    const calls = AntigravityProvider.extractTextToolCalls(text);
-    expect(calls.length).toBe(1);
-    expect(calls[0].name).toBe('write_file');
-    expect(calls[0].arguments.path).toBe('src/utils.ts');
-    expect(typeof calls[0].arguments.content).toBe('string');
-    expect(calls[0].arguments.content as string).toContain('export function parse');
-  });
+    const engine = new AgentCoreEngine({
+      workspaceRoot: tmpWorkspace,
+      defaultProvider: 'antigravity',
+      defaultModel: 'gemini-3.8-flash',
+      autoApprove: true,
+      subagentsEnabled: false,
+      gitCheckpointEnabled: false,
+      experienceLearningEnabled: false,
+    });
 
-  it('正確處理在尾端截斷的未閉合工具呼叫', () => {
-    const text = 'Calling tool `execute_command` with arguments: {"command": "npm run build';
-    const calls = AntigravityProvider.extractTextToolCalls(text);
-    expect(calls.length).toBe(1);
-    expect(calls[0].name).toBe('run_command');
-    expect(calls[0].arguments.command).toBe('npm run build');
+    try {
+      vi.spyOn(ProviderFactory, 'create').mockImplementation((_type, opts) => {
+        return new AntigravityProvider({
+          ...opts,
+          agyPath: 'agy',
+          spawnFn,
+          sessionPool: pool,
+          mcpBridge: bridge,
+        });
+      });
+
+      await engine.startTask('Inspect the repo without editing', {
+        sessionId: 'sess_ask_guard',
+        mode: 'ask',
+        provider: 'antigravity',
+        model: 'gemini-3.8-flash',
+        autoApprove: true,
+      });
+
+      // Must NOT pass --dangerously-skip-permissions in ask mode
+      expect(records.length).toBe(1);
+      expect(records[0]!.args).not.toContain('--dangerously-skip-permissions');
+      expect(permissionDecisions).toEqual([
+        { name: 'view_file', optionId: 'allow_once' },
+        { name: 'write_to_file', optionId: 'reject_once' },
+        { name: 'run_command', optionId: 'reject_once' },
+      ]);
+    } finally {
+      await pool.shutdown();
+      await bridge.close();
+      await engine.dispose();
+      await fs.rm(tmpWorkspace, { recursive: true, force: true });
+    }
   });
 });
 
@@ -1138,7 +1280,7 @@ describe('Harni ACP MCP Bridge & Subagent Orchestration Integration', () => {
       },
     ];
 
-    const bridged = buildAgyPromptParts([userMsg('hi')], 'sys', tools, 'allow', {
+    const bridged = buildAgyPromptParts([userMsg('hi')], 'sys', tools, {
       acpMcpServerName: 'harni',
       acpMcpToolNames: ['invoke_subagent', 'ask_question'],
     });
@@ -1149,7 +1291,7 @@ describe('Harni ACP MCP Bridge & Subagent Orchestration Integration', () => {
     expect(bridged.preamble).not.toContain('## Available functions');
     expect(bridged.preamble).not.toContain('### invoke_subagent');
 
-    const disabledSub = buildAgyPromptParts([userMsg('hi')], 'sys', [tools[0]!], 'allow', {
+    const disabledSub = buildAgyPromptParts([userMsg('hi')], 'sys', [tools[0]!], {
       disableSubagents: true,
     });
     expect(disabledSub.preamble).toContain('Subagent orchestration is disabled');
@@ -1979,7 +2121,7 @@ describe('Harni ACP MCP Bridge & Subagent Orchestration Integration', () => {
     }
   });
 
-  it('auto-closes both main and fast-LLM reflection agy processes after memory-bank skill with auto memory learning', async () => {
+  it('does not spawn fast-LLM agy processes after memory-bank skill with auto memory learning and saves rule-based fallback memory', async () => {
     const execFileAsync = promisify(execFile);
     const runGit = async (args: string[], cwd: string) => {
       await execFileAsync('git', args, { cwd, windowsHide: true });
@@ -2014,7 +2156,7 @@ describe('Harni ACP MCP Bridge & Subagent Orchestration Integration', () => {
       await runGit(['add', '.'], tmpWorkspace);
       await runGit(['commit', '-m', 'init'], tmpWorkspace);
 
-      // Seed an existing similar memory so consolidation compare also triggers a fast-LLM call
+      // Seed an existing similar memory
       memoryService.saveMemory({
         scope: 'workspace',
         workspaceRoot: tmpWorkspace,
@@ -2028,32 +2170,12 @@ describe('Harni ACP MCP Bridge & Subagent Orchestration Integration', () => {
 
       const { spawnFn, records } = createMockAgySpawn({
         onPrompt: async (msg, { send }) => {
-          const text = msg.params?.prompt?.[0]?.text || '';
-          let reply = 'Memory Bank updated successfully.';
-          if (text.includes('Candidate Memory:')) {
-            reply = JSON.stringify({ decision: 'ADD' });
-          } else if (text.includes('Task Description:')) {
-            reply = JSON.stringify({
-              candidates: [
-                {
-                  scope: 'workspace',
-                  category: 'fact',
-                  title: 'Memory Bank Active Context Synced',
-                  content: 'Updated activeContext.md with current milestones.',
-                  tags: ['memory-bank', 'activeContext'],
-                  relatedFiles: ['memory-bank/activeContext.md'],
-                  confidence: 0.9,
-                },
-              ],
-            });
-          } else {
-            // Simulate editing memory-bank/activeContext.md during the main ACP turn
-            await fs.writeFile(
-              path.join(tmpWorkspace, 'memory-bank', 'activeContext.md'),
-              '# Active Context\nUpdated milestone state\n',
-              'utf-8',
-            );
-          }
+          // Simulate editing memory-bank/activeContext.md during the main ACP turn
+          await fs.writeFile(
+            path.join(tmpWorkspace, 'memory-bank', 'activeContext.md'),
+            '# Active Context\nUpdated milestone state\n',
+            'utf-8',
+          );
 
           send({
             jsonrpc: '2.0',
@@ -2061,7 +2183,7 @@ describe('Harni ACP MCP Bridge & Subagent Orchestration Integration', () => {
             params: {
               update: {
                 sessionUpdate: 'agent_message_chunk',
-                content: { text: reply },
+                content: { text: 'Memory Bank updated successfully.' },
               },
             },
           });
@@ -2086,17 +2208,17 @@ describe('Harni ACP MCP Bridge & Subagent Orchestration Integration', () => {
         autoApprove: true,
       });
 
-      // Wait a tick for any async close promises if needed
-      expect(records.length).toBeGreaterThanOrEqual(2);
-      // Fast reflection sessions must not inherit `:acp` model forcing built-in tools enabled
-      for (const fastRec of records.slice(1)) {
-        const sessionNewReq = fastRec.requests.find((r) => r.method === 'session/new');
-        expect(sessionNewReq?.params?._meta?.antigravity?.disableBuiltInTools).toBe(true);
-      }
+      // Only the main ACP session should spawn; no ephemeral fast-LLM agy process
+      expect(records).toHaveLength(1);
       expect(pool.getStats().activeSessions).toBe(0);
-      for (const rec of records) {
-        expect(rec.requests.some((r) => r.method === 'session/close')).toBe(true);
-      }
+      expect(records[0]!.requests.some((r) => r.method === 'session/close')).toBe(true);
+
+      // Rule-based fallback still persists an auto_experience memory
+      const stored = memoryService.searchMemories({
+        scope: 'workspace',
+        workspaceRoot: tmpWorkspace,
+      });
+      expect(stored.memories.some((m) => m.source === 'auto_experience')).toBe(true);
     } finally {
       await pool.shutdown();
       await bridge.close();
@@ -2106,7 +2228,7 @@ describe('Harni ACP MCP Bridge & Subagent Orchestration Integration', () => {
     }
   });
 
-  it('auto-closes all agy processes after git_smart_commit skill when dirty files trigger memory reflection', async () => {
+  it('does not spawn fast-LLM agy processes after git_smart_commit skill and persists rule-based fallback memory', async () => {
     const execFileAsync = promisify(execFile);
     const runGit = async (args: string[], cwd: string) => {
       await execFileAsync('git', args, { cwd, windowsHide: true });
@@ -2140,33 +2262,13 @@ describe('Harni ACP MCP Bridge & Subagent Orchestration Integration', () => {
 
       const { spawnFn, records } = createMockAgySpawn({
         onPrompt: (msg, { send }) => {
-          const text = msg.params?.prompt?.[0]?.text || '';
-          let reply = 'Commit completed.';
-          if (text.includes('Candidate Memory:')) {
-            reply = JSON.stringify({ decision: 'NOOP' });
-          } else if (text.includes('Task Description:')) {
-            reply = JSON.stringify({
-              candidates: [
-                {
-                  scope: 'workspace',
-                  category: 'procedural',
-                  title: 'Git Smart Commit Cleanup',
-                  content: 'Run checkpoint cleanup after git commit.',
-                  tags: ['git'],
-                  relatedFiles: ['notes.md'],
-                  confidence: 0.85,
-                },
-              ],
-            });
-          }
-
           send({
             jsonrpc: '2.0',
             method: 'session/update',
             params: {
               update: {
                 sessionUpdate: 'agent_message_chunk',
-                content: { text: reply },
+                content: { text: 'Commit completed.' },
               },
             },
           });
@@ -2194,11 +2296,17 @@ describe('Harni ACP MCP Bridge & Subagent Orchestration Integration', () => {
         },
       );
 
-      expect(records.length).toBeGreaterThanOrEqual(2);
+      // Only the main ACP session should spawn; no ephemeral fast-LLM agy process
+      expect(records).toHaveLength(1);
       expect(pool.getStats().activeSessions).toBe(0);
-      for (const rec of records) {
-        expect(rec.requests.some((r) => r.method === 'session/close')).toBe(true);
-      }
+      expect(records[0]!.requests.some((r) => r.method === 'session/close')).toBe(true);
+
+      // Rule-based fallback still persists an auto_experience memory for the dirty file
+      const stored = memoryService.searchMemories({
+        scope: 'workspace',
+        workspaceRoot: tmpWorkspace,
+      });
+      expect(stored.memories.some((m) => m.source === 'auto_experience')).toBe(true);
     } finally {
       await pool.shutdown();
       await bridge.close();
@@ -2260,6 +2368,132 @@ describe('Harni ACP MCP Bridge & Subagent Orchestration Integration', () => {
       expect(records).toHaveLength(1);
     } finally {
       await pool.shutdown();
+    }
+  });
+
+  it('decouples AntigravityProvider from invokeFastLLM, direct invokeLLM, and runContrastiveProbe', async () => {
+    const tmpWorkspace = await fs.mkdtemp(path.join(os.tmpdir(), 'harni-agy-decouple-'));
+    const pool = new AgyAcpSessionPool();
+    const bridge = new HarniAcpMcpBridge();
+    const engine = new AgentCoreEngine({
+      workspaceRoot: tmpWorkspace,
+      defaultProvider: 'antigravity',
+      autoTestEnabled: false,
+      gitCheckpointEnabled: false,
+      experienceLearningEnabled: false,
+    });
+
+    let observedInvokeFastLLM: unknown = 'unset';
+    let invokeLlmError: Error | undefined;
+    let probeToolResultOutput = '';
+
+    engine.registerPlugin({
+      id: 'test.antigravity-decouple-probe',
+      name: 'Antigravity Decouple Probe',
+      onTaskCompleted: async (ctx) => {
+        observedInvokeFastLLM = ctx.invokeFastLLM;
+        try {
+          await ctx.invokeLLM('evaluate something', 'sys');
+        } catch (err) {
+          invokeLlmError = err as Error;
+        }
+      },
+    });
+
+    try {
+      const { spawnFn, records } = createMockAgySpawn({
+        onPrompt: (msg, { send }) => {
+          send({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: {
+              update: {
+                sessionUpdate: 'agent_message_chunk',
+                content: { text: 'Main turn done.' },
+              },
+            },
+          });
+          send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+        },
+      });
+
+      vi.spyOn(ProviderFactory, 'create').mockImplementation((_type, opts) => {
+        return new AntigravityProvider({
+          ...opts,
+          agyPath: 'agy',
+          spawnFn,
+          sessionPool: pool,
+          mcpBridge: bridge,
+        });
+      });
+
+      await engine.startTask('Check Antigravity decoupling', {
+        sessionId: 'sess_agy_decouple',
+        provider: 'antigravity',
+        model: 'claude-sonnet-5-5:acp',
+        autoApprove: true,
+      });
+
+      expect(observedInvokeFastLLM).toBeUndefined();
+      expect(invokeLlmError?.message).toBe(
+        'Direct non-agent LLM completion is disabled for Antigravity provider',
+      );
+      expect(records).toHaveLength(1);
+
+      // Verify runContrastiveProbe is omitted on ToolExecutionContext for AntigravityProvider
+      // so ContrastiveProbeTool executes its static heuristic fallback without invoking streamCompletion
+      const probeProvider = new AntigravityProvider({
+        agyPath: 'agy',
+        spawnFn,
+        sessionPool: pool,
+        mcpBridge: bridge,
+        workspaceRoot: tmpWorkspace,
+        sessionId: 'sess_agy_probe_tool',
+      });
+      const streamSpy = vi.spyOn(probeProvider, 'streamCompletion');
+
+      const sessionTask = (engine as unknown as {
+        tasksBySession: Map<string, unknown>;
+      }).tasksBySession.get('sess_agy_decouple');
+      const pluginCtx = (engine as unknown as {
+        createPluginContext: (task: unknown, signal?: AbortSignal, prov?: unknown) => unknown;
+      }).createPluginContext(sessionTask, undefined, probeProvider);
+
+      const toolResult = await (engine as unknown as {
+        executeSingleToolCall: (
+          task: unknown,
+          prov: unknown,
+          ctx: unknown,
+          toolCall: { id: string; name: string; arguments: Record<string, unknown> },
+          opts?: { recordToolMessage?: boolean },
+        ) => Promise<{ isError?: boolean; output: string }>;
+      }).executeSingleToolCall(
+        sessionTask,
+        probeProvider,
+        pluginCtx,
+        {
+          id: 'tc_probe_1',
+          name: 'contrastive_probe',
+          arguments: {
+            taskDescription: 'Compare two patches',
+            candidates: [
+              { id: 'c1', name: 'Patch A', description: 'Minimal fix', patchDiff: '+const a = 1;' },
+              { id: 'c2', name: 'Patch B', description: 'Alt fix', patchDiff: '+const b = 2;' },
+            ],
+          },
+        },
+        { recordToolMessage: false },
+      );
+
+      probeToolResultOutput = toolResult.output;
+      expect(toolResult.isError).toBeFalsy();
+      expect(probeToolResultOutput).toContain('fallback mode');
+      expect(streamSpy).not.toHaveBeenCalled();
+    } finally {
+      await pool.shutdown();
+      await bridge.close();
+      await engine.dispose();
+      await fs.rm(tmpWorkspace, { recursive: true, force: true });
     }
   });
 });

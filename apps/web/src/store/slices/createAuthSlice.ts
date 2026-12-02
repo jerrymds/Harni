@@ -374,9 +374,6 @@ export const createAuthSlice: StateCreator<AgentStoreState, [], [], AuthSlice> =
               if (Number.isFinite(parsed) && parsed > 0) {
                 loadedContextWindows[modelKey] = parsed;
               }
-            } else if (k === 'antigravity_bridge_mode' && (v === 'acp' || v === 'direct')) {
-              set({ antigravityMode: v });
-              localStorage.setItem('harni_web_antigravity_mode', v);
             } else if (k === 'subagent_model_tier_maps' && typeof v === 'string') {
               try {
                 const parsed = JSON.parse(v) as unknown;

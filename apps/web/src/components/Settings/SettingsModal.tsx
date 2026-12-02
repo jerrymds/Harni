@@ -787,14 +787,14 @@ tools: run_command, read_file, edit_file
                           <div className="space-y-1">
                             <div className="flex items-center flex-wrap gap-2">
                               <span className="text-xs font-semibold text-slate-900">
-                                Antigravity ACP 本機直連 (Zed Client 模式)
+                                Antigravity ACP 本機直連
                               </span>
                               <span className="rounded-full bg-blue-100 text-blue-800 border border-blue-200 px-2 py-0.5 text-[10px] font-medium">
                                 agy acp stdio
                               </span>
                             </div>
                             <p className="text-[11px] text-slate-600 leading-relaxed">
-                              直接透過本機 <code className="rounded bg-white/80 px-1 py-0.5 font-mono text-[10px] border border-slate-200">agy acp</code> 標準輸入輸出（模擬 Zed Client）進行雙向通訊，無需啟動外部 Python Bridge。
+                              直接透過本機 <code className="rounded bg-white/80 px-1 py-0.5 font-mono text-[10px] border border-slate-200">agy acp</code> 標準輸入輸出（ACP 協定）進行雙向通訊，無需啟動外部 Python Bridge。
                             </p>
                           </div>
                         </div>

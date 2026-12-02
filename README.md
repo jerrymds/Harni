@@ -226,20 +226,11 @@ pnpm dev
 
 ## 模型配置與服務商認證
 
-### 使用 Google Antigravity (OAuth / ACP & Direct 雙執行模式 / 配額池監控)
+### 使用 Google Antigravity (OAuth / 原生 ACP 執行模式 / 配額池監控)
 1. 設定 -> 模型，服務商選擇 **Google Antigravity**。
-2. 支援透過 Google OAuth 官方帳號授權登入，並可自由切換兩種執行引擎模式（`AntigravityExecutionMode`: `'acp' | 'direct'`）：
-   - **ACP 模式 (`agy acp`，預設)**：透過本機 Antigravity CLI 搭配內建 `HarniAcpMcpBridge`（In-Process Streamable HTTP MCP Bridge），以原生 ACP / MCP Tool Schema 橋接 Harni 工具集、Mission Control 與子代理人調度，並結合 `agy` 原生工具執行。
-   - **Direct API 模式 (`direct`)**：停用 CLI 內建工具（`_meta.antigravity.disableBuiltInTools: true`）與 `HarniAcpMcpBridge`（`mcpServers: []`），改由 `agyPromptBuilder` 在 Prompt 注入 `## Available functions` 清單並透過文字格式（``Calling tool `<name>` with arguments: ...``）進行工具呼叫，由 `AntigravityProvider.extractTextToolCalls` 解析後交還 **Harni Agent Core** 狀態機統一執行檔案讀寫、終端指令、權限審批與多輪對話迴圈。
-
-   | 比較項目 | ACP 模式 (`acp`，預設) | Direct API 模式 (`direct`) |
-   | :--- | :--- | :--- |
-   | **工具執行主體** | `agy acp` 內建工具 + `HarniAcpMcpBridge` | 完全由 **Harni Agent Core** 統一執行與控管權限 |
-   | **工具傳遞方式** | 原生 ACP / MCP Tool Schema | Prompt 注入 `## Available functions` + 文字格式解析 |
-   | **MCP Bridge 開銷** | 需啟動與維護 In-Process Streamable HTTP MCP Server | 不啟用 (`mcpServers: []`) |
-   | **適用場景** | 完整互動開發、需要 `agy` 原生工具與 MCP 橋接 | 需由 Harni 完全掌控工具沙箱、或輕量無工具／純推理請求 |
-
-   - **模式優先順序與內部最佳化**：若模型 ID 帶有 `:acp` 後綴則強制使用 `acp` 模式；否則依序讀取請求參數 `antigravityMode` → 資料庫設定 → 環境變數 → 預設 `'acp'`（認證設定中的 `agy_mode` / `mode` 為 `'direct'` 時亦會觸發）。Harni 內部輕量快速呼叫（`__fast_llm_*`）則會自動採用 `direct` 模式以省去 MCP Bridge 開銷。
+2. 支援透過 Google OAuth 官方帳號授權登入，並統一採用 **ACP 模式 (`agy acp`)**：
+   - 透過本機 Antigravity CLI 搭配內建 `HarniAcpMcpBridge`（In-Process Streamable HTTP MCP Bridge），以原生 ACP / MCP Tool Schema 橋接 Harni 工具集、Mission Control 與子代理人調度，並結合 `agy` 原生工具執行與互動審批。
+   - 在 **Ask 唯讀模式**、**Strict Orchestration** 或**唯讀子代理人**情境下，Harni 會強制啟用 ACP 互動權限審批並自動拒絕寫入／執行類原生工具，確保唯讀護欄生效。
 3. **即時配額池監控 (`AntigravityQuotaPool`)**：設定面板與狀態列即時顯示各模型群組的剩餘配額百分比與重置時間倒數。
 
 ### 使用 Claude 訂閱登入 (Pro / Max)

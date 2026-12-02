@@ -64,6 +64,39 @@ export function resolveCanonicalToolName(rawName: string): string {
   );
 }
 
+/**
+ * Canonical tool names considered mutating/destructive when enforcing read-only
+ * native ACP tool guards (Ask mode, strict orchestration, or read-only subagents).
+ */
+export const NATIVE_MUTATING_TOOL_NAMES: ReadonlySet<string> = new Set([
+  'write_file',
+  'edit_file',
+  'run_command',
+  'delete_file',
+  'remove_file',
+  'move_file',
+  'rename_file',
+  'apply_patch',
+  'notebook_edit',
+  'multi_edit',
+  'write_notebook',
+  'schedule',
+  'define_subagent',
+  'swarm',
+  'swarm_wait',
+  'memory_save',
+  'memory_forget',
+]);
+
+/**
+ * Returns true if the given raw native ACP tool name resolves to a mutating tool.
+ */
+export function isMutatingNativeTool(rawName: string): boolean {
+  if (!rawName) return false;
+  const canonical = resolveCanonicalToolName(rawName).toLowerCase();
+  return NATIVE_MUTATING_TOOL_NAMES.has(canonical);
+}
+
 function firstDefined<T = unknown>(
   obj: Record<string, unknown>,
   keys: string[],

@@ -52,6 +52,7 @@ function sanitizeModelTierMap(
 }
 
 export class WebSocketHandler {
+  private static loggedLegacyDirectModeWarning = false;
   private clients = new Set<WebSocket>();
   private clientWorkspaceRoots = new Map<WebSocket, string>();
   private sessionWorkspaceRoots = new Map<string, string>();
@@ -427,8 +428,13 @@ export class WebSocketHandler {
 
         const dbAgyMode = this.dbService ? this.dbService.getSetting('antigravity_bridge_mode') : undefined;
         const envAgyMode = process.env.ANTIGRAVITY_AGY_MODE || process.env.ANTIGRAVITY_EXECUTION_MODE;
-        const rawAgyMode = String(msg.payload.antigravityMode || dbAgyMode || envAgyMode || 'acp').toLowerCase();
-        const antigravityMode: 'acp' | 'direct' = rawAgyMode === 'direct' ? 'direct' : 'acp';
+        const legacyRawAgyMode = String(msg.payload.antigravityMode || dbAgyMode || envAgyMode || '').toLowerCase();
+        if (legacyRawAgyMode === 'direct' && !WebSocketHandler.loggedLegacyDirectModeWarning) {
+          WebSocketHandler.loggedLegacyDirectModeWarning = true;
+          console.warn(
+            '[WS] Antigravity "direct" execution mode is deprecated and ignored; running in ACP mode.',
+          );
+        }
 
         let effectiveModelTierMap = sanitizeModelTierMap(modelTierMap);
         if (effectiveModelTierMap === undefined && provider && this.dbService) {
@@ -474,7 +480,6 @@ export class WebSocketHandler {
             baseURL: effectiveBaseURL,
             autoApprove,
             thinkingDepth,
-            antigravityMode,
             contextFiles,
             workspaceRoot: effectiveWorkspaceRoot,
             history,

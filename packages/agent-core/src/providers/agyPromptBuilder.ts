@@ -3,8 +3,8 @@ import type { ChatMessage, ToolDefinition } from '@harni/types';
 
 /**
  * Built-in Harni tools that overlap with Antigravity CLI (`agy`) native ACP tools.
- * When `toolPolicy === 'allow'`, `agy` executes its own native file/terminal tools
- * via ACP, so these overlapping definitions are omitted from the text function list.
+ * In ACP mode, `agy` executes its own native file/terminal tools directly,
+ * while non-overlapping Harni/MCP tools are bridged via HarniAcpMcpBridge.
  */
 export const AGY_BUILTIN_OVERLAP_TOOLS = new Set([
   'read_file',
@@ -46,7 +46,6 @@ export function buildAgyPromptParts(
   messages: ChatMessage[],
   systemPrompt: string,
   tools: ToolDefinition[],
-  toolPolicy: 'allow' | 'deny' = 'allow',
   options?: BuildAgyPromptOptions,
 ): { preamble: string; turns: string[] } {
   const sections: string[] = [];
@@ -55,78 +54,47 @@ export function buildAgyPromptParts(
     sections.push(trimmedSystem);
   }
 
-  let effectiveTools: ToolDefinition[];
-  if (toolPolicy === 'allow') {
-    if (!trimmedSystem.includes('[ACP_SYNC_EXECUTION_RULE]')) {
-      sections.push(ACP_SYNC_EXECUTION_RULE.trim());
-    }
-    sections.push(
-      '## Operating mode (ACP Synchronous Execution)\n' +
-        'You are running inside an ACP session with native tool execution enabled. ' +
-        'When running builds, tests, or checks via `run_command`, set `WaitMsBeforeAsync` to `10000` so commands wait synchronously whenever possible. ' +
-        'Never end your turn early with an interim status update while background tasks are still running; inspect output via `manage_task` and complete all requested edits before finishing.',
+  if (!trimmedSystem.includes('[ACP_SYNC_EXECUTION_RULE]')) {
+    sections.push(ACP_SYNC_EXECUTION_RULE.trim());
+  }
+  sections.push(
+    '## Operating mode (ACP Synchronous Execution)\n' +
+      'You are running inside an ACP session with native tool execution enabled. ' +
+      'When running builds, tests, or checks via `run_command`, set `WaitMsBeforeAsync` to `10000` so commands wait synchronously whenever possible. ' +
+      'Never end your turn early with an interim status update while background tasks are still running; inspect output via `manage_task` and complete all requested edits before finishing.',
+  );
+
+  const nonOverlapTools = tools.filter((t) => !AGY_BUILTIN_OVERLAP_TOOLS.has(t.name));
+
+  if (options?.acpMcpServerName) {
+    const bridgedSet = options.acpMcpToolNames
+      ? new Set(options.acpMcpToolNames)
+      : null;
+    const bridgedTools = nonOverlapTools.filter(
+      (t) => !bridgedSet || bridgedSet.has(t.name),
     );
-    effectiveTools = tools.filter((t) => !AGY_BUILTIN_OVERLAP_TOOLS.has(t.name));
-
-    if (options?.acpMcpServerName) {
-      const bridgedSet = options.acpMcpToolNames
-        ? new Set(options.acpMcpToolNames)
-        : null;
-      const bridgedTools = effectiveTools.filter(
-        (t) => !bridgedSet || bridgedSet.has(t.name),
-      );
-      if (bridgedTools.length > 0) {
-        const bridgedNames = new Set(bridgedTools.map((t) => t.name));
-        effectiveTools = effectiveTools.filter((t) => !bridgedNames.has(t.name));
-
-        if (!trimmedSystem.includes(ACP_HARNI_ORCHESTRATION_RULE_TAG)) {
-          const serverName = options.acpMcpServerName;
-          const mappingLines = bridgedTools.map(
-            (t) => `- \`${t.name}\` -> \`mcp_${serverName}_${t.name}\``,
-          );
-          sections.push(
-            `${ACP_HARNI_ORCHESTRATION_RULE_TAG} Harni Orchestration & Tool Bridge:\n` +
-              `The following Harni tools are bridged via native MCP server \`${serverName}\`:\n` +
-              `${mappingLines.join('\n')}\n\n` +
-              `Rules:\n` +
-              `- You MUST call the \`mcp_${serverName}_*\` native MCP tools listed above for these capabilities.\n` +
-              `- NEVER call CLI built-in \`invoke_subagent\`, \`define_subagent\`, \`manage_subagents\`, \`send_message\`, \`swarm\`, \`schedule\`, or \`ask_question\` (the CLI built-in versions bypass Harni Mission Control, \`modelTierMap\`, and worktree isolation).\n` +
-              `- NEVER emit text-formatted \`Calling tool ...\` lines for bridged tools.`,
-          );
-        }
+    if (bridgedTools.length > 0) {
+      if (!trimmedSystem.includes(ACP_HARNI_ORCHESTRATION_RULE_TAG)) {
+        const serverName = options.acpMcpServerName;
+        const mappingLines = bridgedTools.map(
+          (t) => `- \`${t.name}\` -> \`mcp_${serverName}_${t.name}\``,
+        );
+        sections.push(
+          `${ACP_HARNI_ORCHESTRATION_RULE_TAG} Harni Orchestration & Tool Bridge:\n` +
+            `The following Harni tools are bridged via native MCP server \`${serverName}\`:\n` +
+            `${mappingLines.join('\n')}\n\n` +
+            `Rules:\n` +
+            `- You MUST call the \`mcp_${serverName}_*\` native MCP tools listed above for these capabilities.\n` +
+            `- NEVER call CLI built-in \`invoke_subagent\`, \`define_subagent\`, \`manage_subagents\`, \`send_message\`, \`swarm\`, \`schedule\`, or \`ask_question\` (the CLI built-in versions bypass Harni Mission Control, \`modelTierMap\`, and worktree isolation).\n` +
+            `- NEVER emit text-formatted \`Calling tool ...\` lines for bridged tools.`,
+        );
       }
     }
-
-    if (options?.disableSubagents === true) {
-      sections.push(
-        '[ACP_SUBAGENT_DISABLED] Subagent orchestration is disabled in this context. NEVER call CLI built-in `invoke_subagent`, `define_subagent`, `manage_subagents`, or `swarm`.',
-      );
-    }
-  } else {
-    if (tools.length > 0) {
-      sections.push(
-        '## Operating mode\n' +
-          'Do NOT invoke built-in native tools directly. Instead, emit a text tool invocation line using the exact format `Calling tool \\`<name>\\` with arguments: {...}` for the functions listed under `## Available functions`.',
-      );
-    } else {
-      sections.push(
-        '## Operating mode\n' +
-          'Respond in plain text conversation only without calling any tools.',
-      );
-    }
-    effectiveTools = tools;
   }
 
-  if (effectiveTools.length > 0) {
-    const toolBlocks = effectiveTools.map((t) => {
-      const schema = JSON.stringify(t.parameters);
-      return `### ${t.name}\n${t.description}\nParameters: ${schema}`;
-    });
+  if (options?.disableSubagents === true) {
     sections.push(
-      '## Available functions\n' +
-        'To call one of these functions, output:\n' +
-        'Calling tool `<name>` with arguments: {"key": "value"}\n\n' +
-        toolBlocks.join('\n\n'),
+      '[ACP_SUBAGENT_DISABLED] Subagent orchestration is disabled in this context. NEVER call CLI built-in `invoke_subagent`, `define_subagent`, `manage_subagents`, or `swarm`.',
     );
   }
 
