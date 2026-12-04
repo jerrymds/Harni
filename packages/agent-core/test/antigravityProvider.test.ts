@@ -2496,4 +2496,242 @@ describe('Harni ACP MCP Bridge & Subagent Orchestration Integration', () => {
       await fs.rm(tmpWorkspace, { recursive: true, force: true });
     }
   });
+
+  describe('AgyAcpSessionPool TOCTOU concurrency safety', () => {
+    it('deduplicates concurrent getOrCreateSession calls for the same key and spawns only one process', async () => {
+      const pool = new AgyAcpSessionPool();
+      const pendingInits: Array<() => void> = [];
+      const records: MockSpawnRecord[] = [];
+
+      const spawnFn = vi.fn((command: string, args: string[] = [], options: Record<string, unknown> = {}) => {
+        const proc = new EventEmitter() as MockSpawnRecord['proc'];
+        proc.stdin = new PassThrough();
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        proc.kill = vi.fn(() => {
+          proc.emit('exit', 0);
+          proc.emit('close', 0);
+          return true;
+        });
+
+        const record: MockSpawnRecord = {
+          command,
+          args: [...args],
+          options,
+          requests: [],
+          proc,
+        };
+        records.push(record);
+
+        let stdinBuf = '';
+        proc.stdin.on('data', (chunk: Buffer | string) => {
+          stdinBuf += chunk.toString();
+          const lines = stdinBuf.split(/\r?\n/);
+          stdinBuf = lines.pop() ?? '';
+          for (const rawLine of lines) {
+            const trimmed = rawLine.trim();
+            if (!trimmed) continue;
+            const msg = JSON.parse(trimmed);
+            record.requests.push(msg);
+            if (msg.method === 'initialize') {
+              pendingInits.push(() => {
+                proc.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } }) + '\n');
+              });
+            } else if (msg.method === 'session/new') {
+              proc.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'acp_concurrent_1' } }) + '\n');
+            }
+          }
+        });
+
+        return proc as unknown as ChildProcess;
+      }) as unknown as typeof nodeSpawn;
+
+      try {
+        const opts = {
+          agyPath: 'agy',
+          spawnFn,
+          sessionId: 'sess_toctou',
+          workspaceDir: process.cwd(),
+        };
+
+        const p1 = pool.getOrCreateSession('same_key', opts);
+        const p2 = pool.getOrCreateSession('same_key', opts);
+
+        await vi.waitFor(() => {
+          expect(pendingInits.length).toBe(1);
+        });
+
+        // Release the stalled initialize handshake
+        pendingInits[0]!();
+
+        const [res1, res2] = await Promise.all([p1, p2]);
+        expect(records).toHaveLength(1);
+        expect(res1.isNew).toBe(true);
+        expect(res2.isNew).toBe(false);
+        expect(res1.session).toBe(res2.session);
+      } finally {
+        await pool.shutdown();
+      }
+    });
+
+    it('recovers cleanly when the first concurrent start fails and lets the second caller create a fresh session', async () => {
+      const pool = new AgyAcpSessionPool();
+      let spawnCount = 0;
+      let rejectFirstInit: (() => void) | null = null;
+
+      const spawnFn = vi.fn((_command: string, _args: string[] = [], _options: Record<string, unknown> = {}) => {
+        spawnCount++;
+        const currentSpawn = spawnCount;
+        const proc = new EventEmitter() as MockSpawnRecord['proc'];
+        proc.stdin = new PassThrough();
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        proc.kill = vi.fn(() => {
+          proc.emit('exit', 0);
+          proc.emit('close', 0);
+          return true;
+        });
+
+        let stdinBuf = '';
+        proc.stdin.on('data', (chunk: Buffer | string) => {
+          stdinBuf += chunk.toString();
+          const lines = stdinBuf.split(/\r?\n/);
+          stdinBuf = lines.pop() ?? '';
+          for (const rawLine of lines) {
+            const trimmed = rawLine.trim();
+            if (!trimmed) continue;
+            const msg = JSON.parse(trimmed);
+            if (msg.method === 'initialize') {
+              if (currentSpawn === 1) {
+                rejectFirstInit = () => {
+                  proc.stdout.write(
+                    JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'init failed' } }) + '\n',
+                  );
+                };
+              } else {
+                proc.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } }) + '\n');
+              }
+            } else if (msg.method === 'session/new') {
+              proc.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { sessionId: `acp_${currentSpawn}` } }) + '\n');
+            }
+          }
+        });
+
+        return proc as unknown as ChildProcess;
+      }) as unknown as typeof nodeSpawn;
+
+      try {
+        const opts = {
+          agyPath: 'agy',
+          spawnFn,
+          sessionId: 'sess_recover',
+          workspaceDir: process.cwd(),
+        };
+
+        const p1 = pool.getOrCreateSession('recover_key', opts);
+        const p2 = pool.getOrCreateSession('recover_key', opts);
+
+        await vi.waitFor(() => {
+          expect(rejectFirstInit).not.toBeNull();
+        });
+
+        rejectFirstInit!();
+
+        await expect(p1).rejects.toThrow(/init failed/);
+        const res2 = await p2;
+        expect(res2.isNew).toBe(true);
+        expect(res2.session.acpSessionId).toBe('acp_2');
+        expect(spawnCount).toBe(2);
+      } finally {
+        await pool.shutdown();
+      }
+    });
+
+    it('closes mismatched in-flight session instead of leaking orphan processes when concurrent options differ', async () => {
+      const pool = new AgyAcpSessionPool();
+      const wsA = await fs.mkdtemp(path.join(os.tmpdir(), 'harni-toctou-a-'));
+      const wsB = await fs.mkdtemp(path.join(os.tmpdir(), 'harni-toctou-b-'));
+      const pendingInits: Array<() => void> = [];
+      const records: MockSpawnRecord[] = [];
+
+      const spawnFn = vi.fn((command: string, args: string[] = [], options: Record<string, unknown> = {}) => {
+        const proc = new EventEmitter() as MockSpawnRecord['proc'];
+        proc.stdin = new PassThrough();
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        proc.kill = vi.fn(() => {
+          proc.emit('exit', 0);
+          proc.emit('close', 0);
+          return true;
+        });
+
+        const record: MockSpawnRecord = {
+          command,
+          args: [...args],
+          options,
+          requests: [],
+          proc,
+        };
+        records.push(record);
+
+        let stdinBuf = '';
+        proc.stdin.on('data', (chunk: Buffer | string) => {
+          stdinBuf += chunk.toString();
+          const lines = stdinBuf.split(/\r?\n/);
+          stdinBuf = lines.pop() ?? '';
+          for (const rawLine of lines) {
+            const trimmed = rawLine.trim();
+            if (!trimmed) continue;
+            const msg = JSON.parse(trimmed);
+            record.requests.push(msg);
+            if (msg.method === 'initialize') {
+              if (records.length === 1) {
+                pendingInits.push(() => {
+                  proc.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } }) + '\n');
+                });
+              } else {
+                proc.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } }) + '\n');
+              }
+            } else if (msg.method === 'session/new') {
+              proc.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { sessionId: `acp_${records.length}` } }) + '\n');
+            }
+          }
+        });
+
+        return proc as unknown as ChildProcess;
+      }) as unknown as typeof nodeSpawn;
+
+      try {
+        const p1 = pool.getOrCreateSession('mismatch_key', {
+          agyPath: 'agy',
+          spawnFn,
+          sessionId: 'sess_m',
+          workspaceDir: wsA,
+        });
+        const p2 = pool.getOrCreateSession('mismatch_key', {
+          agyPath: 'agy',
+          spawnFn,
+          sessionId: 'sess_m',
+          workspaceDir: wsB,
+        });
+
+        await vi.waitFor(() => {
+          expect(pendingInits.length).toBe(1);
+        });
+        pendingInits[0]!();
+
+        const [res1, res2] = await Promise.all([p1, p2]);
+        expect(res1.isNew).toBe(true);
+        expect(res2.isNew).toBe(true);
+        expect(res1.session).not.toBe(res2.session);
+        // First session was properly closed before being replaced
+        expect(res1.session.isAlive).toBe(false);
+        expect(res2.session.isAlive).toBe(true);
+      } finally {
+        await pool.shutdown();
+        await fs.rm(wsA, { recursive: true, force: true });
+        await fs.rm(wsB, { recursive: true, force: true });
+      }
+    });
+  });
 });

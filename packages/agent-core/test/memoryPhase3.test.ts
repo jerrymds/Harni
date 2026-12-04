@@ -174,6 +174,12 @@ describe('Phase 3 Core Memory Features', () => {
         .get() as Record<string, unknown> | undefined;
       expect(embTable?.name).toBe('memory_embeddings');
 
+      const embIndex = store
+        .getDatabase()
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_memory_embeddings_model_dim'")
+        .get() as Record<string, unknown> | undefined;
+      expect(embIndex?.name).toBe('idx_memory_embeddings_model_dim');
+
       const migrated = store.getById('p2_mem_1');
       expect(migrated).not.toBeNull();
       expect(migrated?.stale).toBe(false);
@@ -513,6 +519,32 @@ describe('Phase 3 Core Memory Features', () => {
       expect(await disabledClient.embedText('anything')).toBeNull();
 
       memoryService.close();
+    });
+
+    it('aborts embedBatch immediately on HTTP 401/403/404 without falling back to sequential embedText', async () => {
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const baseConfig: MemoryEmbeddingConfig = {
+        enabled: true,
+        provider: 'openai',
+        baseURL: 'https://api.example.com/v1',
+        model: 'text-embedding-3-small',
+        apiKey: 'bad-key',
+      };
+
+      for (const status of [401, 403, 404]) {
+        const fetchMock = vi.fn(async () => new Response('Error', { status }));
+        const client = new MemoryEmbeddingClient(baseConfig, fetchMock as typeof fetch);
+
+        // 18 items (> BATCH_SIZE of 16) should still call fetch only once and return all nulls
+        const texts = Array.from({ length: 18 }, (_, i) => `memory text ${i}`);
+        const vectors = await client.embedBatch(texts);
+
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(vectors).toHaveLength(18);
+        expect(vectors.every((v) => v === null)).toBe(true);
+      }
+
+      expect(warnSpy).toHaveBeenCalled();
     });
   });
 

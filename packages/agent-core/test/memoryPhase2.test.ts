@@ -199,6 +199,16 @@ describe('Phase 2 Core Memory Reflection, SQLite Migration & Pre-Compaction Flus
           title: 'Run vitest tests',
           content: 'Run pnpm test:core for agent-core.',
           tags: ['vitest'],
+          pinned: false,
+        });
+
+        const existingPinnedForUpdate = memoryService.saveMemory({
+          scope: 'workspace',
+          workspaceRoot: ws,
+          category: 'procedural',
+          title: 'Pinned Vitest Policy',
+          content: 'Always run full suite before release.',
+          tags: ['release'],
           pinned: true,
         });
 
@@ -209,6 +219,16 @@ describe('Phase 2 Core Memory Reflection, SQLite Migration & Pre-Compaction Flus
           title: 'ESM relative imports',
           content: 'Use .js extension on relative imports.',
           tags: ['esm'],
+        });
+
+        const existingPinnedForMerge = memoryService.saveMemory({
+          scope: 'workspace',
+          workspaceRoot: ws,
+          category: 'pitfall',
+          title: 'Pinned Import Rule',
+          content: 'Never omit .js extensions.',
+          tags: ['esm-pinned'],
+          pinned: true,
         });
 
         const existingUnpinnedSupersede = memoryService.saveMemory({
@@ -292,7 +312,7 @@ describe('Phase 2 Core Memory Reflection, SQLite Migration & Pre-Compaction Flus
         expect(run1.learnedMemories[0]?.scope).toBe('global');
         expect(run1.learnedMemories[0]?.source).toBe('reflection');
 
-        // 2. Test consolidateCandidates directly for UPDATE (preserves pinned), MERGE, SUPERSEDE (unpinned & pinned)
+        // 2. Test consolidateCandidates directly for UPDATE, MERGE (with empty mergedTags fallback), SUPERSEDE, and pinned guardrails
         const candidates: ReflectionCandidate[] = [
           {
             scope: 'workspace',
@@ -305,12 +325,30 @@ describe('Phase 2 Core Memory Reflection, SQLite Migration & Pre-Compaction Flus
           },
           {
             scope: 'workspace',
+            category: 'procedural',
+            title: 'Pinned Vitest Policy',
+            content: 'Also run lint checks.',
+            tags: ['lint'],
+            relatedFiles: [],
+            confidence: 0.9,
+          },
+          {
+            scope: 'workspace',
             category: 'pitfall',
             title: 'ESM relative imports in tests',
             content: 'Use .js extensions on relative TS imports in packages.',
             tags: ['typescript'],
             relatedFiles: ['tsconfig.base.json'],
             confidence: 0.91,
+          },
+          {
+            scope: 'workspace',
+            category: 'pitfall',
+            title: 'Pinned Import Rule',
+            content: 'Use .js in tests too.',
+            tags: ['tests'],
+            relatedFiles: [],
+            confidence: 0.9,
           },
           {
             scope: 'workspace',
@@ -324,7 +362,7 @@ describe('Phase 2 Core Memory Reflection, SQLite Migration & Pre-Compaction Flus
           {
             scope: 'workspace',
             category: 'decision',
-            title: 'Alternative Auth Strategy',
+            title: 'Pinned Auth Strategy',
             content: 'Switch auth to session cookies.',
             tags: ['auth'],
             relatedFiles: [],
@@ -338,6 +376,14 @@ describe('Phase 2 Core Memory Reflection, SQLite Migration & Pre-Compaction Flus
             targetId: existingForUpdate.id,
             mergedTitle: 'Run vitest tests & typecheck',
             mergedContent: 'Run pnpm test:core and pnpm typecheck before finishing.',
+            mergedTags: [],
+            mergedRelatedFiles: [],
+          }),
+          JSON.stringify({
+            decision: 'UPDATE',
+            targetId: existingPinnedForUpdate.id,
+            mergedTitle: 'Pinned Vitest Policy',
+            mergedContent: 'Attempted update on pinned memory.',
           }),
           JSON.stringify({
             decision: 'MERGE',
@@ -346,6 +392,12 @@ describe('Phase 2 Core Memory Reflection, SQLite Migration & Pre-Compaction Flus
             mergedContent: 'Always use .js extensions on relative imports across packages.',
             mergedTags: ['esm', 'typescript'],
             mergedRelatedFiles: ['tsconfig.base.json'],
+          }),
+          JSON.stringify({
+            decision: 'MERGE',
+            targetId: existingPinnedForMerge.id,
+            mergedTitle: 'Pinned Import Rule',
+            mergedContent: 'Attempted merge on pinned memory.',
           }),
           JSON.stringify({
             decision: 'SUPERSEDE',
@@ -367,12 +419,21 @@ describe('Phase 2 Core Memory Reflection, SQLite Migration & Pre-Compaction Flus
         expect(consolidated.summary.updatedCount).toBe(1);
         expect(consolidated.summary.mergedCount).toBe(1);
         expect(consolidated.summary.supersededCount).toBe(1);
-        expect(consolidated.summary.addedCount).toBe(1); // pinned supersede converted to ADD!
+        expect(consolidated.summary.addedCount).toBe(3); // pinned UPDATE, MERGE, SUPERSEDE converted to ADD!
 
-        // UPDATE preserved pinned = true
+        // Unpinned UPDATE updated title and preserved target+candidate tags/files when LLM returned []
         const updatedItem = memoryService.getMemory(existingForUpdate.id);
-        expect(updatedItem?.pinned).toBe(true);
         expect(updatedItem?.title).toBe('Run vitest tests & typecheck');
+        expect(updatedItem?.tags).toEqual(['vitest', 'typecheck']);
+        expect(updatedItem?.relatedFiles).toEqual(['package.json']);
+
+        // Pinned UPDATE & MERGE left pinned memories completely untouched and added independent rows
+        expect(memoryService.getMemory(existingPinnedForUpdate.id)?.content).toBe(
+          'Always run full suite before release.',
+        );
+        expect(memoryService.getMemory(existingPinnedForMerge.id)?.content).toBe(
+          'Never omit .js extensions.',
+        );
 
         // MERGE merged content & tags
         const mergedItem = memoryService.getMemory(existingForMerge.id);
@@ -384,12 +445,12 @@ describe('Phase 2 Core Memory Reflection, SQLite Migration & Pre-Compaction Flus
         expect(supersededItem?.title).toBe('Modern State Library');
         expect(supersededItem?.content).toBe('Use Zustand instead of Redux.');
 
-        // Pinned SUPERSEDE left pinned memory completely untouched and added a new row
+        // Pinned SUPERSEDE left pinned memory completely untouched even with identical title and added a new row
         const untouchedPinned = memoryService.getMemory(existingPinnedSupersede.id);
         expect(untouchedPinned?.title).toBe('Pinned Auth Strategy');
         expect(untouchedPinned?.content).toBe('Always keep pinned OAuth flow intact.');
         const newCookieMem = memoryService.searchMemories({
-          query: 'Alternative Auth Strategy',
+          query: 'session cookies',
           scope: 'workspace',
           workspaceRoot: ws,
         });

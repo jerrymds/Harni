@@ -94,4 +94,17 @@ describe('QuestionCard Component', () => {
 
     expect(onSubmit).toHaveBeenCalledWith('call_q_1', [], 'MobX');
   });
+
+  it('does not trigger onSubmit when pressing Enter with empty or whitespace input and no selected options', () => {
+    const onSubmit = vi.fn();
+    render(<QuestionCard prompt={singleSelectPrompt} onSubmit={onSubmit} />);
+
+    const input = screen.getByPlaceholderText(/請輸入其他補充或特定要求/);
+    fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' });
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    fireEvent.change(input, { target: { value: '   ' } });
+    fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' });
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
 });

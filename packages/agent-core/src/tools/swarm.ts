@@ -290,19 +290,27 @@ export class SwarmTool extends BaseTool<SwarmToolParams> {
           output: 'Parameter "message" is required for action="post".',
         };
       }
-      const posted = board.postMessage({
-        sessionId,
-        sender,
-        senderSubagentId: context.agentAlias ? context.taskId : undefined,
-        content: content.trim(),
-        channel: params.channel,
-        kind: params.kind,
-      });
-      return {
-        toolCallId: '',
-        output: JSON.stringify(posted, null, 2),
-        summary: `Posted #${posted.seq} to #${posted.channel} (${posted.mentions.length} mention(s))`,
-      };
+      try {
+        const posted = board.postMessage({
+          sessionId,
+          sender,
+          senderSubagentId: context.agentAlias ? context.taskId : undefined,
+          content: content.trim(),
+          channel: params.channel,
+          kind: params.kind,
+        });
+        return {
+          toolCallId: '',
+          output: JSON.stringify(posted, null, 2),
+          summary: `Posted #${posted.seq} to #${posted.channel} (${posted.mentions.length} mention(s))`,
+        };
+      } catch (err: unknown) {
+        return {
+          toolCallId: '',
+          isError: true,
+          output: err instanceof Error ? err.message : String(err),
+        };
+      }
     }
 
     if (params.action === 'kill') {
@@ -503,12 +511,27 @@ export class SwarmTool extends BaseTool<SwarmToolParams> {
           params.name && params.channel && params.name.trim() !== params.channel.trim()
             ? params.name.trim()
             : sender;
-        const ch = board.subscribeChannel(sessionId, channelName, targetMember);
-        return {
-          toolCallId: '',
-          output: JSON.stringify(ch, null, 2),
-          summary: `Subscribed ${targetMember} to #${ch.name}`,
-        };
+        if (context.agentAlias && targetMember.toLowerCase() !== sender.toLowerCase()) {
+          return {
+            toolCallId: '',
+            isError: true,
+            output: `Permission denied: worker '${context.agentAlias}' can only subscribe itself, not '${targetMember}'.`,
+          };
+        }
+        try {
+          const ch = board.subscribeChannel(sessionId, channelName, targetMember);
+          return {
+            toolCallId: '',
+            output: JSON.stringify(ch, null, 2),
+            summary: `Subscribed ${targetMember} to #${ch.name}`,
+          };
+        } catch (err: unknown) {
+          return {
+            toolCallId: '',
+            isError: true,
+            output: err instanceof Error ? err.message : String(err),
+          };
+        }
       }
 
       if (op === 'unsubscribe') {
@@ -516,6 +539,13 @@ export class SwarmTool extends BaseTool<SwarmToolParams> {
           params.name && params.channel && params.name.trim() !== params.channel.trim()
             ? params.name.trim()
             : sender;
+        if (context.agentAlias && targetMember.toLowerCase() !== sender.toLowerCase()) {
+          return {
+            toolCallId: '',
+            isError: true,
+            output: `Permission denied: worker '${context.agentAlias}' can only unsubscribe itself, not '${targetMember}'.`,
+          };
+        }
         const ok = board.unsubscribeChannel(sessionId, channelName, targetMember);
         return {
           toolCallId: '',
@@ -530,6 +560,20 @@ export class SwarmTool extends BaseTool<SwarmToolParams> {
       }
 
       if (op === 'archive') {
+        const existingChannel = board
+          .listChannels(sessionId)
+          .find((c) => c.name.toLowerCase() === channelName.toLowerCase());
+        if (
+          context.agentAlias &&
+          existingChannel &&
+          existingChannel.createdBy.toLowerCase() !== context.agentAlias.toLowerCase()
+        ) {
+          return {
+            toolCallId: '',
+            isError: true,
+            output: `Permission denied: only coordinator or channel creator ('${existingChannel.createdBy}') may archive '#${existingChannel.name}'.`,
+          };
+        }
         const ok = board.archiveChannel(sessionId, channelName);
         if (!ok) {
           return {

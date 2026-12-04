@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, memo } from 'react';
+import React, { useState, useRef, useEffect, useMemo, memo } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
@@ -8,7 +8,10 @@ import {
   Clock,
   Code2,
   Copy,
+  Edit3,
   FileText,
+  GitFork,
+  RotateCcw,
   User,
   X,
 } from 'lucide-react';
@@ -18,11 +21,35 @@ function formatFileSize(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
-import type { ChatMessage } from '@harni/types';
+import type { ChatMessage, CheckpointInfo } from '@harni/types';
 import { ThinkingAccordion } from './ThinkingAccordion.js';
 import { ToolAccordion } from './ToolAccordion.js';
-import { useAgentStore } from '../../store/useAgentStore.js';
+import { MermaidBlock } from './MermaidBlock.js';
+import { useAgentStore, useShallow } from '../../store/useAgentStore.js';
 import { safeUrlTransform } from '../../utils/url.js';
+
+export function isInternalWakeupMessage(msg?: ChatMessage): boolean {
+  if (!msg) return false;
+  return (
+    Boolean(msg.id?.startsWith('msg_wakeup_')) ||
+    Boolean(msg.content?.startsWith('[SYSTEM_NOTIFICATION — Reactive Wakeup]'))
+  );
+}
+
+export function resolveDefaultCheckpointId(
+  sessionCheckpoints: CheckpointInfo[],
+  msgTimestamp: number,
+): string {
+  if (sessionCheckpoints.length === 0) return '';
+  const afterOrAt = sessionCheckpoints
+    .filter((c) => c.createdAt >= msgTimestamp)
+    .sort((a, b) => a.createdAt - b.createdAt);
+  if (afterOrAt[0]) {
+    return afterOrAt[0].id;
+  }
+  const latest = [...sessionCheckpoints].sort((a, b) => b.createdAt - a.createdAt)[0];
+  return latest?.id || '';
+}
 
 export { safeUrlTransform };
 
@@ -82,6 +109,9 @@ export const MarkdownCode: Components['code'] = memo(({ className, children, ...
 
   if (isBlock) {
     const lang = match ? match[1] : 'code';
+    if (lang.toLowerCase() === 'mermaid') {
+      return <MermaidBlock code={codeContent.replace(/\n$/, '')} />;
+    }
     return (
       <div className="my-3 rounded-2xl overflow-hidden border border-ag-border bg-ag-void shadow-soft">
         <div className="flex items-center justify-between px-3.5 py-2 bg-ag-sidebar border-b border-ag-border text-xs font-mono select-none">
@@ -324,6 +354,82 @@ RateLimitCard.displayName = 'RateLimitCard';
 
 export const ChatMessageItem: React.FC<ChatMessageItemProps> = memo(({ msg }) => {
   const [selectedPreviewImage, setSelectedPreviewImage] = useState<string | null>(null);
+  const [isEditing, setIsEditing] = useState(false);
+  const [draftText, setDraftText] = useState(msg.content || '');
+  const [rollbackEnabled, setRollbackEnabled] = useState(false);
+  const [selectedCheckpointId, setSelectedCheckpointId] = useState('');
+  const [isSubmittingEdit, setIsSubmittingEdit] = useState(false);
+
+  const {
+    status,
+    currentSessionId,
+    checkpoints,
+    editAndResendFromMessage,
+    forkSessionFromMessage,
+  } = useAgentStore(
+    useShallow((s) => ({
+      status: s.status,
+      currentSessionId: s.currentSessionId,
+      checkpoints: s.checkpoints,
+      editAndResendFromMessage: s.editAndResendFromMessage,
+      forkSessionFromMessage: s.forkSessionFromMessage,
+    })),
+  );
+
+  const isBusy =
+    status === 'thinking' ||
+    status === 'executing_tool' ||
+    status === 'streaming' ||
+    status === 'testing';
+  const isWakeup = isInternalWakeupMessage(msg);
+
+  const sessionCheckpoints = useMemo(
+    () =>
+      [...(checkpoints || [])]
+        .filter((c) => c.sessionId === currentSessionId)
+        .sort((a, b) => b.createdAt - a.createdAt),
+    [checkpoints, currentSessionId],
+  );
+
+  const handleToggleEdit = () => {
+    if (isEditing) {
+      setIsEditing(false);
+      return;
+    }
+    setDraftText(msg.content || '');
+    setRollbackEnabled(false);
+    setSelectedCheckpointId(resolveDefaultCheckpointId(sessionCheckpoints, msg.timestamp));
+    setIsEditing(true);
+  };
+
+  const handleSaveAndResend = async () => {
+    const trimmed = draftText.trim();
+    if (!trimmed || isBusy || isSubmittingEdit) return;
+    setIsSubmittingEdit(true);
+    try {
+      await editAndResendFromMessage(
+        msg.id,
+        trimmed,
+        rollbackEnabled && selectedCheckpointId
+          ? { rollbackCheckpointId: selectedCheckpointId }
+          : undefined,
+      );
+      setIsEditing(false);
+    } finally {
+      setIsSubmittingEdit(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!selectedPreviewImage) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSelectedPreviewImage(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [selectedPreviewImage]);
 
   const isRateLimit = Boolean(
     msg.rateLimitInfo?.isRateLimit ||
@@ -345,9 +451,35 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = memo(({ msg }) =>
               <span>You</span>
             </div>
             {msg.content && <CopyMessageButton content={msg.content} />}
+            {!isWakeup && (
+              <div className="flex items-center space-x-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100 transition-opacity font-sans">
+                <button
+                  type="button"
+                  data-testid="edit-resend-btn"
+                  disabled={isBusy}
+                  onClick={handleToggleEdit}
+                  className="flex items-center space-x-1 text-[10.5px] text-ag-textMuted hover:text-ag-textPrimary transition-colors cursor-pointer px-1.5 py-0.5 rounded-md hover:bg-ag-sidebar/60 border border-transparent hover:border-ag-border disabled:opacity-40 disabled:cursor-not-allowed"
+                  title="編輯此訊息並重新發送"
+                >
+                  <Edit3 className="h-3 w-3" />
+                  <span>編輯重送</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="fork-session-btn"
+                  disabled={isBusy}
+                  onClick={() => forkSessionFromMessage(msg.id)}
+                  className="flex items-center space-x-1 text-[10.5px] text-ag-textMuted hover:text-ag-textPrimary transition-colors cursor-pointer px-1.5 py-0.5 rounded-md hover:bg-ag-sidebar/60 border border-transparent hover:border-ag-border disabled:opacity-40 disabled:cursor-not-allowed"
+                  title="從此訊息分叉出新對話"
+                >
+                  <GitFork className="h-3 w-3" />
+                  <span>分叉對話</span>
+                </button>
+              </div>
+            )}
           </div>
 
-          <div className="flex flex-col items-end space-y-2 max-w-[85%]">
+          <div className={`flex flex-col items-end space-y-2 max-w-[85%] ${isEditing ? 'w-full' : ''}`}>
             {/* User message attachments (images & files) */}
             {msg.attachments && msg.attachments.length > 0 && (
               <div className="flex flex-wrap justify-end gap-2">
@@ -390,11 +522,76 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = memo(({ msg }) =>
               </div>
             )}
 
-            {/* User message text */}
-            {msg.content && (
-              <div className="rounded-2xl rounded-tr-xs bg-ag-primary px-5 py-3 text-sm text-white shadow-soft whitespace-pre-wrap leading-relaxed select-text w-full">
-                {msg.content}
+            {/* User message text or inline editor */}
+            {isEditing ? (
+              <div
+                data-testid="edit-resend-form"
+                className="w-full rounded-2xl border border-ag-primary/40 bg-ag-panel p-3.5 shadow-soft space-y-2.5"
+              >
+                <textarea
+                  data-testid="edit-resend-textarea"
+                  aria-label="編輯訊息內容"
+                  value={draftText}
+                  onChange={(e) => setDraftText(e.target.value)}
+                  rows={3}
+                  className="w-full resize-y rounded-xl border border-ag-border bg-ag-bg px-3 py-2 text-sm text-ag-textPrimary placeholder:text-ag-textMuted focus:border-ag-primary focus:outline-none focus:ring-1 focus:ring-ag-primary"
+                />
+
+                {sessionCheckpoints.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-ag-textSecondary">
+                    <label className="flex items-center space-x-1.5 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={rollbackEnabled}
+                        onChange={(e) => setRollbackEnabled(e.target.checked)}
+                        className="rounded border-ag-border text-ag-primary focus:ring-ag-primary cursor-pointer"
+                      />
+                      <RotateCcw className="h-3 w-3 text-amber-500" />
+                      <span>同時還原程式碼至快照</span>
+                    </label>
+                    <select
+                      aria-label="選擇還原快照"
+                      data-testid="edit-rollback-select"
+                      value={selectedCheckpointId}
+                      onChange={(e) => setSelectedCheckpointId(e.target.value)}
+                      disabled={!rollbackEnabled}
+                      className="max-w-xs rounded-lg border border-ag-border bg-ag-bg px-2 py-1 text-[11px] text-ag-textPrimary focus:border-ag-primary focus:outline-none disabled:opacity-50"
+                    >
+                      {sessionCheckpoints.map((ckpt) => (
+                        <option key={ckpt.id} value={ckpt.id}>
+                          {(ckpt.description || '任務快照').slice(0, 40)}
+                          {ckpt.commitHash ? ` (${ckpt.commitHash.slice(0, 7)})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-end space-x-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsEditing(false)}
+                    disabled={isSubmittingEdit}
+                    className="px-3 py-1 rounded-lg border border-ag-border bg-ag-sidebar/60 text-xs text-ag-textSecondary hover:text-ag-textPrimary hover:bg-ag-sidebar transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveAndResend()}
+                    disabled={!draftText.trim() || isBusy || isSubmittingEdit}
+                    className="px-3 py-1 rounded-lg bg-ag-primary text-xs font-medium text-white hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    儲存並重送
+                  </button>
+                </div>
               </div>
+            ) : (
+              msg.content && (
+                <div className="rounded-2xl rounded-tr-xs bg-ag-primary px-5 py-3 text-sm text-white shadow-soft whitespace-pre-wrap leading-relaxed select-text w-full">
+                  {msg.content}
+                </div>
+              )
             )}
           </div>
         </div>
@@ -442,6 +639,9 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = memo(({ msg }) =>
       {/* Lightbox Image Preview Modal */}
       {selectedPreviewImage && (
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="圖片預覽"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 animate-in fade-in duration-150"
           onClick={() => setSelectedPreviewImage(null)}
         >
@@ -454,6 +654,7 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = memo(({ msg }) =>
               onClick={() => setSelectedPreviewImage(null)}
               className="absolute top-4 right-4 z-10 flex h-8 w-8 items-center justify-center rounded-full bg-black/60 hover:bg-black text-white transition-all cursor-pointer shadow-lg"
               title="關閉預覽"
+              aria-label="關閉預覽"
             >
               <X className="h-4 w-4" />
             </button>

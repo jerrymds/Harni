@@ -73,6 +73,8 @@ export class DBService implements SwarmPersistenceAdapter {
     // Enable WAL mode for better concurrency and foreign keys support
     this.db.exec('PRAGMA journal_mode = WAL;');
     this.db.exec('PRAGMA foreign_keys = ON;');
+    this.db.exec('PRAGMA busy_timeout = 5000;');
+    this.db.exec('PRAGMA synchronous = NORMAL;');
 
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS folders (
@@ -184,6 +186,12 @@ export class DBService implements SwarmPersistenceAdapter {
 
       CREATE INDEX IF NOT EXISTS idx_swarm_messages_session_seq ON swarm_messages(session_id, seq ASC);
     `);
+
+    try {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN pinned INTEGER DEFAULT 0;');
+    } catch {
+      // Column already exists
+    }
   }
 
   // --- Folders CRUD ---
@@ -258,12 +266,14 @@ export class DBService implements SwarmPersistenceAdapter {
   }
 
   public deleteFolder(folderId: string, fallbackFolderId?: string): void {
-    if (fallbackFolderId) {
-      const updateStmt = this.db.prepare('UPDATE sessions SET folder_id = ? WHERE folder_id = ?');
-      updateStmt.run(fallbackFolderId, folderId);
-    }
-    const stmt = this.db.prepare('DELETE FROM folders WHERE id = ?');
-    stmt.run(folderId);
+    this.runInTransaction(() => {
+      if (fallbackFolderId) {
+        const updateStmt = this.db.prepare('UPDATE sessions SET folder_id = ? WHERE folder_id = ?');
+        updateStmt.run(fallbackFolderId, folderId);
+      }
+      const stmt = this.db.prepare('DELETE FROM folders WHERE id = ?');
+      stmt.run(folderId);
+    });
   }
 
   // --- Sessions CRUD ---
@@ -271,7 +281,7 @@ export class DBService implements SwarmPersistenceAdapter {
   public getSessions(options: { includeMessages?: boolean } = {}): ChatSession[] {
     const stmt = this.db.prepare(`
       SELECT 
-        s.id, s.folder_id, s.title, s.mode, s.provider, s.model, s.created_at, s.updated_at,
+        s.id, s.folder_id, s.title, s.mode, s.provider, s.model, s.pinned, s.created_at, s.updated_at,
         COUNT(m.id) as message_count
       FROM sessions s
       LEFT JOIN messages m ON s.id = m.session_id
@@ -285,6 +295,7 @@ export class DBService implements SwarmPersistenceAdapter {
       mode: string;
       provider: string | null;
       model: string | null;
+      pinned: number | null;
       created_at: number;
       updated_at: number;
       message_count: number;
@@ -320,6 +331,7 @@ export class DBService implements SwarmPersistenceAdapter {
         mode: normalizeAgentMode(r.mode),
         provider: (r.provider as LLMProviderType) || undefined,
         model: r.model || undefined,
+        pinned: Boolean(r.pinned),
         createdAt: r.created_at,
         updatedAt: r.updated_at,
         messageCount: Number(r.message_count || 0),
@@ -330,7 +342,7 @@ export class DBService implements SwarmPersistenceAdapter {
 
   public getSession(sessionId: string): ChatSession | null {
     const stmt = this.db.prepare(
-      'SELECT id, folder_id, title, mode, provider, model, created_at, updated_at FROM sessions WHERE id = ?',
+      'SELECT id, folder_id, title, mode, provider, model, pinned, created_at, updated_at FROM sessions WHERE id = ?',
     );
     const row = stmt.get(sessionId) as
       | {
@@ -340,6 +352,7 @@ export class DBService implements SwarmPersistenceAdapter {
           mode: string;
           provider: string | null;
           model: string | null;
+          pinned: number | null;
           created_at: number;
           updated_at: number;
         }
@@ -356,6 +369,7 @@ export class DBService implements SwarmPersistenceAdapter {
       mode: normalizeAgentMode(row.mode),
       provider: (row.provider as LLMProviderType) || undefined,
       model: row.model || undefined,
+      pinned: Boolean(row.pinned),
       createdAt: row.created_at,
       updatedAt: row.updated_at,
       messageCount: messages.length,
@@ -364,39 +378,45 @@ export class DBService implements SwarmPersistenceAdapter {
   }
 
   public saveSession(session: ChatSession, saveMessages = true): void {
-    const stmt = this.db.prepare(`
-      INSERT INTO sessions (id, folder_id, title, mode, provider, model, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        folder_id = excluded.folder_id,
-        title = excluded.title,
-        mode = excluded.mode,
-        provider = excluded.provider,
-        model = excluded.model,
-        updated_at = excluded.updated_at;
-    `);
+    this.runInTransaction(() => {
+      const stmt = this.db.prepare(`
+        INSERT INTO sessions (id, folder_id, title, mode, provider, model, pinned, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          folder_id = excluded.folder_id,
+          title = excluded.title,
+          mode = excluded.mode,
+          provider = excluded.provider,
+          model = excluded.model,
+          pinned = excluded.pinned,
+          updated_at = excluded.updated_at;
+      `);
 
-    const now = Date.now();
-    stmt.run(
-      session.id,
-      session.folderId || null,
-      session.title || 'Conversation',
-      normalizeAgentMode(session.mode),
-      session.provider || null,
-      session.model || null,
-      session.createdAt || now,
-      session.updatedAt || now,
-    );
+      const now = Date.now();
+      stmt.run(
+        session.id,
+        session.folderId || null,
+        session.title || 'Conversation',
+        normalizeAgentMode(session.mode),
+        session.provider || null,
+        session.model || null,
+        session.pinned ? 1 : 0,
+        session.createdAt || now,
+        session.updatedAt || now,
+      );
 
-    if (saveMessages && Array.isArray(session.messages)) {
-      this.saveMessages(session.id, session.messages);
-    }
+      if (saveMessages && Array.isArray(session.messages)) {
+        this.saveMessages(session.id, session.messages);
+      }
+    });
   }
 
   public saveSessions(sessions: ChatSession[]): void {
-    for (const session of sessions) {
-      this.saveSession(session, true);
-    }
+    this.runInTransaction(() => {
+      for (const session of sessions) {
+        this.saveSession(session, true);
+      }
+    });
   }
 
   public deleteSession(sessionId: string): void {
@@ -518,34 +538,36 @@ export class DBService implements SwarmPersistenceAdapter {
   }
 
   public appendMessage(sessionId: string, msg: ChatMessage): void {
-    const stmt = this.db.prepare(`
-      INSERT INTO messages (id, session_id, role, content, thinking, tool_calls, tool_call_id, tool_result, timestamp)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        content = excluded.content,
-        thinking = excluded.thinking,
-        tool_calls = excluded.tool_calls,
-        tool_call_id = excluded.tool_call_id,
-        tool_result = excluded.tool_result,
-        timestamp = excluded.timestamp;
-    `);
+    this.runInTransaction(() => {
+      const stmt = this.db.prepare(`
+        INSERT INTO messages (id, session_id, role, content, thinking, tool_calls, tool_call_id, tool_result, timestamp)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          content = excluded.content,
+          thinking = excluded.thinking,
+          tool_calls = excluded.tool_calls,
+          tool_call_id = excluded.tool_call_id,
+          tool_result = excluded.tool_result,
+          timestamp = excluded.timestamp;
+      `);
 
-    stmt.run(
-      msg.id || `msg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-      sessionId,
-      msg.role || 'user',
-      msg.content || '',
-      msg.thinking || null,
-      msg.toolCalls ? JSON.stringify(msg.toolCalls) : null,
-      msg.toolCallId || null,
-      msg.toolResult ? JSON.stringify(msg.toolResult) : null,
-      msg.timestamp || Date.now(),
-    );
+      stmt.run(
+        msg.id || `msg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        sessionId,
+        msg.role || 'user',
+        msg.content || '',
+        msg.thinking || null,
+        msg.toolCalls ? JSON.stringify(msg.toolCalls) : null,
+        msg.toolCallId || null,
+        msg.toolResult ? JSON.stringify(msg.toolResult) : null,
+        msg.timestamp || Date.now(),
+      );
 
-    const updateSessionStmt = this.db.prepare(
-      'UPDATE sessions SET updated_at = ? WHERE id = ?',
-    );
-    updateSessionStmt.run(Date.now(), sessionId);
+      const updateSessionStmt = this.db.prepare(
+        'UPDATE sessions SET updated_at = ? WHERE id = ?',
+      );
+      updateSessionStmt.run(Date.now(), sessionId);
+    });
   }
 
   public clearSessionMessages(sessionId: string): void {
@@ -583,19 +605,21 @@ export class DBService implements SwarmPersistenceAdapter {
   }
 
   public saveSettings(settings: Record<string, string>): void {
-    const stmt = this.db.prepare(`
-      INSERT INTO settings (key, value, updated_at)
-      VALUES (?, ?, ?)
-      ON CONFLICT(key) DO UPDATE SET
-        value = excluded.value,
-        updated_at = excluded.updated_at;
-    `);
-    const now = Date.now();
-    for (const [k, v] of Object.entries(settings)) {
-      if (typeof v === 'string') {
-        stmt.run(k, v, now);
+    this.runInTransaction(() => {
+      const stmt = this.db.prepare(`
+        INSERT INTO settings (key, value, updated_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(key) DO UPDATE SET
+          value = excluded.value,
+          updated_at = excluded.updated_at;
+      `);
+      const now = Date.now();
+      for (const [k, v] of Object.entries(settings)) {
+        if (typeof v === 'string') {
+          stmt.run(k, v, now);
+        }
       }
-    }
+    });
   }
 
   // --- Encrypted Credentials Vault (AES-256-GCM) ---

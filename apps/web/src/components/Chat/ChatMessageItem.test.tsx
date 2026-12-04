@@ -1,11 +1,26 @@
 import React from 'react';
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
-import { ChatMessageItem, safeUrlTransform } from './ChatMessageItem.js';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import type { ChatMessage } from '@harni/types';
 import { useAgentStore } from '../../store/useAgentStore.js';
 
+vi.mock('mermaid', () => ({
+  default: {
+    initialize: vi.fn(),
+    render: vi.fn().mockResolvedValue({ svg: '<svg data-testid="chat-mermaid-svg" />' }),
+  },
+}));
+
+import { ChatMessageItem, safeUrlTransform } from './ChatMessageItem.js';
+
 describe('ChatMessageItem Component', () => {
+  beforeEach(() => {
+    useAgentStore.setState({
+      status: 'idle',
+      currentSessionId: 'sess_msg_test',
+      checkpoints: [],
+    });
+  });
   it('renders user message correctly', () => {
     const userMsg: ChatMessage = {
       id: 'msg_user_1',
@@ -184,10 +199,19 @@ describe('ChatMessageItem Component', () => {
 
     // Click to open preview modal
     fireEvent.click(imgThumbnail);
+    const dialog = screen.getByRole('dialog');
+    expect(dialog).toBeInTheDocument();
+    expect(dialog).toHaveAttribute('aria-modal', 'true');
     expect(screen.getByTitle('關閉預覽')).toBeInTheDocument();
     expect(screen.getByAltText('預覽圖片')).toBeInTheDocument();
 
-    // Close preview modal
+    // Press Escape to close preview modal
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    // Re-open and close via button
+    fireEvent.click(imgThumbnail);
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
     fireEvent.click(screen.getByTitle('關閉預覽'));
     expect(screen.queryByTitle('關閉預覽')).not.toBeInTheDocument();
   });
@@ -273,5 +297,130 @@ describe('ChatMessageItem Component', () => {
     );
     expect(safeUrlTransform('src/App.tsx')).toBe('src/App.tsx');
     expect(safeUrlTransform('#section-1')).toBe('#section-1');
+  });
+
+  it('renders MermaidBlock for mermaid fenced code blocks in assistant messages', async () => {
+    const mermaidMsg: ChatMessage = {
+      id: 'msg_mermaid_1',
+      role: 'assistant',
+      content: 'Here is the flow:\n\n```mermaid\ngraph TD;\nA-->B;\n```',
+      timestamp: Date.now(),
+    };
+
+    render(<ChatMessageItem msg={mermaidMsg} />);
+
+    expect(screen.getByTestId('mermaid-block')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByTestId('chat-mermaid-svg')).toBeInTheDocument();
+    });
+  });
+
+  it('supports edit & resend with optional checkpoint rollback and fork session on user messages', async () => {
+    const editMock = vi.fn().mockResolvedValue(undefined);
+    const forkMock = vi.fn();
+
+    useAgentStore.setState({
+      status: 'idle',
+      currentSessionId: 'sess_msg_test',
+      checkpoints: [
+        {
+          id: 'ckpt_before',
+          sessionId: 'sess_msg_test',
+          createdAt: 1000,
+          description: 'Before msg',
+          commitHash: '1111111',
+          isWorktree: false,
+        },
+        {
+          id: 'ckpt_closest_after',
+          sessionId: 'sess_msg_test',
+          createdAt: 2100,
+          description: 'Closest after msg',
+          commitHash: '2222222',
+          isWorktree: false,
+        },
+        {
+          id: 'ckpt_later',
+          sessionId: 'sess_msg_test',
+          createdAt: 3500,
+          description: 'Much later',
+          commitHash: '3333333',
+          isWorktree: false,
+        },
+      ],
+      editAndResendFromMessage: editMock,
+      forkSessionFromMessage: forkMock,
+    });
+
+    const userMsg: ChatMessage = {
+      id: 'msg_user_edit_1',
+      role: 'user',
+      content: 'Original user prompt',
+      timestamp: 2000,
+    };
+
+    render(<ChatMessageItem msg={userMsg} />);
+
+    // Fork button triggers forkSessionFromMessage
+    fireEvent.click(screen.getByTestId('fork-session-btn'));
+    expect(forkMock).toHaveBeenCalledWith('msg_user_edit_1');
+
+    // Open inline edit
+    fireEvent.click(screen.getByTestId('edit-resend-btn'));
+    const textarea = screen.getByTestId('edit-resend-textarea') as HTMLTextAreaElement;
+    expect(textarea.value).toBe('Original user prompt');
+
+    // Checkpoint select defaults to closest checkpoint at or just after msg.timestamp (ckpt_closest_after)
+    const select = screen.getByTestId('edit-rollback-select') as HTMLSelectElement;
+    expect(select.value).toBe('ckpt_closest_after');
+    expect(select).toBeDisabled();
+
+    // Cancel closes inline edit without calling editMock
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(screen.queryByTestId('edit-resend-form')).not.toBeInTheDocument();
+    expect(editMock).not.toHaveBeenCalled();
+
+    // Re-open, edit text, enable rollback, and save
+    fireEvent.click(screen.getByTestId('edit-resend-btn'));
+    fireEvent.change(screen.getByTestId('edit-resend-textarea'), {
+      target: { value: 'Edited user prompt' },
+    });
+    fireEvent.click(screen.getByLabelText(/同時還原程式碼至快照/));
+    expect(screen.getByTestId('edit-rollback-select')).not.toBeDisabled();
+
+    fireEvent.click(screen.getByRole('button', { name: '儲存並重送' }));
+
+    await waitFor(() => {
+      expect(editMock).toHaveBeenCalledWith('msg_user_edit_1', 'Edited user prompt', {
+        rollbackCheckpointId: 'ckpt_closest_after',
+      });
+    });
+  });
+
+  it('disables edit/fork buttons when busy and hides them on internal wakeup messages', () => {
+    useAgentStore.setState({ status: 'streaming' });
+
+    const normalUserMsg: ChatMessage = {
+      id: 'msg_user_busy',
+      role: 'user',
+      content: 'Busy turn',
+      timestamp: Date.now(),
+    };
+
+    const { rerender } = render(<ChatMessageItem msg={normalUserMsg} />);
+    expect(screen.getByTestId('edit-resend-btn')).toBeDisabled();
+    expect(screen.getByTestId('fork-session-btn')).toBeDisabled();
+
+    useAgentStore.setState({ status: 'idle' });
+    const wakeupMsg: ChatMessage = {
+      id: 'msg_wakeup_1',
+      role: 'user',
+      content: '[SYSTEM_NOTIFICATION — Reactive Wakeup] Timer fired',
+      timestamp: Date.now(),
+    };
+
+    rerender(<ChatMessageItem msg={wakeupMsg} />);
+    expect(screen.queryByTestId('edit-resend-btn')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('fork-session-btn')).not.toBeInTheDocument();
   });
 });

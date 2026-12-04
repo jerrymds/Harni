@@ -1,6 +1,6 @@
 import * as path from 'node:path';
 import * as fs from 'node:fs/promises';
-import { exec } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import ts from 'typescript';
 import type { FileDiagnostic, FileDiagnosticsResult } from '@harni/types';
 
@@ -151,6 +151,30 @@ export class SyntaxLinterService {
     }
   }
 
+  private static async resolveEslintBinPath(workspaceRoot: string): Promise<string | null> {
+    const resolvedRoot = path.resolve(workspaceRoot);
+    let currentDir = resolvedRoot;
+
+    for (let depth = 0; depth < 3; depth++) {
+      const candidate = path.join(currentDir, 'node_modules', 'eslint', 'bin', 'eslint.js');
+      try {
+        const stat = await fs.stat(candidate);
+        if (stat.isFile()) {
+          return candidate;
+        }
+      } catch {
+        // continue
+      }
+      const parentDir = path.dirname(currentDir);
+      if (parentDir === currentDir) {
+        break;
+      }
+      currentDir = parentDir;
+    }
+
+    return null;
+  }
+
   /**
    * Run workspace ESLint on the target file if configured
    */
@@ -206,17 +230,24 @@ export class SyntaxLinterService {
       return [];
     }
 
+    const eslintBinPath = await this.resolveEslintBinPath(workspaceRoot);
+    if (!eslintBinPath) {
+      return [];
+    }
+
     const relPath = path.relative(workspaceRoot, filePath);
 
     return new Promise<FileDiagnostic[]>((resolve) => {
-      // Execute eslint with json format output
-      const cmd = `pnpm exec eslint --format json "${relPath}"`;
-      exec(
-        cmd,
+      // Execute local ESLint JS entry directly via Node without spawning a shell
+      execFile(
+        process.execPath,
+        [eslintBinPath, '--format', 'json', '--', relPath],
         {
           cwd: workspaceRoot,
           timeout: timeoutMs,
           env: { ...process.env, CI: 'true', FORCE_COLOR: '0' },
+          maxBuffer: 5 * 1024 * 1024,
+          windowsHide: true,
         },
         (_error, stdout) => {
           if (!stdout || !stdout.trim()) {

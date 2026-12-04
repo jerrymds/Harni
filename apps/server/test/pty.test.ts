@@ -85,4 +85,70 @@ describe('Multi-Session PTY Management & Concurrency Isolation', () => {
       multiPty.close();
     }
   });
+
+  it('enforces maxSessions limit for new IDs while allowing replacement', () => {
+    const cappedPty = new PTYService({ workspaceRoot: tempDir, maxSessions: 2 });
+    try {
+      const first = cappedPty.createSession('cap_1');
+      cappedPty.createSession('cap_2');
+
+      expect(() => cappedPty.createSession('cap_3')).toThrow(
+        /Maximum concurrent terminal sessions reached \(2\)/,
+      );
+
+      // Replacing an existing session ID at capacity should succeed
+      const replaced = cappedPty.createSession('cap_1');
+      expect(replaced).not.toBe(first);
+      expect(cappedPty.hasSession('cap_1')).toBe(true);
+      expect(cappedPty.listSessions().length).toBe(2);
+    } finally {
+      cappedPty.close();
+    }
+  });
+
+  it('prevents old process exit from deleting a newly replaced session (race protection)', async () => {
+    const racePty = new PTYService({ workspaceRoot: tempDir });
+    try {
+      const s1 = racePty.createSession('race_term');
+      const oldProc = s1.proc;
+
+      // Replace session with a new process under the same terminalId
+      const s2 = racePty.createSession('race_term');
+      expect(s2.proc).not.toBe(oldProc);
+
+      // Wait briefly for the killed old process's close/exit event to fire asynchronously
+      await new Promise((r) => setTimeout(r, 300));
+
+      expect(racePty.hasSession('race_term')).toBe(true);
+      expect(racePty.getSession('race_term')).toBe(s2);
+    } finally {
+      racePty.close();
+    }
+  });
+
+  it('enforces hard total timeout on executeCommand even with continuous output', async () => {
+    const pty = new PTYService({ workspaceRoot: tempDir });
+    const cmd =
+      process.platform === 'win32'
+        ? '1..50 | ForEach-Object { Write-Output "tick_$_"; Start-Sleep -Milliseconds 100 }'
+        : 'for i in $(seq 1 50); do echo "tick_$i"; sleep 0.1; done';
+
+    const result = await pty.executeCommand(cmd, tempDir, undefined, 1500, 2500);
+    expect(result.exitCode).toBe(124);
+    expect(result.output).toContain('總執行時間超過');
+    expect(result.output).toContain('tick_1');
+  }, 15000);
+
+  it('caps executeCommand output at 5MB and marks truncation', async () => {
+    const pty = new PTYService({ workspaceRoot: tempDir });
+    const cmd =
+      process.platform === 'win32'
+        ? `$chunk = 'A' * 65536; 1..90 | ForEach-Object { [Console]::Out.Write($chunk) }`
+        : `node -e "const c = 'A'.repeat(65536); for (let i = 0; i < 90; i++) process.stdout.write(c);"`;
+
+    const result = await pty.executeCommand(cmd, tempDir, undefined, 15000, 30000);
+    expect(result.exitCode).toBe(0);
+    expect(result.output).toContain('輸出截斷');
+    expect(result.output.length).toBeLessThan(5 * 1024 * 1024 + 200);
+  }, 20000);
 });

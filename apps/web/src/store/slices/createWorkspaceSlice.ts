@@ -3,7 +3,6 @@ import {
   normalizeAgentMode,
   type AgentStatus,
   type ChatMessage,
-  type LLMProviderType,
   type ScheduleInfo,
   type ServerMessage,
   type SessionChangedFile,
@@ -15,10 +14,10 @@ import {
   apiFetch,
   cleanChangedFilePath,
   deleteFolderFromDB,
+  getInitialSavedProviderAndModel,
   getServerAuthToken,
   loadSavedFolders,
   loadSavedSessions,
-  PROVIDER_DEFAULT_MODELS,
   saveFoldersToStorage,
   saveSessionsToStorage,
   saveSubagentsToStorage,
@@ -27,14 +26,9 @@ import {
 } from '../utils.js';
 import { redactUrlToken } from '../../utils/url.js';
 import { isRateLimitError, parseClientRateLimit } from '../../utils/rateLimit.js';
+import { sendDesktopNotification } from '../../utils/notifications.js';
 
-const savedProvider =
-  (localStorage.getItem('harni_web_provider') as LLMProviderType | null) || 'cline';
-const savedModel =
-  localStorage.getItem('harni_web_model') ||
-  localStorage.getItem(`harni_web_model_${savedProvider}`) ||
-  PROVIDER_DEFAULT_MODELS[savedProvider as keyof typeof PROVIDER_DEFAULT_MODELS] ||
-  '';
+const { savedProvider, savedModel } = getInitialSavedProviderAndModel();
 const savedMode = normalizeAgentMode(localStorage.getItem('harni_web_mode'));
 const initialFolders = loadSavedFolders();
 const defaultFolderId = initialFolders[0]?.id || 'folder_default';
@@ -46,6 +40,14 @@ let thinkingFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
 let tokenBuffer: Record<string, string> = {};
 let tokenFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+interface SubagentTokenDelta {
+  text: string;
+  thinking: string;
+}
+
+let subagentTokenBuffer: Record<string, Record<string, SubagentTokenDelta>> = {};
+let subagentTokenFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
 export function flushThinkingBuffer(
   get: () => AgentStoreState,
@@ -158,12 +160,62 @@ export function flushTokenBuffer(
   }
 }
 
+export function flushSubagentTokenBuffer(
+  get: () => AgentStoreState,
+  set: (partial: Partial<AgentStoreState> | ((state: AgentStoreState) => Partial<AgentStoreState>)) => void,
+): void {
+  if (subagentTokenFlushTimer) {
+    clearTimeout(subagentTokenFlushTimer);
+    subagentTokenFlushTimer = null;
+  }
+  const sessionIds = Object.keys(subagentTokenBuffer);
+  if (sessionIds.length === 0) return;
+
+  const pendingBySession = subagentTokenBuffer;
+  subagentTokenBuffer = {};
+
+  const { subagents } = get();
+  let changed = false;
+  const nextSubagents = { ...subagents };
+  const now = Date.now();
+
+  for (const sid of sessionIds) {
+    const deltas = pendingBySession[sid];
+    if (!deltas) continue;
+    const existing = nextSubagents[sid];
+    if (!existing || existing.length === 0) continue;
+
+    let sessionChanged = false;
+    const updatedList = existing.map((s) => {
+      const delta = deltas[s.id];
+      if (!delta || (!delta.text && !delta.thinking)) return s;
+      sessionChanged = true;
+      return {
+        ...s,
+        ...(delta.thinking ? { streamingThinking: (s.streamingThinking || '') + delta.thinking } : {}),
+        ...(delta.text ? { streamingText: (s.streamingText || '') + delta.text } : {}),
+        updatedAt: now,
+      };
+    });
+
+    if (sessionChanged) {
+      nextSubagents[sid] = updatedList;
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    set({ subagents: nextSubagents });
+  }
+}
+
 export function flushAllStreamBuffers(
   get: () => AgentStoreState,
   set: (partial: Partial<AgentStoreState> | ((state: AgentStoreState) => Partial<AgentStoreState>)) => void,
 ): void {
   flushThinkingBuffer(get, set);
   flushTokenBuffer(get, set);
+  flushSubagentTokenBuffer(get, set);
 }
 
 export function upsertChangedFiles(
@@ -200,6 +252,8 @@ export function resolveTargetWorkspaceRoot(
 
 let wsReconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let wsReconnectAttempt = 0;
+let fetchCheckpointsSeq = 0;
+let fetchBranchesSeq = 0;
 
 function clearWsReconnectTimer(): void {
   if (wsReconnectTimer !== null) {
@@ -218,6 +272,8 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
   activeDiff: null,
   isDocumentViewerOpen: false,
   documentViewerWidth: 50,
+  isDiffReviewOpen: false,
+  isCommandPaletteOpen: false,
   skills: [],
   isLoadingSkills: false,
   fileDiagnostics: {},
@@ -231,14 +287,16 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
   ws: null,
   onTerminalDataCallback: null,
 
-  connect: (url) => {
-    get().initFromDB();
-    get().fetchGoogleAuthStatus();
-    get().fetchCredentials();
-    get().fetchModels();
-    get().fetchSkills();
-    get().fetchCheckpoints();
-    get().fetchBranches();
+  connect: (url, options) => {
+    if (!options?.isReconnect) {
+      get().initFromDB();
+      get().fetchGoogleAuthStatus();
+      get().fetchCredentials();
+      get().fetchModels();
+      get().fetchSkills();
+      get().fetchCheckpoints();
+      get().fetchBranches();
+    }
 
     clearWsReconnectTimer();
     const existingWs = get().ws;
@@ -289,7 +347,7 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
       console.log(`[WS Client] Disconnected from server. Reconnecting in ${delayMs}ms...`);
       wsReconnectTimer = setTimeout(() => {
         wsReconnectTimer = null;
-        get().connect(url);
+        get().connect(url, { isReconnect: true });
       }, delayMs);
     };
 
@@ -313,6 +371,14 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
             const { sessions, currentSessionId } = get();
             const targetSessionId = msg.payload.sessionId || currentSessionId;
             const newStatus = msg.payload.status;
+            const prevSession = sessions.find((s) => s.id === targetSessionId);
+            const prevStatus =
+              prevSession?.status ?? (targetSessionId === currentSessionId ? get().status : undefined);
+            const wasBusy =
+              prevStatus === 'thinking' ||
+              prevStatus === 'streaming' ||
+              prevStatus === 'executing_tool' ||
+              prevStatus === 'testing';
 
             const isDone =
               newStatus === 'completed' ||
@@ -346,6 +412,30 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
             saveSessionsToStorage(updatedSessions);
             const targetSession = updatedSessions.find((s) => s.id === targetSessionId);
             if (targetSession) syncSessionToDB(targetSession);
+
+            if (wasBusy && (newStatus === 'completed' || newStatus === 'error')) {
+              const sessionTitle = targetSession?.title || prevSession?.title || '當前對話';
+              sendDesktopNotification({
+                title: newStatus === 'completed' ? 'Harni：任務執行完成' : 'Harni：任務執行發生錯誤',
+                body: sessionTitle,
+                tag: `task-${targetSessionId}`,
+                kind: newStatus === 'completed' ? 'completed' : 'error',
+                enabled: get().notificationsEnabled,
+                soundEnabled: get().notificationSoundEnabled,
+                onlyWhenHidden: get().notifyOnlyWhenHidden,
+                onClick: () => {
+                  get().switchSession(targetSessionId);
+                  get().setActiveWorkspaceView('chat');
+                },
+              });
+            }
+
+            if (newStatus === 'completed') {
+              const queued = get().queuedPrompts[targetSessionId];
+              if (queued && queued.length > 0) {
+                get().flushNextQueuedPrompt(targetSessionId);
+              }
+            }
             break;
           }
 
@@ -353,6 +443,15 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
             const { sessions, currentSessionId } = get();
             const targetSessionId = msg.payload.sessionId || currentSessionId;
             const updatedMessages = msg.payload.messages || [];
+            const targetSessionPrev = sessions.find((s) => s.id === targetSessionId);
+            const resolvedStatus = msg.payload.status ?? targetSessionPrev?.status ?? 'idle';
+            const clearApproval = resolvedStatus !== 'waiting_approval';
+            const clearQuestion = resolvedStatus !== 'waiting_user_input';
+            const clearThinking =
+              resolvedStatus === 'idle' ||
+              resolvedStatus === 'completed' ||
+              resolvedStatus === 'error' ||
+              resolvedStatus === 'cancelled';
 
             const updatedSessions = sessions.map((s) =>
               s.id === targetSessionId
@@ -362,26 +461,24 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
                     messageCount: updatedMessages.length > 0 ? updatedMessages.length : s.messageCount,
                     tokenUsage: msg.payload.tokenUsage || s.tokenUsage,
                     status: msg.payload.status || s.status,
+                    pendingApproval: clearApproval ? null : s.pendingApproval,
+                    pendingQuestion: clearQuestion ? null : s.pendingQuestion,
+                    activeThinking: clearThinking ? '' : s.activeThinking,
                     updatedAt: Date.now(),
                   }
                 : s,
             );
 
             if (targetSessionId === currentSessionId) {
-              if (updatedMessages.length > 0) {
-                set({
-                  messages: updatedMessages,
-                  sessions: updatedSessions,
-                  tokenUsage: msg.payload.tokenUsage,
-                  status: msg.payload.status,
-                });
-              } else {
-                set({
-                  sessions: updatedSessions,
-                  tokenUsage: msg.payload.tokenUsage,
-                  status: msg.payload.status,
-                });
-              }
+              set({
+                ...(updatedMessages.length > 0 ? { messages: updatedMessages } : {}),
+                sessions: updatedSessions,
+                tokenUsage: msg.payload.tokenUsage,
+                status: msg.payload.status,
+                pendingApproval: clearApproval ? null : get().pendingApproval,
+                pendingQuestion: clearQuestion ? null : get().pendingQuestion,
+                activeThinking: clearThinking ? '' : get().activeThinking,
+              });
             } else {
               set({ sessions: updatedSessions });
             }
@@ -434,6 +531,8 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
           case 'question:ask': {
             const { sessions, currentSessionId } = get();
             const targetSessionId = msg.payload.sessionId || currentSessionId;
+            const targetSession = sessions.find((s) => s.id === targetSessionId);
+            const sessionTitle = targetSession?.title || '當前對話';
 
             const updatedSessions = sessions.map((s) =>
               s.id === targetSessionId
@@ -449,6 +548,20 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
             } else {
               set({ sessions: updatedSessions });
             }
+
+            sendDesktopNotification({
+              title: 'Harni：等待您的決策回覆',
+              body: `${msg.payload.question} (${sessionTitle})`,
+              tag: `question-${msg.payload.toolCallId || targetSessionId}`,
+              kind: 'attention',
+              enabled: get().notificationsEnabled,
+              soundEnabled: get().notificationSoundEnabled,
+              onlyWhenHidden: get().notifyOnlyWhenHidden,
+              onClick: () => {
+                get().switchSession(targetSessionId);
+                get().setActiveWorkspaceView('chat');
+              },
+            });
             break;
           }
 
@@ -457,6 +570,8 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
             const targetSessionId = msg.payload.sessionId || currentSessionId;
 
             if (msg.payload.requiresApproval) {
+              const targetSession = sessions.find((s) => s.id === targetSessionId);
+              const sessionTitle = targetSession?.title || '當前對話';
               const updatedSessions = sessions.map((s) =>
                 s.id === targetSessionId
                   ? { ...s, pendingApproval: msg.payload, status: 'waiting_approval' as AgentStatus }
@@ -471,6 +586,20 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
               } else {
                 set({ sessions: updatedSessions });
               }
+
+              sendDesktopNotification({
+                title: 'Harni：需要工具審批',
+                body: `${msg.payload.name} (${sessionTitle})`,
+                tag: `approval-${msg.payload.id || targetSessionId}`,
+                kind: 'attention',
+                enabled: get().notificationsEnabled,
+                soundEnabled: get().notificationSoundEnabled,
+                onlyWhenHidden: get().notifyOnlyWhenHidden,
+                onClick: () => {
+                  get().switchSession(targetSessionId);
+                  get().setActiveWorkspaceView('chat');
+                },
+              });
             }
             break;
           }
@@ -561,32 +690,24 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
           }
 
           case 'subagent:token': {
-            const { subagents, currentSessionId } = get();
-            const sid = msg.payload.sessionId || currentSessionId;
-            const existing = subagents[sid] || [];
+            const sid = msg.payload.sessionId || get().currentSessionId;
             const { subagentId, text, isThinking } = msg.payload;
-            const updated = existing.map((s) => {
-              if (s.id !== subagentId) return s;
-              if (isThinking) {
-                return {
-                  ...s,
-                  streamingThinking: (s.streamingThinking || '') + text,
-                  updatedAt: Date.now(),
-                };
-              } else {
-                return {
-                  ...s,
-                  streamingText: (s.streamingText || '') + text,
-                  updatedAt: Date.now(),
-                };
-              }
-            });
-            set({
-              subagents: {
-                ...subagents,
-                [sid]: updated,
-              },
-            });
+            if (!subagentTokenBuffer[sid]) {
+              subagentTokenBuffer[sid] = {};
+            }
+            if (!subagentTokenBuffer[sid][subagentId]) {
+              subagentTokenBuffer[sid][subagentId] = { text: '', thinking: '' };
+            }
+            if (isThinking) {
+              subagentTokenBuffer[sid][subagentId].thinking += text;
+            } else {
+              subagentTokenBuffer[sid][subagentId].text += text;
+            }
+            if (!subagentTokenFlushTimer) {
+              subagentTokenFlushTimer = setTimeout(() => {
+                flushSubagentTokenBuffer(get, set);
+              }, 50);
+            }
             break;
           }
 
@@ -870,6 +991,20 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
                 [sid]: [nextAlert, ...prev].slice(0, 20),
               },
             });
+
+            sendDesktopNotification({
+              title: 'Harni：Swarm 協作停滯告警',
+              body: msg.payload.message,
+              tag: `swarm-stall-${sid}`,
+              kind: 'attention',
+              enabled: get().notificationsEnabled,
+              soundEnabled: get().notificationSoundEnabled,
+              onlyWhenHidden: get().notifyOnlyWhenHidden,
+              onClick: () => {
+                get().switchSession(sid);
+                get().setActiveWorkspaceView('orchestrator');
+              },
+            });
             break;
           }
 
@@ -935,6 +1070,41 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
                 sessionId: msg.payload.sessionId,
               });
             }
+            break;
+          }
+
+          case 'session:compacted': {
+            const { sessions, currentSessionId } = get();
+            const targetSessionId = msg.payload.sessionId || currentSessionId;
+            const { beforeCount, afterCount, beforeTokens, afterTokens } = msg.payload;
+            const noticeMessage: ChatMessage = {
+              id: `compact_notice_${Date.now()}`,
+              role: 'assistant',
+              content: `🗜️ 上下文已壓縮：訊息 ${beforeCount} → ${afterCount} 則，估算 Token ${beforeTokens} → ${afterTokens}`,
+              timestamp: Date.now(),
+            };
+            const updatedSessions = sessions.map((s) => {
+              if (s.id !== targetSessionId) return s;
+              const sMessages = [...(s.messages || []), noticeMessage];
+              return {
+                ...s,
+                messages: sMessages,
+                messageCount: sMessages.length,
+                updatedAt: Date.now(),
+              };
+            });
+            if (targetSessionId === currentSessionId) {
+              const currentS = updatedSessions.find((s) => s.id === currentSessionId);
+              set({
+                messages: currentS?.messages || [noticeMessage],
+                sessions: updatedSessions,
+              });
+            } else {
+              set({ sessions: updatedSessions });
+            }
+            saveSessionsToStorage(updatedSessions);
+            const targetSession = updatedSessions.find((s) => s.id === targetSessionId);
+            if (targetSession) syncSessionToDB(targetSession);
             break;
           }
 
@@ -1063,6 +1233,7 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
                   status: 'error' as AgentStatus,
                   activeThinking: '',
                   pendingApproval: null,
+                  pendingQuestion: null,
                   updatedAt: Date.now(),
                 };
               }
@@ -1075,6 +1246,7 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
                 status: 'error',
                 activeThinking: '',
                 pendingApproval: null,
+                pendingQuestion: null,
                 messages: currentS?.messages || [],
                 sessions: updatedSessions,
               });
@@ -1286,6 +1458,14 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
     set({ documentViewerWidth: width });
   },
 
+  setDiffReviewOpen: (open) => {
+    set({ isDiffReviewOpen: open });
+  },
+
+  setCommandPaletteOpen: (open) => {
+    set({ isCommandPaletteOpen: open });
+  },
+
   fetchSkills: async (refresh = false) => {
     set({ isLoadingSkills: true });
     try {
@@ -1306,16 +1486,9 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
   },
 
   rollbackCheckpoint: async (sessionId, checkpointId) => {
-    const { ws, currentSessionId } = get();
+    const { currentSessionId } = get();
     const effectiveSessionId = sessionId || currentSessionId;
     set({ isRevertingCheckpoint: true });
-
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({
-        type: 'checkpoint:rollback',
-        payload: { sessionId: effectiveSessionId, checkpointId },
-      }));
-    }
 
     try {
       const res = await apiFetch('/api/checkpoints/rollback', {
@@ -1337,14 +1510,6 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
   },
 
   mergeWorktree: async (sessionId, commitMessage) => {
-    const { ws } = get();
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({
-        type: 'worktree:merge',
-        payload: { sessionId, commitMessage },
-      }));
-    }
-
     try {
       const res = await apiFetch('/api/worktrees/merge', {
         method: 'POST',
@@ -1367,14 +1532,6 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
   },
 
   discardWorktree: async (sessionId) => {
-    const { ws } = get();
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({
-        type: 'worktree:discard',
-        payload: { sessionId },
-      }));
-    }
-
     try {
       const res = await apiFetch('/api/worktrees/discard', {
         method: 'POST',
@@ -1396,34 +1553,31 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
   },
 
   fetchCheckpoints: async (workspaceRoot) => {
+    const seq = ++fetchCheckpointsSeq;
     try {
       const { folders, activeFolderId, workspaceInfo } = get();
       const currentFolder = folders.find((f) => f.id === activeFolderId);
       const root = workspaceRoot || currentFolder?.path || workspaceInfo?.rootPath;
       const query = root ? `?workspaceRoot=${encodeURIComponent(root)}` : '';
       const res = await apiFetch(`/api/checkpoints${query}`);
+      if (seq !== fetchCheckpointsSeq) return;
       if (res.ok) {
         const data = await res.json();
+        if (seq !== fetchCheckpointsSeq) return;
         if (Array.isArray(data.checkpoints)) {
           set({ checkpoints: data.checkpoints });
         }
       }
     } catch (err) {
+      if (seq !== fetchCheckpointsSeq) return;
       console.warn('[createWorkspaceSlice] Failed to fetch checkpoints:', err);
     }
   },
 
   pruneCheckpoints: async (maxRetained) => {
-    const { ws, folders, activeFolderId, workspaceInfo } = get();
+    const { folders, activeFolderId, workspaceInfo } = get();
     const currentFolder = folders.find((f) => f.id === activeFolderId);
     const root = currentFolder?.path || workspaceInfo?.rootPath;
-
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({
-        type: 'checkpoint:prune',
-        payload: { workspaceRoot: root, maxRetained },
-      }));
-    }
 
     try {
       const res = await apiFetch('/api/checkpoints/prune', {
@@ -1440,14 +1594,17 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
   },
 
   fetchBranches: async (workspaceRoot) => {
+    const seq = ++fetchBranchesSeq;
     const root = resolveTargetWorkspaceRoot(get, workspaceRoot);
 
     set({ isLoadingBranches: true });
     try {
       const query = root ? `?workspaceRoot=${encodeURIComponent(root)}` : '';
       const res = await apiFetch(`/api/git/branches${query}`);
+      if (seq !== fetchBranchesSeq) return;
       if (res.ok) {
         const data = await res.json();
+        if (seq !== fetchBranchesSeq) return;
         if (data && Array.isArray(data.branches)) {
           const nextBranch = typeof data.currentBranch === 'string' ? data.currentBranch : '';
           const currentWsInfo = get().workspaceInfo;
@@ -1473,9 +1630,13 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
         }
       }
     } catch (err) {
-      console.warn('[createWorkspaceSlice] Failed to fetch branches:', err);
+      if (seq === fetchBranchesSeq) {
+        console.warn('[createWorkspaceSlice] Failed to fetch branches:', err);
+      }
     } finally {
-      set({ isLoadingBranches: false });
+      if (seq === fetchBranchesSeq) {
+        set({ isLoadingBranches: false });
+      }
     }
   },
 

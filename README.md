@@ -7,8 +7,8 @@
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 
 > **純網頁版自主 Coding Agent 開發平台 (Web-based Autonomous Coding Agent IDE)**  
-> 獨立封裝自主編程核心引擎，搭配瀏覽器端現代化雙欄式 IDE 介面（Monaco Editor + Monaco Diff 比對器 + Xterm.js 終端機 + Agent 思考鏈面板 + 對話回合錨點導航 `TurnAnchorRail` + 右側浮動文件檢視器抽屜）。  
-> 內建 **Mission Control 跨對話調度中心**、**階層式多代理人編排 (Multi-Agent)**、**Swarm 2.0 同儕協作看板（多頻道/停滯監控/持久化）與反應式排程**、**企業級長期記憶系統（SQLite FTS5 + 向量混合檢索 + 自動反思整合）**、**Workflow Plugin 生命週期管線**、**極簡雙模式 (`code`/`ask`) 唯讀護欄**、**自適應經驗學習 (`ExperienceManager`)**、**互動式決策釐清工具**、**自動測試驅動修復 (Auto Test-Driven Repair)**、**語法與 Linter 即時回饋**、**Git 快照與 Worktree 隔離沙盒**、**MCP (Model Context Protocol) 整合**、**多服務商官方 OAuth 2.0 認證 (含 Antigravity ACP/Direct 雙模式)**、**串流 DoS/OOM 防護** 與 **SQLite AES-256-GCM 加密保險箱**。
+> 獨立封裝自主編程核心引擎，搭配瀏覽器端現代化雙欄式 IDE 介面（Monaco Editor + Monaco Diff 比對器 + Xterm.js 終端機 + Agent 思考鏈面板 + 對話回合錨點導航 `TurnAnchorRail` + `Ctrl/Cmd+K` 全域指令面板 + 內建 Mermaid 圖表渲染 + 右側浮動文件檢視器抽屜）。  
+> 內建 **Mission Control 跨對話調度中心**、**階層式多代理人編排 (Multi-Agent)**、**Swarm 2.0 同儕協作看板（多頻道/停滯監控/持久化）與反應式排程**、**企業級長期記憶系統（SQLite FTS5 + 向量混合檢索 + 自動反思整合）**、**`@` 檔案智慧引用與擴充 `/` 斜線指令（含 `/compact` 與 Skills 整合）**、**執行中訊息佇列 (Follow-up Queue)**、**任務變更總覽 Diff Review 與單檔還原**、**Checkpoint 時間軸與回合編輯重送／Fork 時光機**、**系統桌面通知與提示音提醒**、**Workflow Plugin 生命週期管線**、**極簡雙模式 (`code`/`ask`) 唯讀護欄**、**自適應經驗學習 (`ExperienceManager`)**、**互動式決策釐清工具**、**自動測試驅動修復 (Auto Test-Driven Repair)**、**語法與 Linter 即時回饋**、**Git 快照與 Worktree 隔離沙盒**、**MCP (Model Context Protocol) 整合**、**多服務商官方 OAuth 2.0 認證（含 Antigravity 原生 ACP 模式與 Google Gemini API）**、**串流 DoS/OOM 防護** 與 **SQLite AES-256-GCM 加密保險箱**。
 
 ---
 
@@ -18,6 +18,11 @@
   - 無需安裝本機 VS Code 外掛，在任何現代瀏覽器即可與自主 Coding Agent 協同開發。
   - **雙欄式 (2-Column) 專注視圖**：左側目錄樹與多對話工作區，右側全幅對話流、思考鏈手風琴、Monaco 代碼檢視、Diff 比對與 Xterm.js 終端。
   - **對話回合錨點導航列 (`TurnAnchorRail`)**：在長對話右側提供垂直回合刻度條、Hover 預覽與點擊快速跳轉。
+  - **`@` 檔案智慧引用與擴充 `/` 斜線指令**：輸入 `@` 即時模糊搜尋工作區檔案（串接 `/api/workspace/files` 與本地 `FileTree`）並轉為可移除之 Context Chips；輸入 `/` 支援 `/swarm`、`/compact`（手動壓縮上下文並搶救記憶）、`/clear`、`/code`、`/ask`、`/memory` 與所有可用 Skills，全程支援鍵盤上下鍵與 Tab/Enter 導航。
+  - **全域指令面板 (`Ctrl/Cmd + K`) 與執行中訊息佇列 (Follow-up Queue)**：透過 `CommandPalette` 純鍵盤切換對話、模型、模式、Git 分支、開啟工作區檔案或直達 Diff Review；Agent 執行期間輸入框保持可編輯，可直接送出後續指示排入佇列並於任務完成後自動接續執行。
+  - **對話管理強化與回合時光機**：左側欄支援對話關鍵字搜尋（自動展開命中之摺疊資料夾）、釘選置頂（SQLite 持久化）、內聯改名與一鍵匯出 GFM Markdown；每個 User 回合提供「編輯重送（可連動還原至指定 Checkpoint 快照）」與「分叉對話 (`Fork`)」。
+  - **內建 Mermaid 圖表即時渲染 (`MermaidBlock`)**：對話串與右側 Markdown 文件預覽皆支援延遲載入之 Mermaid 渲染（採用 `securityLevel: 'strict'` 防範 SVG XSS），支援暗/亮色主題自動適配、50%–200% 縮放、圖表/原始碼切換、複製語法與下載 SVG。
+  - **系統桌面通知與提示音提醒**：於任務完成、發生錯誤、等待工具審批、收到決策提問或 Swarm 停滯告警時，透過瀏覽器／Electron 原生通知與 Web Audio 輕量提示音提醒，點擊通知直接聚焦並切換至對應對話（設定頁支援開關、僅背景通知與測試通知）。
   - **右側浮動文件檢視器抽屜 (`DocumentViewerDrawer`) 與多語言高亮**：支援 Markdown 原始碼與智慧預覽一鍵切換，`file://` 超連結點擊直開並自動定位行號；內建 `getMonacoLanguage` 擴充支援 C#/.NET、PowerShell、Go、Rust、JVM、IaC、SQL、無副檔名檔案與 Dotfiles。
   - **多模態輸入與動態供應商市集**：對話框支援圖片與檔案拖曳/剪貼簿貼上附件；內建 `ProviderModal` 動態自訂 LLM 供應商註冊市集。
 - **Mission Control 跨 Session 調度中心 (`OrchestratorPanel`)**：
@@ -42,7 +47,8 @@
   - **工具與管理介面**：內建 `memory_search`、`memory_save`、`memory_forget` 工具、後端 `/api/memories*` REST API 及前端 `MemoryManager` 管理分頁。
 - **版本控制：Git 影子檢查點、Worktree 隔離與分支快速管理**：
   - **自動影子快照 (`GitCheckpointService` / Shadow Commit & Stash)**：Agent 修改代碼前自動建立 `refs/harni/checkpoints/<id>` 快照，乾淨與未暫存骯髒工作區均受完整備份保護。
-  - **一鍵無損還原 (One-Click Revert)**：頂部常駐「還原到本次任務前 (Rollback)」按鈕，一鍵還原 commit、物理清理任務期間新增的 untracked 檔案並恢復使用者的 stash。
+  - **Checkpoint 時間軸下拉選單 (`CheckpointTimelineDropdown`)**：頂部可展開檢視該對話所有歷史快照（依時間由新到舊顯示描述、短 Commit Hash 與檔案數），支援二次確認一鍵無損還原至任意指定快照並清理期間新增之 untracked 檔案。
+  - **任務變更總覽 Diff Review (`DiffReviewPanel`) 與單檔還原**：串接 `/api/git/changes`、`/api/git/file-diff` 與 `/api/git/revert-file`（支援非 ASCII / 中文檔名與路徑穿越防護），集中檢視工作區所有異動檔案與行數增減統計、點擊直開 Monaco Diff 比對、支援二次確認單檔還原與一鍵觸發 AI 生成 Commit Message。
   - **Git Worktree 隔離沙盒與 CLI Skill**：在 `.harni-worktrees/<sessionId>` 建立獨立分支進行探索，透過 Windows NTFS Junction / POSIX Symlink 共用 `node_modules` 零額外磁碟開銷；同時提供獨立 `.agents/skills/git-checkpoint-worktree` CLI Skill。
   - **Git 分支快速選擇器 (`BranchDropdown`)**：對話輸入列內建分支下拉選單（串接 `/api/git/branches`），支援即時搜尋、一鍵切換分支與直接建立新分支。
   - **生命週期修剪**：自動依 `maxRetained` 修剪過期快照，定期清理無效的 `harni/task-*` 孤兒分支。
@@ -67,8 +73,9 @@
 - **Context Window 管理與 5 層系統提示詞架構**：
   - 智慧過濾二進位檔案，自動套用 `.gitignore`，檔案讀取與全文搜尋自動超長截斷保護。
   - 內建 5 層模組化 System Prompt 組裝管線（核心身份、工具規範、專案規則 `.harnirules`、記憶庫與動態經驗卡片）與 4 級 Context Window 解析體系，精準適配 Gemini、Claude、OpenAI 等主流旗艦模型。
-- **主流服務商官方 OAuth 2.0、Antigravity ACP / Direct 雙模式與配額池監控**：
-  - **Google Antigravity / Gemini**：支援官方 OAuth 授權或 API 認證，提供 **ACP 模式 (`agy acp` + In-Process Streamable HTTP MCP Bridge `HarniAcpMcpBridge`)** 與 **Direct API 模式**雙執行引擎，並內建 **Antigravity 即時配額池監控 (`AntigravityQuotaService` / `AntigravityQuotaPool`)**，即時檢視各模型剩餘額度百分比與重置倒數。`AgyAcpSession` 與 `AgyAcpSessionPool` 支援 300s 預設 turn timeout、900s `maxActiveToolWaitMs` 活躍工具等待防護、`start(signal)` 中斷支援、Windows `taskkill` 超時防護與 `reapTimer` 週期性回收。
+- **主流服務商官方 OAuth 2.0、Antigravity 原生 ACP 模式、Gemini API 與配額池監控**：
+  - **Google Antigravity**：支援官方 OAuth 授權，統一採用原生 **ACP 模式 (`agy acp` + In-Process Streamable HTTP MCP Bridge `HarniAcpMcpBridge`)** 與唯讀工具護欄，並內建 **Antigravity 即時配額池監控 (`AntigravityQuotaService` / `AntigravityQuotaPool`)**，即時檢視各模型剩餘額度百分比與重置倒數。`AgyAcpSession` 與 `AgyAcpSessionPool` 支援 300s 預設 turn timeout、900s `maxActiveToolWaitMs` 活躍工具等待防護、`start(signal)` 中斷支援、Windows `taskkill` 超時防護與 `reapTimer` 週期性回收。
+  - **Google Gemini API (AI Studio)**：內建官方 Gemini API 供應商（串接 Google OpenAI 相容端點 `https://generativelanguage.googleapis.com/v1beta/openai` 與 `/v1beta/models` 動態模型探索），支援 `gemini-2.5-pro`、`gemini-2.5-flash`、`gemini-2.5-flash-lite` 等 1M Context 模型，並可兼作長期記憶系統的背景反思模型。
   - **Anthropic Claude (Pro / Max)**：Claude Code 相容 PKCE 授權，直接使用訂閱額度驅動 Claude 系列模型。
   - **OpenAI (Plus / Pro)**：Codex 相容 PKCE 授權，使用 ChatGPT 方案內含額度。
 - **縱深防禦與企業級安全**：
@@ -233,6 +240,11 @@ pnpm dev
    - 在 **Ask 唯讀模式**、**Strict Orchestration** 或**唯讀子代理人**情境下，Harni 會強制啟用 ACP 互動權限審批並自動拒絕寫入／執行類原生工具，確保唯讀護欄生效。
 3. **即時配額池監控 (`AntigravityQuotaPool`)**：設定面板與狀態列即時顯示各模型群組的剩餘配額百分比與重置時間倒數。
 
+### 使用 Google Gemini API (AI Studio)
+1. 設定 -> 模型，服務商選擇 **Gemini API**（位於 Google Antigravity 正下方）。
+2. 輸入 Google AI Studio 核發之 Gemini API Key（`AIza...`，亦可透過環境變數 `GEMINI_API_KEY` 提供）。
+3. 系統會透過 Google `/v1beta/models` 自動探索最新可用模型並與官方清單合併（支援 `gemini-2.5-flash`、`gemini-2.5-pro`、`gemini-2.5-flash-lite`、`gemini-2.0-flash` 等），透過 Google 官方 OpenAI 相容端點直連，同時支援多模態附件與背景記憶反思。
+
 ### 使用 Claude 訂閱登入 (Pro / Max)
 1. 設定 -> 模型，服務商選擇 **Anthropic Claude**。
 2. 點擊「**使用 Claude 登入**」，新分頁開啟 `claude.ai` 授權頁。
@@ -246,7 +258,7 @@ pnpm dev
 4. 登入後會切換為訂閱可用的 Codex 模型。若另行儲存 OpenAI API Key，直接 API Key 優先。
 
 ### 使用其他 Provider 與動態供應商市集 (`ProviderModal`)
-在設定頁面可選擇內建服務商（如 Cline API, Ollama, OpenRouter, DeepSeek 等），或透過 **動態供應商市集 (`ProviderModal`)** 註冊任意 OpenAI / Anthropic 相容的自訂網關（輸入自訂名稱、API Key、Base URL 與模型清單即可動態掛載）。
+在設定頁面可選擇內建服務商（如 Gemini API、Anthropic Claude、OpenAI GPT、OpenRouter、OpenCode、Ollama 等），或透過 **動態供應商市集 (`ProviderModal`)** 一鍵掛載 DeepSeek、Groq、xAI、Mistral 或任意 OpenAI / Anthropic 相容的自訂網關（輸入自訂名稱、API Key、Base URL 與模型清單即可動態啟用）。
 
 ---
 
@@ -283,8 +295,8 @@ pnpm lint
 | :--- | :--- |
 | **`packages/types`** (`@harni/types`) | 前後端共用 TypeScript 型別合約、WebSocket 事件協定 (`ServerToClientEvents`, `ClientToServerEvents`)、Subagent、Swarm 2.0（多頻道/計畫/持久化/Worktree）、Memory、Schedule、WorkflowPlugin、AntigravityQuota、Diagnostics、QuestionPrompt、RateLimitInfo 與 AutoTest 型別 |
 | **`packages/agent-core`** (`@harni/agent-core`) | 獨立 Coding Agent 核心引擎：<br/>• `engine.ts`：多對話任務狀態機、`code`/`ask` 雙模式、自癒閉環與提問掛起<br/>• `plugins/`：`WorkflowPluginManager` 與 `ToolGuardPlugin` 等 7 大內建生命週期插件<br/>• `subagents/`：階層式多代理人管理器、Context Fork 與生命週期調度<br/>• `memory/`：企業級長期記憶系統（`SqliteMemoryStore` FTS5 + CJK Bigram、`MemoryEmbeddingClient` RRF 混合檢索、`MemoryReflector`、`MemoryCompactionFlusher`、`EpisodicRecallService`、`MemoryStalenessChecker`、`MemoryPromoter`）<br/>• `harness/`：`DynamicSubagentHarness` 動態意圖裁剪、`ExperienceManager` 自適應經驗學習與 `ContrastiveProbeRunner` 對比式探測<br/>• `scheduler/` & `swarm/`：`SchedulerService` 反應式 Cron/Timer 排程、`SwarmBoardService`（多頻道/計畫/模型熱切換/持久化）與 `SwarmStallMonitor` 停滯監控<br/>• `mcp/`：JSON-RPC 2.0 stdio MCP Client 與 Manager<br/>• `providers/`：`HarniAcpMcpBridge`、`AgyAcpSession` / `AgyAcpSessionPool`（含 `start(signal)`、Windows `taskkill` 防護與 `reapTimer` 回收）與多服務商適配器<br/>• `testing/`：`AutoTestRunner` 跨技術棧測試探測與堆疊擷取<br/>• `diagnostics/`：`SyntaxLinterService` TypeScript AST 極速語法與 Linter 解析<br/>• `git/`：`GitCheckpointService` 影子快照、`copyWorkingTreeState` Worktree 隔離複製、自動合併與生命週期修剪<br/>• `tools/`：標準化內建工具集（`read_file`, `write_file`, `edit_file`, `list_files`, `search_files`, `run_command`, `ask_question`, `invoke_subagent`, `swarm`, `swarm_wait`, `schedule`, `contrastive_probe`, `memory_search`, `memory_save`, `memory_forget` 等）<br/>• `utils/`：`pathSecurity.ts` 懸空符號連結防禦與 `rateLimit.ts` TPM/RPM 頻率限制智慧解析器 |
-| **`apps/server`** (`@harni/server`) | Node.js HTTP + WebSocket + `node-pty` 伺服器、SQLite AES-256-GCM 加密保險箱與 Swarm 持久化 4 表（支援 `runInTransaction` 交易原子性）、`workspaceSecurity.ts` 工作區白名單防護、`AntigravityQuotaService` 配額監控、模組化 Router（含 `/api/plugins`, `/api/git/branches`, `/api/swarm/:sessionId*`, `/api/memories*` 等）與 DoS 串流防護 |
-| **`apps/web`** (`@harni/web`) | React 19 + Vite + TailwindCSS 網頁端 IDE，整合 Monaco 編輯器（`getMonacoLanguage` 多語言高亮）、Diff Viewer、Xterm.js、`TurnAnchorRail`（對話回合錨點導航列）、`OrchestratorPanel` & `OrchestratorInspector` (Mission Control / Swarm 2.0)、`MemoryManager`、`DocumentViewerDrawer` (浮動文件檢視器)、`BranchDropdown`、`AntigravityQuotaPool`、`ProviderModal`、`SubagentPanel`、`QuestionCard`、`RateLimitCard` 與 MCP 管理面板 |
+| **`apps/server`** (`@harni/server`) | Node.js HTTP + WebSocket + `node-pty` 伺服器、SQLite AES-256-GCM 加密保險箱與 Swarm 持久化 4 表（支援 `runInTransaction` 交易原子性與對話釘選欄位遷移）、`workspaceSecurity.ts` 工作區白名單防護、`AntigravityQuotaService` 配額監控、`ModelService`（含 Gemini API 動態探索）、模組化 Router（含 `/api/workspace/files`, `/api/git/changes`, `/api/git/file-diff`, `/api/git/revert-file`, `/api/git/branches`, `/api/plugins`, `/api/swarm/:sessionId*`, `/api/memories*` 等）與 DoS 串流防護 |
+| **`apps/web`** (`@harni/web`) | React 19 + Vite + TailwindCSS 網頁端 IDE，整合 Monaco 編輯器（`getMonacoLanguage` 多語言高亮）、Diff Viewer、Xterm.js、`DiffReviewPanel`（變更總覽與單檔還原）、`CommandPalette`（`Ctrl/Cmd+K` 全域指令面板）、`MermaidBlock`（安全 Mermaid 圖表即時渲染）、`CheckpointTimelineDropdown`（快照時間軸）、`TurnAnchorRail`（對話回合錨點導航列）、Follow-up 訊息佇列、系統桌面通知與提示音、`OrchestratorPanel` & `OrchestratorInspector` (Mission Control / Swarm 2.0)、`MemoryManager`、`DocumentViewerDrawer` (浮動文件檢視器)、`BranchDropdown`、`AntigravityQuotaPool`、`ProviderModal`、`SubagentPanel`、`QuestionCard`、`RateLimitCard` 與 MCP 管理面板 |
 | **`apps/desktop`** (`@harni/desktop`) | Electron 37 跨平台桌面應用程式殼層，支援 `pnpm package:desktop` 一鍵打包、與 Web/Server 共用本地 SQLite 資料庫 (`~/.harni/harni.db`) 及 `openExternal` 安全協定白名單防護 |
 
 ---

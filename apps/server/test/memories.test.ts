@@ -369,6 +369,7 @@ describe('Server Memories REST Endpoints', () => {
         model: '',
         hasApiKey: false,
       },
+      reflectionModel: {},
     });
 
     const resInvalid = await fetch(`http://localhost:${port}/api/memories/settings`, {
@@ -878,5 +879,128 @@ describe('Server Memories REST Endpoints', () => {
     expect(credRes.status).toBe(200);
     const credData = (await credRes.json()) as Record<string, unknown>;
     expect(credData['memory-embedding']).toBeUndefined();
+  });
+
+  it('validates, persists, and resets reflectionModel via GET/POST /api/memories/settings', async () => {
+    const reflectDir = path.join(tempDir, 'reflect_persist');
+    await fs.mkdir(reflectDir, { recursive: true });
+    const reflectDbPath = path.join(reflectDir, 'reflect.db');
+
+    const app1 = createApp({
+      port: 0,
+      workspaceRoot: reflectDir,
+      dbPath: reflectDbPath,
+    });
+    const port1 = await app1.start();
+
+    try {
+      const initialGet = await fetch(`http://localhost:${port1}/api/memories/settings`);
+      expect(initialGet.status).toBe(200);
+      const initialJson = (await initialGet.json()) as MemorySettingsResponse;
+      expect(initialJson.reflectionModel).toEqual({});
+
+      const badAgyRes = await fetch(`http://localhost:${port1}/api/memories/settings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          reflectionModel: { provider: 'antigravity', model: 'gemini-3.8-flash' },
+        }),
+      });
+      expect(badAgyRes.status).toBe(400);
+
+      const missingModelRes = await fetch(`http://localhost:${port1}/api/memories/settings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          reflectionModel: { provider: 'openai', model: '   ' },
+        }),
+      });
+      expect(missingModelRes.status).toBe(400);
+
+      const saveRes = await fetch(`http://localhost:${port1}/api/memories/settings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          reflectionModel: { provider: ' openai ', model: ' gpt-4o-mini ' },
+        }),
+      });
+      expect(saveRes.status).toBe(200);
+      const saveJson = (await saveRes.json()) as MemorySettingsResponse & { success: boolean };
+      expect(saveJson.success).toBe(true);
+      expect(saveJson.reflectionModel).toEqual({
+        provider: 'openai',
+        model: 'gpt-4o-mini',
+      });
+      expect(app1.engine.getMemoryReflectionConfig()).toEqual({
+        provider: 'openai',
+        model: 'gpt-4o-mini',
+      });
+    } finally {
+      await app1.stop();
+    }
+
+    const app2 = createApp({
+      port: 0,
+      workspaceRoot: reflectDir,
+      dbPath: reflectDbPath,
+    });
+    const port2 = await app2.start();
+
+    try {
+      const getAfterRestart = await fetch(`http://localhost:${port2}/api/memories/settings`);
+      expect(getAfterRestart.status).toBe(200);
+      const restartJson = (await getAfterRestart.json()) as MemorySettingsResponse;
+      expect(restartJson.reflectionModel).toEqual({
+        provider: 'openai',
+        model: 'gpt-4o-mini',
+      });
+      expect(app2.engine.getMemoryReflectionConfig()).toEqual({
+        provider: 'openai',
+        model: 'gpt-4o-mini',
+      });
+
+      const resetRes = await fetch(`http://localhost:${port2}/api/memories/settings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reflectionModel: {} }),
+      });
+      expect(resetRes.status).toBe(200);
+      const resetJson = (await resetRes.json()) as MemorySettingsResponse;
+      expect(resetJson.reflectionModel).toEqual({});
+      expect(app2.engine.getMemoryReflectionConfig()).toEqual({});
+    } finally {
+      await app2.stop();
+    }
+  });
+
+  it('POST /api/memories/:id/verify and /promote reject cross-workspace memories with 403', async () => {
+    const memoryService = app.engine.getMemoryService()!;
+    const foreignWorkspace = path.resolve(tempDir, '..', 'foreign_unauthorized_workspace');
+
+    const foreignMem = memoryService.saveMemory({
+      scope: 'workspace',
+      workspaceRoot: foreignWorkspace,
+      category: 'fact',
+      title: 'Foreign workspace secret',
+      content: 'Belongs to another workspace',
+      source: 'user_ui',
+    });
+
+    const verifyRes = await fetch(`http://localhost:${port}/api/memories/${foreignMem.id}/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    expect(verifyRes.status).toBe(403);
+
+    const promoteRes = await fetch(`http://localhost:${port}/api/memories/${foreignMem.id}/promote`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target: 'harnirules' }),
+    });
+    expect(promoteRes.status).toBe(403);
+
+    // Clean up directly via service
+    memoryService.deleteMemory(foreignMem.id);
   });
 });

@@ -20,6 +20,7 @@ import type {
   MemoryLearningMode,
   MemoryPromoteResult,
   MemoryPromoteTarget,
+  MemoryReflectionModelConfig,
   MemoryScope,
   MemorySettingsResponse,
   MemoryStalenessReport,
@@ -68,6 +69,7 @@ export type {
   MemoryLearningMode,
   MemoryPromoteResult,
   MemoryPromoteTarget,
+  MemoryReflectionModelConfig,
   MemoryScope,
   MemorySettingsResponse,
   MemoryStalenessReport,
@@ -108,6 +110,15 @@ export interface SendPromptOptions {
   subagentsEnabled?: boolean;
 }
 
+export interface QueuedPromptItem {
+  id: string;
+  prompt: string;
+  contextFiles?: string[];
+  attachments?: FileAttachment[];
+  options?: SendPromptOptions;
+  createdAt: number;
+}
+
 export type WorkspaceViewMode = 'chat' | 'orchestrator';
 
 export interface ChatSliceState {
@@ -131,6 +142,7 @@ export interface ChatSliceState {
   swarmAlerts: Record<string, SwarmAlertItem[]>;
   sessionSchedules: Record<string, ScheduleInfo[]>;
   wakeupLogs: Record<string, WakeupEventInfo[]>;
+  queuedPrompts: Record<string, QueuedPromptItem[]>;
 }
 
 export interface ChatSliceActions {
@@ -140,11 +152,25 @@ export interface ChatSliceActions {
     attachments?: FileAttachment[],
     options?: SendPromptOptions,
   ) => void;
+  enqueuePrompt: (sessionId: string, item: Omit<QueuedPromptItem, 'id' | 'createdAt'>) => void;
+  removeQueuedPrompt: (sessionId: string, id: string) => void;
+  updateQueuedPrompt: (sessionId: string, id: string, prompt: string) => void;
+  clearQueuedPrompts: (sessionId: string) => void;
+  flushNextQueuedPrompt: (sessionId: string) => void;
   newSession: (folderId?: string) => void;
   switchSession: (sessionId: string) => void;
   deleteSession: (sessionId: string) => void;
+  renameSession: (sessionId: string, title: string) => void;
+  togglePinSession: (sessionId: string) => void;
   moveSessionToFolder: (sessionId: string, targetFolderId: string) => void;
   clearMessages: () => void;
+  editAndResendFromMessage: (
+    messageId: string,
+    newPrompt: string,
+    options?: { rollbackCheckpointId?: string },
+  ) => Promise<void>;
+  forkSessionFromMessage: (messageId: string) => void;
+  compactSession: () => void;
   cancelTask: () => void;
   cancelTaskForSession: (sessionId: string) => void;
   approveTool: (toolCallId: string, approved: boolean, feedback?: string) => void;
@@ -183,6 +209,8 @@ export interface WorkspaceSliceState {
   activeDiff: FileDiff | null;
   isDocumentViewerOpen: boolean;
   documentViewerWidth: number;
+  isDiffReviewOpen: boolean;
+  isCommandPaletteOpen: boolean;
   skills: AgentSkill[];
   isLoadingSkills: boolean;
   fileDiagnostics: Record<string, import('@harni/types').FileDiagnostic[]>;
@@ -198,7 +226,7 @@ export interface WorkspaceSliceState {
 }
 
 export interface WorkspaceSliceActions {
-  connect: (url?: string) => void;
+  connect: (url?: string, options?: { isReconnect?: boolean }) => void;
   createFolder: (name: string, path?: string) => string;
   renameFolder: (folderId: string, name: string) => void;
   deleteFolder: (folderId: string) => void;
@@ -213,6 +241,8 @@ export interface WorkspaceSliceActions {
   setActiveDiff: (diff: FileDiff | null) => void;
   setDocumentViewerOpen: (open: boolean) => void;
   setDocumentViewerWidth: (width: number) => void;
+  setDiffReviewOpen: (open: boolean) => void;
+  setCommandPaletteOpen: (open: boolean) => void;
   fetchSkills: (refresh?: boolean) => Promise<void>;
   rollbackCheckpoint: (sessionId?: string, checkpointId?: string) => Promise<boolean>;
   mergeWorktree: (sessionId: string, commitMessage?: string) => Promise<boolean>;
@@ -226,7 +256,7 @@ export interface WorkspaceSliceActions {
   ) => Promise<{ success: boolean; message?: string }>;
   sendTerminalInput: (data: string) => void;
   resizeTerminal: (cols: number, rows: number) => void;
-  registerTerminalDataCallback: (cb: (data: string) => void) => void;
+  registerTerminalDataCallback: (cb: ((data: string) => void) | null) => void;
 }
 
 export type WorkspaceSlice = WorkspaceSliceState & WorkspaceSliceActions;
@@ -240,10 +270,14 @@ export interface SettingsSliceState {
   customProviderName: string;
   customProviders: import('@harni/types').LLMProviderConfig[];
   isSettingsOpen: boolean;
+  settingsInitialTab: string | null;
   theme: string;
   fontSize: string;
   codeFont: string;
   compactMode: boolean;
+  notificationsEnabled: boolean;
+  notificationSoundEnabled: boolean;
+  notifyOnlyWhenHidden: boolean;
   mcpEnabled: boolean;
   mcpConfig: string;
   serverAuthToken: string;
@@ -276,6 +310,9 @@ export interface SettingsSliceActions {
   setFontSize: (size: string) => void;
   setCodeFont: (font: string) => void;
   setCompactMode: (compact: boolean) => void;
+  setNotificationsEnabled: (enabled: boolean) => void;
+  setNotificationSoundEnabled: (enabled: boolean) => void;
+  setNotifyOnlyWhenHidden: (onlyWhenHidden: boolean) => void;
   setServerAuthToken: (token: string) => void;
   setMcpEnabled: (enabled: boolean) => void;
   setMcpConfig: (config: string) => void;
@@ -292,6 +329,7 @@ export interface SettingsSliceActions {
   setContextWindow: (contextWindow: number | null) => void;
   setModelContextWindow: (modelId: string, contextWindow: number | null) => void;
   setSettingsOpen: (open: boolean) => void;
+  openSettingsTab: (tab: string) => void;
   fetchModelQuota: (provider?: LLMProviderType, forceRefresh?: boolean) => Promise<ModelQuotaResponse | null>;
   fetchWorkflowPlugins: () => Promise<void>;
   toggleWorkflowPlugin: (id: string, enabled: boolean) => Promise<void>;
@@ -335,6 +373,7 @@ export interface MemorySliceState {
   memoryLearningMode: MemoryLearningMode;
   isSavingMemorySettings: boolean;
   memoryEmbeddingConfig: MemoryEmbeddingPublicConfig;
+  memoryReflectionModel: MemoryReflectionModelConfig;
   isCheckingStaleness: boolean;
   isReindexingEmbeddings: boolean;
   lastStalenessReport: MemoryStalenessReport | null;
@@ -374,6 +413,7 @@ export interface MemorySliceActions {
     model: string;
     apiKey?: string;
   }) => Promise<boolean>;
+  updateMemoryReflectionModel: (config: MemoryReflectionModelConfig) => Promise<boolean>;
   reindexMemoryEmbeddings: () => Promise<{ indexedCount: number; failedCount: number } | null>;
   checkMemoryStaleness: () => Promise<MemoryStalenessReport | null>;
   verifyMemory: (id: string) => Promise<MemoryItem | null>;

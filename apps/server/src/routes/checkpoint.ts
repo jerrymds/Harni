@@ -146,4 +146,81 @@ export function registerCheckpointRoutes(router: Router): void {
       });
     }
   });
+
+  // GET /api/git/changes - List working tree changed files and diff stats
+  router.get('/api/git/changes', async ({ res, url, ctx }) => {
+    try {
+      const requestedRoot = url.searchParams.get('workspaceRoot') || undefined;
+      const workspaceRoot = resolveContextWorkspaceRoot(ctx, requestedRoot);
+      const result = await ctx.engine.getWorkingTreeChanges(workspaceRoot);
+      sendJsonResponse(res, 200, result);
+    } catch (err: unknown) {
+      sendJsonError(res, err, 500, {
+        isGitRepo: false,
+        files: [],
+        totalAdditions: 0,
+        totalDeletions: 0,
+      });
+    }
+  });
+
+  // GET /api/git/file-diff - Get HEAD vs working tree file contents
+  router.get('/api/git/file-diff', async ({ res, url, ctx }) => {
+    try {
+      const requestedRoot = url.searchParams.get('workspaceRoot') || undefined;
+      const workspaceRoot = resolveContextWorkspaceRoot(ctx, requestedRoot);
+      const filePath = url.searchParams.get('path') || '';
+      if (!filePath.trim()) {
+        sendJsonResponse(res, 400, { error: 'Missing path query parameter' });
+        return;
+      }
+      const diff = await ctx.engine.getFileDiffContents(filePath, workspaceRoot);
+      sendJsonResponse(res, 200, diff);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const defaultStatus = /Path traversal denied/i.test(msg)
+        ? 403
+        : /Invalid file path/i.test(msg)
+          ? 400
+          : 500;
+      sendJsonError(res, err, defaultStatus);
+    }
+  });
+
+  // POST /api/git/revert-file - Revert a single file in working tree
+  router.post('/api/git/revert-file', async ({ req, res, ctx }) => {
+    try {
+      const body = await readJsonBody<{
+        workspaceRoot?: string;
+        path?: string;
+      }>(req, ctx.readBodyOpts);
+      if (!body?.path?.trim()) {
+        sendJsonResponse(res, 400, {
+          success: false,
+          path: '',
+          message: 'Missing file path',
+        });
+        return;
+      }
+      const targetRoot = resolveContextWorkspaceRoot(ctx, body.workspaceRoot);
+      const result = await ctx.engine.revertSingleFile(body.path, targetRoot);
+      if (result.success) {
+        ctx.fsService.invalidateCache(targetRoot);
+        ctx.fsService.notifyTreeChange(targetRoot);
+      }
+      sendJsonResponse(res, result.success ? 200 : 400, result);
+    } catch (err: unknown) {
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      const defaultStatus = /Path traversal denied/i.test(errorMsg)
+        ? 403
+        : /Invalid file path/i.test(errorMsg)
+          ? 400
+          : 500;
+      sendJsonError(res, err, defaultStatus, {
+        success: false,
+        path: '',
+        message: errorMsg,
+      });
+    }
+  });
 }

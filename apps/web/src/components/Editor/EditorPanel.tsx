@@ -16,6 +16,7 @@ import {
 import { useAgentStore, useShallow } from '../../store/useAgentStore.js';
 import { safeUrlTransform } from '../../utils/url.js';
 import { getMonacoLanguage } from '../../utils/monacoLanguage.js';
+import { MermaidBlock } from '../Chat/MermaidBlock.js';
 
 export const EditorPanel: React.FC = () => {
   const {
@@ -25,6 +26,7 @@ export const EditorPanel: React.FC = () => {
     closeActiveFile,
     setActiveDiff,
     theme,
+    isDocumentViewerOpen,
     documentViewerWidth,
     setDocumentViewerWidth,
     setDocumentViewerOpen,
@@ -36,6 +38,7 @@ export const EditorPanel: React.FC = () => {
       closeActiveFile: s.closeActiveFile,
       setActiveDiff: s.setActiveDiff,
       theme: s.theme,
+      isDocumentViewerOpen: s.isDocumentViewerOpen,
       documentViewerWidth: s.documentViewerWidth,
       setDocumentViewerWidth: s.setDocumentViewerWidth,
       setDocumentViewerOpen: s.setDocumentViewerOpen,
@@ -74,21 +77,25 @@ export const EditorPanel: React.FC = () => {
     }
   };
 
+  const handleSaveRef = useRef(handleSave);
+  handleSaveRef.current = handleSave;
+
   const handleToggleWidth = () => {
     setDocumentViewerWidth(documentViewerWidth === 80 ? 50 : 80);
   };
 
   // Keyboard shortcut Ctrl+S
   useEffect(() => {
+    if (!isDocumentViewerOpen || !activeFile) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key === 's') {
         e.preventDefault();
-        handleSave();
+        handleSaveRef.current();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [currentContent, activeFile]);
+  }, [isDocumentViewerOpen, activeFile]);
 
   // Diff Review View
   if (activeDiff) {
@@ -353,6 +360,7 @@ export const EditorPanel: React.FC = () => {
                       {children}
                     </td>
                   ),
+                  pre: ({ children }) => <>{children}</>,
                   code: ({ className, children, ...props }) => {
                     const match = /language-(\w+)/.exec(className || '');
                     const isInline = !match && !String(children).includes('\n');
@@ -365,6 +373,9 @@ export const EditorPanel: React.FC = () => {
                           {children}
                         </code>
                       );
+                    }
+                    if (!isInline && match?.[1]?.toLowerCase() === 'mermaid') {
+                      return <MermaidBlock code={String(children).replace(/\n$/, '')} />;
                     }
                     return (
                       <div className="my-3 rounded-xl overflow-hidden border border-ag-border bg-ag-void shadow-soft">

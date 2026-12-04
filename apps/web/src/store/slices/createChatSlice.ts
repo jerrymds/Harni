@@ -1,15 +1,17 @@
 import type { StateCreator } from 'zustand';
-import { normalizeAgentMode, type AgentStatus, type ChatMessage, type ChatSession, type LLMProviderType, type ModelInfo } from '@harni/types';
-import type { AgentStoreState, ChatSlice } from '../types.js';
+import { normalizeAgentMode, type AgentStatus, type ChatMessage, type ChatSession, type ModelInfo } from '@harni/types';
+import type { AgentStoreState, ChatSlice, QueuedPromptItem } from '../types.js';
 import {
   apiFetch,
   cleanChangedFilePath,
   clearMessagesInDB,
   deleteSessionFromDB,
+  getInitialSavedProviderAndModel,
   loadSavedFolders,
   loadSavedSessions,
   loadSavedSubagents,
   PROVIDER_DEFAULT_MODELS,
+  safeStorageSet,
   saveFoldersToStorage,
   saveSessionsToStorage,
   saveSubagentsToStorage,
@@ -18,11 +20,7 @@ import {
   syncSettingsToDB,
 } from '../utils.js';
 
-const savedProvider = (localStorage.getItem('harni_web_provider') as LLMProviderType) || 'cline';
-const savedModel =
-  localStorage.getItem('harni_web_model') ||
-  localStorage.getItem(`harni_web_model_${savedProvider}`) ||
-  PROVIDER_DEFAULT_MODELS[savedProvider];
+const { savedProvider, savedModel } = getInitialSavedProviderAndModel();
 const savedMode = normalizeAgentMode(localStorage.getItem('harni_web_mode'));
 const initialFolders = loadSavedFolders();
 const defaultFolderId = initialFolders[0]?.id || 'folder_default';
@@ -49,6 +47,7 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
   swarmAlerts: {},
   sessionSchedules: {},
   wakeupLogs: {},
+  queuedPrompts: {},
 
   sendPrompt: (prompt, contextFiles, attachments, options) => {
     const {
@@ -171,6 +170,190 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
     ws.send(JSON.stringify(msg));
   },
 
+  enqueuePrompt: (sessionId, item) => {
+    const newItem: QueuedPromptItem = {
+      ...item,
+      id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      createdAt: Date.now(),
+    };
+    set((state) => ({
+      queuedPrompts: {
+        ...state.queuedPrompts,
+        [sessionId]: [...(state.queuedPrompts[sessionId] || []), newItem],
+      },
+    }));
+  },
+
+  removeQueuedPrompt: (sessionId, id) => {
+    set((state) => {
+      const existing = state.queuedPrompts[sessionId] || [];
+      const filtered = existing.filter((item) => item.id !== id);
+      const next = { ...state.queuedPrompts };
+      if (filtered.length > 0) {
+        next[sessionId] = filtered;
+      } else {
+        delete next[sessionId];
+      }
+      return { queuedPrompts: next };
+    });
+  },
+
+  updateQueuedPrompt: (sessionId, id, prompt) => {
+    set((state) => {
+      const existing = state.queuedPrompts[sessionId] || [];
+      const updated = existing.map((item) =>
+        item.id === id ? { ...item, prompt } : item,
+      );
+      return {
+        queuedPrompts: {
+          ...state.queuedPrompts,
+          [sessionId]: updated,
+        },
+      };
+    });
+  },
+
+  clearQueuedPrompts: (sessionId) => {
+    set((state) => {
+      const next = { ...state.queuedPrompts };
+      delete next[sessionId];
+      return { queuedPrompts: next };
+    });
+  },
+
+  flushNextQueuedPrompt: (sessionId) => {
+    const queue = get().queuedPrompts[sessionId] || [];
+    if (queue.length === 0) return;
+
+    const { ws } = get();
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      get().connect();
+      return;
+    }
+
+    const [nextItem, ...rest] = queue;
+    if (!nextItem) return;
+
+    const nextQueuedMap = { ...get().queuedPrompts };
+    if (rest.length > 0) {
+      nextQueuedMap[sessionId] = rest;
+    } else {
+      delete nextQueuedMap[sessionId];
+    }
+    set({ queuedPrompts: nextQueuedMap });
+
+    if (sessionId === get().currentSessionId) {
+      get().sendPrompt(
+        nextItem.prompt,
+        nextItem.contextFiles,
+        nextItem.attachments,
+        nextItem.options,
+      );
+      return;
+    }
+
+    // Background session flush
+    const { sessions, folders, activeFolderId } = get();
+    const targetSession = sessions.find((s) => s.id === sessionId);
+    if (!targetSession) return;
+
+    const targetFolderId = targetSession.folderId || activeFolderId;
+    const targetFolder = folders.find((f) => f.id === targetFolderId);
+    const workspaceRoot = targetFolder?.path;
+    const prevMessages = Array.isArray(targetSession.messages) ? targetSession.messages : [];
+    const userMsg: ChatMessage = {
+      id: `msg_user_${Date.now()}`,
+      role: 'user',
+      content: nextItem.prompt,
+      attachments: nextItem.attachments && nextItem.attachments.length > 0 ? nextItem.attachments : undefined,
+      timestamp: Date.now(),
+    };
+    const newMessages = [...prevMessages, userMsg];
+    const mode = normalizeAgentMode(targetSession.mode || get().selectedMode);
+    const provider = targetSession.provider || get().selectedProvider;
+    const model = targetSession.model || get().selectedModel;
+
+    const updatedSessions = sessions.map((s) =>
+      s.id === sessionId
+        ? {
+            ...s,
+            title:
+              s.messageCount === 0
+                ? nextItem.prompt.trim()
+                  ? nextItem.prompt.slice(0, 26) + (nextItem.prompt.length > 26 ? '...' : '')
+                  : nextItem.attachments?.[0]?.name || '新對話'
+                : s.title,
+            messageCount: s.messageCount + 1,
+            mode,
+            provider,
+            model,
+            status: 'thinking' as AgentStatus,
+            activeThinking: '',
+            updatedAt: Date.now(),
+            messages: newMessages,
+          }
+        : s,
+    );
+
+    set({ sessions: updatedSessions });
+    saveSessionsToStorage(updatedSessions);
+    const synced = updatedSessions.find((s) => s.id === sessionId);
+    if (synced) syncSessionToDB(synced);
+
+    ws.send(
+      JSON.stringify({
+        type: 'session:subscribe',
+        payload: { sessionId },
+      }),
+    );
+
+    const workflowPlugins = get().workflowPlugins;
+    const autoTestPlugin = workflowPlugins.find((p) => p.id === 'harni.auto-test-repair');
+    const gitPlugin = workflowPlugins.find((p) => p.id === 'harni.git-workspace');
+    const isAutoTestPluginEnabled = autoTestPlugin ? autoTestPlugin.enabled : get().autoTestEnabled;
+    const isGitPluginEnabled = gitPlugin ? gitPlugin.enabled : true;
+    const isSwarmSlash = /^\/swarm(?:\s|$)/i.test(nextItem.prompt.trimStart());
+    const resolvedSubagentsEnabled =
+      nextItem.options?.subagentsEnabled ?? (isSwarmSlash ? true : get().subagentsEnabled);
+
+    ws.send(
+      JSON.stringify({
+        type: 'user:prompt',
+        payload: {
+          sessionId,
+          prompt: nextItem.prompt,
+          attachments: nextItem.attachments && nextItem.attachments.length > 0 ? nextItem.attachments : undefined,
+          mode,
+          provider,
+          model: model || undefined,
+          apiKey: provider === 'custom' ? (get().customApiKey || undefined) : undefined,
+          baseURL:
+            (provider === 'custom'
+              ? get().customBaseUrl
+              : get().providerBaseUrls[provider] ||
+                (get().customProviders || []).find((p) => p.id === provider)?.defaultBaseUrl) ||
+            undefined,
+          autoApprove: get().autoApprove,
+          autoTest: isAutoTestPluginEnabled,
+          testCommand: get().autoTestCommand || undefined,
+          enableWorktree: isGitPluginEnabled && get().worktreeIsolationEnabled,
+          enableCheckpoint: isGitPluginEnabled && get().gitCheckpointEnabled,
+          subagentsEnabled: resolvedSubagentsEnabled,
+          modelTierMap: (get().subagentModelTierMaps || {})[provider] || {},
+          strictOrchestration: Boolean(get().strictOrchestration),
+          thinkingDepth: get().thinkingDepth,
+          contextWindow:
+            (model && get().modelContextWindows[model]) ||
+            get().contextWindow ||
+            undefined,
+          contextFiles: nextItem.contextFiles,
+          workspaceRoot: workspaceRoot || undefined,
+          history: prevMessages,
+        },
+      }),
+    );
+  },
+
   cancelTask: () => {
     get().cancelTaskForSession(get().currentSessionId);
   },
@@ -283,8 +466,8 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
 
     const updatedSessions = [newSessionItem, ...sessions];
 
-    localStorage.setItem('harni_web_current_session_id', newId);
-    localStorage.setItem('harni_web_active_folder_id', folderId);
+    safeStorageSet('harni_web_current_session_id', newId);
+    safeStorageSet('harni_web_active_folder_id', folderId);
 
     set({
       sessions: updatedSessions,
@@ -346,16 +529,17 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
       const targetFolder = folders.find((f) => f.id === folderId);
 
       // Auto-switch to model and provider bound to this session!
-      const targetProvider = target.provider || get().selectedProvider;
+      const prevProvider = get().selectedProvider;
+      const targetProvider = target.provider || prevProvider;
       const targetModel = target.model || get().selectedModel;
 
-      localStorage.setItem('harni_web_current_session_id', sessionId);
-      localStorage.setItem('harni_web_active_folder_id', folderId);
+      safeStorageSet('harni_web_current_session_id', sessionId);
+      safeStorageSet('harni_web_active_folder_id', folderId);
       if (target.provider) {
-        localStorage.setItem('harni_web_provider', target.provider);
+        safeStorageSet('harni_web_provider', target.provider);
       }
       if (target.model) {
-        localStorage.setItem('harni_web_model', target.model);
+        safeStorageSet('harni_web_model', target.model);
       }
 
       set({
@@ -373,7 +557,7 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
         tokenUsage: target.tokenUsage || { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
       });
 
-      if (target.provider && target.provider !== get().selectedProvider) {
+      if (target.provider && target.provider !== prevProvider) {
         get().fetchModels(target.provider);
       }
 
@@ -421,6 +605,7 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
     const nextSwarmAlerts = omitSessionKey(get().swarmAlerts);
     const nextSchedules = omitSessionKey(get().sessionSchedules);
     const nextWakeupLogs = omitSessionKey(get().wakeupLogs);
+    const nextQueuedPrompts = omitSessionKey(get().queuedPrompts);
 
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(
@@ -448,18 +633,23 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
         model: selectedModel,
         messages: [],
       };
-      localStorage.setItem('harni_web_current_session_id', defaultId);
+      safeStorageSet('harni_web_current_session_id', defaultId);
       set({
         sessions: [defaultSession],
         currentSessionId: defaultId,
         messages: [],
         status: 'idle',
+        activeThinking: '',
+        pendingApproval: null,
+        pendingQuestion: null,
+        tokenUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
         subagents: currentSubagents,
         sessionChangedFiles: nextChangedFiles,
         swarmBoards: nextSwarmBoards,
         swarmAlerts: nextSwarmAlerts,
         sessionSchedules: nextSchedules,
         wakeupLogs: nextWakeupLogs,
+        queuedPrompts: nextQueuedPrompts,
       });
       saveSubagentsToStorage(currentSubagents);
       if (ws && ws.readyState === WebSocket.OPEN) {
@@ -475,13 +665,34 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
       return;
     }
 
-    const nextActiveId =
-      currentSessionId === sessionId ? filtered[0]?.id || '' : currentSessionId;
+    if (currentSessionId !== sessionId) {
+      set({
+        sessions: filtered,
+        subagents: currentSubagents,
+        sessionChangedFiles: nextChangedFiles,
+        swarmBoards: nextSwarmBoards,
+        swarmAlerts: nextSwarmAlerts,
+        sessionSchedules: nextSchedules,
+        wakeupLogs: nextWakeupLogs,
+        queuedPrompts: nextQueuedPrompts,
+      });
+      saveSubagentsToStorage(currentSubagents);
+      saveSessionsToStorage(filtered, true);
+      return;
+    }
+
+    const nextActiveId = filtered[0]?.id || '';
     const nextSession = filtered.find((s) => s.id === nextActiveId);
 
-    localStorage.setItem('harni_web_current_session_id', nextActiveId);
+    safeStorageSet('harni_web_current_session_id', nextActiveId);
     if (nextSession?.folderId) {
-      localStorage.setItem('harni_web_active_folder_id', nextSession.folderId);
+      safeStorageSet('harni_web_active_folder_id', nextSession.folderId);
+    }
+    if (nextSession?.provider) {
+      safeStorageSet('harni_web_provider', nextSession.provider);
+    }
+    if (nextSession?.model) {
+      safeStorageSet('harni_web_model', nextSession.model);
     }
 
     const nextProvider = nextSession?.provider || selectedProvider;
@@ -491,16 +702,22 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
       sessions: filtered,
       currentSessionId: nextActiveId,
       activeFolderId: nextSession?.folderId || activeFolderId,
-      messages: nextSession?.messages || [],
+      messages: Array.isArray(nextSession?.messages) ? nextSession.messages : [],
+      selectedMode: normalizeAgentMode(nextSession?.mode || selectedMode),
       selectedProvider: nextProvider,
       selectedModel: nextModel,
-      status: 'idle',
+      activeThinking: nextSession?.activeThinking || '',
+      pendingApproval: nextSession?.pendingApproval || null,
+      pendingQuestion: nextSession?.pendingQuestion || null,
+      status: nextSession?.status || 'idle',
+      tokenUsage: nextSession?.tokenUsage || { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
       subagents: currentSubagents,
       sessionChangedFiles: nextChangedFiles,
       swarmBoards: nextSwarmBoards,
       swarmAlerts: nextSwarmAlerts,
       sessionSchedules: nextSchedules,
       wakeupLogs: nextWakeupLogs,
+      queuedPrompts: nextQueuedPrompts,
     });
     saveSubagentsToStorage(currentSubagents);
     if (ws && ws.readyState === WebSocket.OPEN && nextActiveId) {
@@ -516,6 +733,30 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
       active_session_id: nextActiveId,
       active_folder_id: nextSession?.folderId || activeFolderId,
     });
+  },
+
+  renameSession: (sessionId, title) => {
+    const trimmed = title.trim();
+    if (!trimmed) return;
+    const { sessions } = get();
+    const updated = sessions.map((s) =>
+      s.id === sessionId ? { ...s, title: trimmed, updatedAt: Date.now() } : s,
+    );
+    set({ sessions: updated });
+    saveSessionsToStorage(updated, true);
+    const targetSession = updated.find((s) => s.id === sessionId);
+    if (targetSession) syncSessionToDB(targetSession, true);
+  },
+
+  togglePinSession: (sessionId) => {
+    const { sessions } = get();
+    const updated = sessions.map((s) =>
+      s.id === sessionId ? { ...s, pinned: !s.pinned, updatedAt: Date.now() } : s,
+    );
+    set({ sessions: updated });
+    saveSessionsToStorage(updated, true);
+    const targetSession = updated.find((s) => s.id === sessionId);
+    if (targetSession) syncSessionToDB(targetSession, true);
   },
 
   moveSessionToFolder: (sessionId, targetFolderId) => {
@@ -547,6 +788,7 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
     const nextSwarmAlerts = omitCurrent(get().swarmAlerts);
     const nextSchedules = omitCurrent(get().sessionSchedules);
     const nextWakeupLogs = omitCurrent(get().wakeupLogs);
+    const nextQueuedPrompts = omitCurrent(get().queuedPrompts);
 
     const updatedSessions = sessions.map((s) =>
       s.id === currentSessionId
@@ -557,6 +799,7 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
             status: 'idle' as AgentStatus,
             activeThinking: '',
             pendingApproval: null,
+            pendingQuestion: null,
             tokenUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
             updatedAt: Date.now(),
           }
@@ -569,6 +812,7 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
       status: 'idle',
       activeThinking: '',
       pendingApproval: null,
+      pendingQuestion: null,
       tokenUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
       subagents: currentSubagents,
       sessionChangedFiles: nextChangedFiles,
@@ -576,15 +820,144 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
       swarmAlerts: nextSwarmAlerts,
       sessionSchedules: nextSchedules,
       wakeupLogs: nextWakeupLogs,
+      queuedPrompts: nextQueuedPrompts,
     });
     saveSubagentsToStorage(currentSubagents);
     saveSessionsToStorage(updatedSessions, true);
     clearMessagesInDB(currentSessionId);
   },
 
+  editAndResendFromMessage: async (messageId, newPrompt, options) => {
+    const trimmed = newPrompt.trim();
+    if (!trimmed) return;
+
+    const { messages, currentSessionId } = get();
+    const idx = messages.findIndex((m) => m.id === messageId);
+    if (idx === -1) return;
+
+    const originalAttachments = messages[idx]?.attachments;
+
+    if (options?.rollbackCheckpointId) {
+      const rolledBack = await get().rollbackCheckpoint(
+        currentSessionId,
+        options.rollbackCheckpointId,
+      );
+      if (!rolledBack || get().currentSessionId !== currentSessionId) {
+        return;
+      }
+    }
+
+    const truncatedMessages = messages.slice(0, idx);
+    const updatedSessions = get().sessions.map((s) =>
+      s.id === currentSessionId
+        ? {
+            ...s,
+            messages: truncatedMessages,
+            messageCount: truncatedMessages.length,
+            updatedAt: Date.now(),
+          }
+        : s,
+    );
+
+    set({
+      messages: truncatedMessages,
+      sessions: updatedSessions,
+      activeThinking: '',
+      pendingApproval: null,
+      pendingQuestion: null,
+    });
+
+    saveSessionsToStorage(updatedSessions);
+    const targetSession = updatedSessions.find((s) => s.id === currentSessionId);
+    if (targetSession) syncSessionToDB(targetSession);
+
+    get().sendPrompt(trimmed, undefined, originalAttachments);
+  },
+
+  forkSessionFromMessage: (messageId) => {
+    const {
+      messages,
+      sessions,
+      currentSessionId,
+      activeFolderId,
+      selectedMode,
+      selectedProvider,
+      selectedModel,
+      ws,
+    } = get();
+
+    const idx = messages.findIndex((m) => m.id === messageId);
+    if (idx === -1) return;
+
+    const forkedMessages = messages.slice(0, idx + 1).map((m) => ({ ...m }));
+    const currentSession = sessions.find((s) => s.id === currentSessionId);
+    const forkedId = `session_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const now = Date.now();
+    const forkedFolderId = currentSession?.folderId || activeFolderId;
+
+    const forkedSession: ChatSession = {
+      id: forkedId,
+      folderId: forkedFolderId,
+      title: `${(currentSession?.title || '對話').replace(/\s*\(Fork\)$/, '')} (Fork)`,
+      createdAt: now,
+      updatedAt: now,
+      messageCount: forkedMessages.length,
+      mode: selectedMode,
+      provider: selectedProvider,
+      model: selectedModel,
+      status: 'idle',
+      messages: forkedMessages,
+    };
+
+    const updatedSessions = [forkedSession, ...sessions];
+    safeStorageSet('harni_web_current_session_id', forkedId);
+
+    set({
+      sessions: updatedSessions,
+      currentSessionId: forkedId,
+      activeFolderId: forkedFolderId,
+      activeWorkspaceView: 'chat',
+      messages: forkedMessages,
+      status: 'idle',
+      activeThinking: '',
+      pendingApproval: null,
+      pendingQuestion: null,
+    });
+
+    saveSessionsToStorage(updatedSessions, true);
+    syncSessionToDB(forkedSession, true);
+    syncSettingsToDB({
+      active_session_id: forkedId,
+      active_folder_id: forkedFolderId,
+    });
+
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(
+        JSON.stringify({
+          type: 'session:subscribe',
+          payload: { sessionId: forkedId },
+        }),
+      );
+    }
+  },
+
+  compactSession: () => {
+    const { ws, currentSessionId, messages } = get();
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      console.warn('[compactSession] WebSocket is not connected!');
+      return;
+    }
+    ws.send(
+      JSON.stringify({
+        type: 'session:compact',
+        payload: { sessionId: currentSessionId, history: messages },
+      }),
+    );
+  },
+
   setMode: (mode) => {
     const normalizedMode = normalizeAgentMode(mode);
-    localStorage.setItem('harni_web_mode', normalizedMode);
+    safeStorageSet('harni_web_mode', normalizedMode);
     const { sessions, currentSessionId } = get();
     const updatedSessions = sessions.map((s) =>
       s.id === currentSessionId ? { ...s, mode: normalizedMode, updatedAt: Date.now() } : s,
@@ -596,14 +969,14 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
   },
 
   setProvider: (provider) => {
-    localStorage.setItem('harni_web_provider', provider);
+    safeStorageSet('harni_web_provider', provider);
     const customProv = (get().customProviders || []).find((p) => p.id === provider);
     const savedForProvider =
       localStorage.getItem(`harni_web_model_${provider}`) ||
       customProv?.defaultModel ||
       PROVIDER_DEFAULT_MODELS[provider] ||
       '';
-    localStorage.setItem('harni_web_model', savedForProvider);
+    safeStorageSet('harni_web_model', savedForProvider);
 
     const providerBaseUrl =
       get().providerBaseUrls[provider] || customProv?.defaultBaseUrl || '';
@@ -632,8 +1005,8 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
   },
 
   setModel: (model) => {
-    localStorage.setItem('harni_web_model', model);
-    localStorage.setItem(`harni_web_model_${get().selectedProvider}`, model);
+    safeStorageSet('harni_web_model', model);
+    safeStorageSet(`harni_web_model_${get().selectedProvider}`, model);
 
     const { sessions, currentSessionId, selectedProvider } = get();
     const updatedSessions = sessions.map((s) =>
@@ -692,7 +1065,7 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
         if (!currentModel && models.length > 0) {
           const fallback = models[0]?.id || '';
           set({ selectedModel: fallback });
-          localStorage.setItem('harni_web_model', fallback);
+          safeStorageSet('harni_web_model', fallback);
         }
       }
     } catch (err) {

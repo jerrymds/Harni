@@ -1314,6 +1314,7 @@ function getMcpServerUrlsSignature(servers?: AcpMcpServerSpec[]): string {
  */
 export class AgyAcpSessionPool {
   private readonly sessions = new Map<string, AgyAcpSession>();
+  private readonly pendingStarts = new Map<string, Promise<AgyAcpSession>>();
   private readonly maxSessions: number;
   private readonly idleTimeoutMs: number;
   private reapTimer: ReturnType<typeof setInterval> | null = null;
@@ -1323,6 +1324,34 @@ export class AgyAcpSessionPool {
     this.idleTimeoutMs = idleTimeoutMs;
   }
 
+  private doesSessionMatch(existing: AgyAcpSession, options: AgyAcpSessionOptions): boolean {
+    const targetGeminiDir = resolveGeminiDir(options.geminiDir);
+    const targetWorkspace = normalizeWorkspaceForMatch(options.workspaceDir);
+    const existingWorkspace = normalizeWorkspaceForMatch(existing.workspaceDir);
+    const targetMcpSignature = options.mcpToolsSignature ?? '';
+    const targetMcpUrls = getMcpServerUrlsSignature(options.mcpServers);
+    const existingMcpUrls = getMcpServerUrlsSignature(existing.mcpServers);
+    return (
+      existing.isAlive &&
+      existingWorkspace === targetWorkspace &&
+      existing.geminiDir === targetGeminiDir &&
+      existing.dangerouslySkipPermissions === (options.dangerouslySkipPermissions ?? false) &&
+      existing.interactivePermissions === (options.interactivePermissions ?? false) &&
+      existing.mcpToolsSignature === targetMcpSignature &&
+      existingMcpUrls === targetMcpUrls
+    );
+  }
+
+  private async awaitPendingStart(sessionKey: string): Promise<void> {
+    const pending = this.pendingStarts.get(sessionKey);
+    if (!pending) return;
+    try {
+      await pending;
+    } catch {
+      // Ignore failed in-flight start and continue creating a fresh session
+    }
+  }
+
   public async getOrCreateSession(
     sessionKey: string,
     options: AgyAcpSessionOptions,
@@ -1330,24 +1359,19 @@ export class AgyAcpSessionPool {
   ): Promise<{ session: AgyAcpSession; isNew: boolean }> {
     await this.reapIdleSessions();
 
+    if (this.pendingStarts.has(sessionKey)) {
+      await this.awaitPendingStart(sessionKey);
+      const settled = this.sessions.get(sessionKey);
+      if (settled && this.doesSessionMatch(settled, options)) {
+        settled.lastUsed = Date.now();
+        this.ensureReapTimer();
+        return { session: settled, isNew: false };
+      }
+    }
+
     const existing = this.sessions.get(sessionKey);
     if (existing) {
-      const targetGeminiDir = resolveGeminiDir(options.geminiDir);
-      const targetWorkspace = normalizeWorkspaceForMatch(options.workspaceDir);
-      const existingWorkspace = normalizeWorkspaceForMatch(existing.workspaceDir);
-      const targetMcpSignature = options.mcpToolsSignature ?? '';
-      const targetMcpUrls = getMcpServerUrlsSignature(options.mcpServers);
-      const existingMcpUrls = getMcpServerUrlsSignature(existing.mcpServers);
-      const matches =
-        existing.isAlive &&
-        existingWorkspace === targetWorkspace &&
-        existing.geminiDir === targetGeminiDir &&
-        existing.dangerouslySkipPermissions === (options.dangerouslySkipPermissions ?? false) &&
-        existing.interactivePermissions === (options.interactivePermissions ?? false) &&
-        existing.mcpToolsSignature === targetMcpSignature &&
-        existingMcpUrls === targetMcpUrls;
-
-      if (matches) {
+      if (this.doesSessionMatch(existing, options)) {
         existing.lastUsed = Date.now();
         this.ensureReapTimer();
         return { session: existing, isNew: false };
@@ -1362,8 +1386,40 @@ export class AgyAcpSessionPool {
       await this.evictOldestNonBusy();
     }
 
+    if (this.pendingStarts.has(sessionKey)) {
+      await this.awaitPendingStart(sessionKey);
+      const settled = this.sessions.get(sessionKey);
+      if (settled) {
+        if (this.doesSessionMatch(settled, options)) {
+          settled.lastUsed = Date.now();
+          this.ensureReapTimer();
+          return { session: settled, isNew: false };
+        }
+        this.sessions.delete(sessionKey);
+        this.stopReapTimerIfEmpty();
+        await settled.close();
+      }
+    }
+
     const session = new AgyAcpSession(options);
-    await session.start(signal);
+    const startPromise = (async () => {
+      await session.start(signal);
+      return session;
+    })();
+    this.pendingStarts.set(sessionKey, startPromise);
+
+    try {
+      await startPromise;
+    } finally {
+      if (this.pendingStarts.get(sessionKey) === startPromise) {
+        this.pendingStarts.delete(sessionKey);
+      }
+    }
+
+    const prev = this.sessions.get(sessionKey);
+    if (prev && prev !== session) {
+      await prev.close().catch(() => {});
+    }
     this.sessions.set(sessionKey, session);
     this.ensureReapTimer();
     return { session, isNew: true };

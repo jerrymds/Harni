@@ -37,7 +37,26 @@ function html(message: string, ok: boolean): string {
 
 export class OpenAIAuthPage {
   private static callbackServer: http.Server | null = null;
+  private static callbackServerTimer: NodeJS.Timeout | null = null;
+  private static readonly CALLBACK_SERVER_TTL_MS = 300_000;
   private static modelCache = new Map<string, { expiresAt: number; models: Array<{ id: string; name: string; description?: string }> }>();
+  private static refreshInFlight: Promise<{ accessToken: string; accountId?: string } | null> | null = null;
+
+  public static closeCallbackServer(): void {
+    if (this.callbackServerTimer) {
+      clearTimeout(this.callbackServerTimer);
+      this.callbackServerTimer = null;
+    }
+    if (this.callbackServer) {
+      const server = this.callbackServer;
+      this.callbackServer = null;
+      try {
+        server.close();
+      } catch {
+        // Ignore close errors
+      }
+    }
+  }
 
   public static generatePkce(): { verifier: string; challenge: string } {
     const verifier = crypto.randomBytes(32).toString('base64url');
@@ -68,9 +87,14 @@ export class OpenAIAuthPage {
   }
 
   public static async beginLogin(db: DBService): Promise<string> {
+    if (this.callbackServerTimer) {
+      clearTimeout(this.callbackServerTimer);
+      this.callbackServerTimer = null;
+    }
     if (this.callbackServer) {
-      await new Promise<void>((resolve) => this.callbackServer!.close(() => resolve()));
+      const prevServer = this.callbackServer;
       this.callbackServer = null;
+      await new Promise<void>((resolve) => prevServer.close(() => resolve()));
     }
     const { verifier, challenge } = this.generatePkce();
     const state = this.generateState();
@@ -95,16 +119,29 @@ export class OpenAIAuthPage {
         res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
         res.end(html(err instanceof Error ? err.message : String(err), false));
       } finally {
-        setTimeout(() => server.close(), 250);
-        this.callbackServer = null;
+        if (this.callbackServerTimer) {
+          clearTimeout(this.callbackServerTimer);
+          this.callbackServerTimer = null;
+        }
+        const closeTimer = setTimeout(() => server.close(), 250);
+        closeTimer.unref?.();
+        if (this.callbackServer === server) {
+          this.callbackServer = null;
+        }
       }
     });
 
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject);
-      server.listen(port, () => resolve());
+      server.listen(port, '127.0.0.1', () => resolve());
     });
     this.callbackServer = server;
+    this.callbackServerTimer = setTimeout(() => {
+      if (this.callbackServer === server) {
+        this.closeCallbackServer();
+      }
+    }, this.CALLBACK_SERVER_TTL_MS);
+    this.callbackServerTimer.unref?.();
     return this.buildAuthorizeUrl(state, challenge);
   }
 
@@ -146,19 +183,29 @@ export class OpenAIAuthPage {
     const payload = db.getOAuthPayload('openai');
     if (!payload?.accessToken) return null;
     if (payload.expiresAt && Date.now() >= payload.expiresAt - 5 * 60 * 1000 && payload.refreshToken) {
-      const res = await fetch(`${OPENAI_OAUTH_ISSUER}/oauth/token`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ client_id: OPENAI_OAUTH_CLIENT_ID, grant_type: 'refresh_token', refresh_token: payload.refreshToken }),
-        signal: AbortSignal.timeout(20_000),
-      });
-      const tokens = await res.json().catch(() => ({})) as TokenResponse;
-      if (!res.ok || !tokens.access_token) throw new Error(tokens.error_description || 'OpenAI 登入已過期，請重新登入。');
-      this.storeTokens(db, tokens, payload);
-      const updated = db.getOAuthPayload('openai');
-      return {
-        accessToken: updated?.accessToken || tokens.access_token,
-        accountId: updated?.accountId,
-      };
+      if (this.refreshInFlight) {
+        return await this.refreshInFlight;
+      }
+      this.refreshInFlight = (async () => {
+        try {
+          const res = await fetch(`${OPENAI_OAUTH_ISSUER}/oauth/token`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ client_id: OPENAI_OAUTH_CLIENT_ID, grant_type: 'refresh_token', refresh_token: payload.refreshToken }),
+            signal: AbortSignal.timeout(20_000),
+          });
+          const tokens = await res.json().catch(() => ({})) as TokenResponse;
+          if (!res.ok || !tokens.access_token) throw new Error(tokens.error_description || 'OpenAI 登入已過期，請重新登入。');
+          this.storeTokens(db, tokens, payload);
+          const updated = db.getOAuthPayload('openai');
+          return {
+            accessToken: updated?.accessToken || tokens.access_token,
+            accountId: updated?.accountId,
+          };
+        } finally {
+          this.refreshInFlight = null;
+        }
+      })();
+      return await this.refreshInFlight;
     }
     return { accessToken: payload.accessToken, accountId: payload.accountId };
   }

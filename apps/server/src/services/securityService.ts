@@ -175,9 +175,19 @@ export class SecurityService {
       throw new Error('Corrupted ciphertext');
     }
 
+    if (ivHex.length !== 24 || tagHex.length !== 32) {
+      throw new Error('Corrupted ciphertext: invalid IV or auth tag length');
+    }
+
+    const iv = Buffer.from(ivHex, 'hex');
+    const authTag = Buffer.from(tagHex, 'hex');
+    if (iv.length !== 12 || authTag.length !== 16) {
+      throw new Error('Corrupted ciphertext: invalid IV or auth tag length');
+    }
+
     return {
-      iv: Buffer.from(ivHex, 'hex'),
-      authTag: Buffer.from(tagHex, 'hex'),
+      iv,
+      authTag,
       encryptedHex,
     };
   }

@@ -84,7 +84,10 @@ export function getAllowedWorkspaceRoots(opts: WorkspaceAuthOptions): string[] {
     if (opts.dbService) {
       for (const folder of opts.dbService.getFolders()) {
         if (folder?.path) {
-          roots.add(path.resolve(folder.path));
+          const resolved = path.resolve(folder.path);
+          if (!isFilesystemRoot(resolved)) {
+            roots.add(resolved);
+          }
         }
       }
     }

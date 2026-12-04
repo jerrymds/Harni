@@ -65,7 +65,14 @@ export class ReplaceFileContentTool extends BaseTool<ReplaceFileContentParams> {
       let newContent = originalContent;
 
       for (const chunk of chunks) {
-        if (!chunk.targetContent && chunk.targetContent !== '') {
+        if (chunk.targetContent === '') {
+          return {
+            toolCallId: '',
+            isError: true,
+            output: 'targetContent 不能為空字串',
+          };
+        }
+        if (!chunk.targetContent) {
           return {
             toolCallId: '',
             isError: true,

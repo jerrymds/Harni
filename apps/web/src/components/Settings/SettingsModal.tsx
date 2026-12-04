@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Bell,
   BookOpen,
   Bot,
   Brain,
@@ -31,6 +32,7 @@ import {
   Terminal,
   Trash2,
   Type,
+  Volume2,
   Wrench,
   X,
   Zap,
@@ -38,6 +40,11 @@ import {
 import type { AgentSkill, LLMProviderConfig, LLMProviderType, ModelInfo } from '@harni/types';
 import { useAgentStore, useShallow } from '../../store/useAgentStore.js';
 import { formatTokenCount, resolveModelContextWindow } from '../../utils/modelContext.js';
+import {
+  getNotificationPermission,
+  requestNotificationPermission,
+  sendDesktopNotification,
+} from '../../utils/notifications.js';
 import { McpManager } from './Mcp/McpManager.js';
 import { MemoryManager } from './Memory/MemoryManager.js';
 import { ProviderModal } from './Models/ProviderModal.js';
@@ -63,6 +70,7 @@ export const SettingsModal: React.FC = () => {
   const {
     isSettingsOpen,
     setSettingsOpen,
+    settingsInitialTab,
     selectedProvider,
     setProvider,
     selectedModel,
@@ -103,6 +111,12 @@ export const SettingsModal: React.FC = () => {
     setCodeFont,
     compactMode,
     setCompactMode,
+    notificationsEnabled,
+    setNotificationsEnabled,
+    notificationSoundEnabled,
+    setNotificationSoundEnabled,
+    notifyOnlyWhenHidden,
+    setNotifyOnlyWhenHidden,
     mcpEnabled,
     setMcpEnabled,
     mcpConfig,
@@ -142,6 +156,7 @@ export const SettingsModal: React.FC = () => {
     useShallow((s) => ({
       isSettingsOpen: s.isSettingsOpen,
       setSettingsOpen: s.setSettingsOpen,
+      settingsInitialTab: s.settingsInitialTab,
       selectedProvider: s.selectedProvider,
       setProvider: s.setProvider,
       selectedModel: s.selectedModel,
@@ -190,6 +205,12 @@ export const SettingsModal: React.FC = () => {
       setCodeFont: s.setCodeFont,
       compactMode: s.compactMode,
       setCompactMode: s.setCompactMode,
+      notificationsEnabled: s.notificationsEnabled,
+      setNotificationsEnabled: s.setNotificationsEnabled,
+      notificationSoundEnabled: s.notificationSoundEnabled,
+      setNotificationSoundEnabled: s.setNotificationSoundEnabled,
+      notifyOnlyWhenHidden: s.notifyOnlyWhenHidden,
+      setNotifyOnlyWhenHidden: s.setNotifyOnlyWhenHidden,
       mcpEnabled: s.mcpEnabled,
       setMcpEnabled: s.setMcpEnabled,
       mcpConfig: s.mcpConfig,
@@ -262,6 +283,12 @@ export const SettingsModal: React.FC = () => {
   const [fontSizeInput, setFontSizeInput] = useState(fontSize);
   const [codeFontInput, setCodeFontInput] = useState(codeFont);
   const [compactModeInput, setCompactModeInput] = useState(compactMode);
+  const [notificationsEnabledInput, setNotificationsEnabledInput] = useState(notificationsEnabled);
+  const [notificationSoundEnabledInput, setNotificationSoundEnabledInput] = useState(notificationSoundEnabled);
+  const [notifyOnlyWhenHiddenInput, setNotifyOnlyWhenHiddenInput] = useState(notifyOnlyWhenHidden);
+  const [notificationPermission, setNotificationPermission] = useState<NotificationPermission | 'unsupported'>(() =>
+    getNotificationPermission(),
+  );
   const [mcpEnabledInput, setMcpEnabledInput] = useState(mcpEnabled);
   const [mcpConfigInput, setMcpConfigInput] = useState(mcpConfig);
   const [mcpJsonError, setMcpJsonError] = useState<string | null>(null);
@@ -279,6 +306,26 @@ export const SettingsModal: React.FC = () => {
   const [viewingSkill, setViewingSkill] = useState<AgentSkill | null>(null);
   const [isSaved, setIsSaved] = useState(false);
   const [copiedTemplate, setCopiedTemplate] = useState(false);
+  const handleCancelRef = useRef<() => void>(() => {});
+
+  useEffect(() => {
+    if (!isSettingsOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (isProviderModalOpen) {
+        setIsProviderModalOpen(false);
+        setEditingProviderConfig(null);
+        return;
+      }
+      if (viewingSkill) {
+        setViewingSkill(null);
+        return;
+      }
+      handleCancelRef.current();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isSettingsOpen, isProviderModalOpen, viewingSkill]);
 
   useEffect(() => {
     if (isSettingsOpen) {
@@ -304,6 +351,18 @@ export const SettingsModal: React.FC = () => {
       setFontSizeInput(fontSize);
       setCodeFontInput(codeFont);
       setCompactModeInput(compactMode);
+      setNotificationsEnabledInput(notificationsEnabled);
+      setNotificationSoundEnabledInput(notificationSoundEnabled);
+      setNotifyOnlyWhenHiddenInput(notifyOnlyWhenHidden);
+      setNotificationPermission(getNotificationPermission());
+      if (
+        settingsInitialTab &&
+        (['models', 'tools', 'skills', 'memory', 'mcp', 'appearance'] as const).includes(
+          settingsInitialTab as SettingsTab,
+        )
+      ) {
+        setActiveTab(settingsInitialTab as SettingsTab);
+      }
       setInitialAppearance({
         theme,
         fontSize,
@@ -339,9 +398,7 @@ export const SettingsModal: React.FC = () => {
 
   // Real, live models returned from the ModelService / API
   const rawLiveModels: ModelInfo[] = availableModels[selectedProvider] || [];
-  const liveModels = selectedProvider === 'cline'
-    ? rawLiveModels.filter((m) => m.id.startsWith('cline-pass/') || m.id.startsWith('deepseek/'))
-    : rawLiveModels;
+  const liveModels = rawLiveModels;
 
   // Filter models based on search query
   const filteredModels = liveModels.filter(
@@ -452,6 +509,7 @@ export const SettingsModal: React.FC = () => {
     setCompactMode(initialAppearance.compactMode);
     setSettingsOpen(false);
   };
+  handleCancelRef.current = handleCancel;
 
   const handleSave = () => {
     // Validate MCP JSON if modified
@@ -504,6 +562,9 @@ export const SettingsModal: React.FC = () => {
     setFontSize(fontSizeInput);
     setCodeFont(codeFontInput);
     setCompactMode(compactModeInput);
+    setNotificationsEnabled?.(notificationsEnabledInput);
+    setNotificationSoundEnabled?.(notificationSoundEnabledInput);
+    setNotifyOnlyWhenHidden?.(notifyOnlyWhenHiddenInput);
     setMcpEnabled(mcpEnabledInput);
     setMcpConfig(mcpConfigInput);
 
@@ -541,7 +602,12 @@ tools: run_command, read_file, edit_file
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-4 select-none animate-in fade-in duration-200">
-      <div className="flex w-full max-w-4xl flex-col rounded-3xl border border-ag-border bg-ag-panel shadow-2xl overflow-hidden">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="系統與偏好設定 (Settings & Preferences)"
+        className="flex w-full max-w-4xl flex-col rounded-3xl border border-ag-border bg-ag-panel shadow-2xl overflow-hidden"
+      >
         {/* Header */}
         <div className="flex h-14 items-center justify-between border-b border-ag-border px-6 bg-ag-sidebar">
           <div className="flex items-center space-x-2.5 text-sm font-semibold text-ag-textPrimary">
@@ -552,6 +618,7 @@ tools: run_command, read_file, edit_file
           </div>
           <button
             onClick={handleCancel}
+            aria-label="關閉設定"
             className="rounded-xl p-1.5 text-ag-textMuted hover:bg-ag-panel hover:text-ag-textPrimary transition-colors cursor-pointer"
           >
             <X className="h-4 w-4" />
@@ -716,9 +783,7 @@ tools: run_command, read_file, edit_file
                               ? 'Anthropic 協定'
                               : activeProviderConfig.protocol === 'ollama'
                                 ? 'Ollama 協定'
-                                : activeProviderConfig.protocol === 'cline'
-                                  ? 'Cline Pass API'
-                                  : 'Antigravity ACP 直連'}
+                                : 'Antigravity ACP 直連'}
                         </span>
                         {isProviderConfigured(selectedProvider) && (
                           <span className="inline-flex items-center space-x-1 rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-medium text-emerald-700">
@@ -1112,11 +1177,7 @@ tools: run_command, read_file, edit_file
                                 </span>
                               )}
                             </div>
-                            <span
-                              className={`font-mono text-[10px] truncate mt-0.5 ${
-                                selectedProvider === 'cline' ? 'text-amber-700' : 'text-slate-400'
-                              }`}
-                            >
+                            <span className="font-mono text-[10px] truncate mt-0.5 text-slate-400">
                               {model.id}
                             </span>
                           </button>
@@ -2097,6 +2158,152 @@ tools: run_command, read_file, edit_file
                     <span
                       className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
                         compactModeInput ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+              </div>
+
+              {/* System Desktop Notifications & Sound Alerts */}
+              <div className="rounded-2xl border border-ag-border bg-ag-sidebar/40 p-4 space-y-4 shadow-soft">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <div className="flex items-center space-x-2 text-xs font-semibold text-ag-textPrimary">
+                      <Bell className="h-4 w-4 text-ag-primary" />
+                      <span>系統通知提醒 (Notifications)</span>
+                    </div>
+                    <p className="text-[11px] text-ag-textMuted leading-relaxed">
+                      任務完成、需要工具審批、等待回覆或 Swarm 停滯時，透過桌面通知與提示音提醒您。
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span
+                      data-testid="notification-permission-status"
+                      className={`rounded-lg px-2 py-0.5 text-[10.5px] font-medium border ${
+                        notificationPermission === 'granted'
+                          ? 'border-emerald-300/80 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                          : notificationPermission === 'denied'
+                            ? 'border-rose-300/80 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                            : 'border-ag-border bg-ag-panel text-ag-textSecondary'
+                      }`}
+                    >
+                      {notificationPermission === 'granted'
+                        ? '已授權'
+                        : notificationPermission === 'default'
+                          ? '尚未授權'
+                          : notificationPermission === 'denied'
+                            ? '瀏覽器已封鎖'
+                            : '不支援'}
+                    </span>
+                    {notificationPermission === 'default' && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const perm = await requestNotificationPermission();
+                          setNotificationPermission(perm);
+                        }}
+                        className="rounded-xl border border-ag-primary/40 bg-ag-primaryLight px-2.5 py-1 text-[11px] font-semibold text-ag-primary hover:bg-ag-primary hover:text-white transition-colors cursor-pointer"
+                      >
+                        授權
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sendDesktopNotification({
+                          title: 'Harni：測試桌面通知',
+                          body: '桌面通知與提示音運作正常！',
+                          tag: 'harni-test-notification',
+                          kind: 'completed',
+                          enabled: true,
+                          soundEnabled: notificationSoundEnabledInput,
+                          onlyWhenHidden: false,
+                        });
+                      }}
+                      className="rounded-xl border border-ag-border bg-ag-panel px-2.5 py-1 text-[11px] font-medium text-ag-textPrimary hover:border-ag-primary/50 hover:text-ag-primary transition-colors cursor-pointer"
+                    >
+                      測試通知
+                    </button>
+                  </div>
+                </div>
+
+                {/* Toggle 1: Enable Desktop Notifications */}
+                <div className="flex items-center justify-between pt-2 border-t border-ag-border/50">
+                  <div className="space-y-0.5">
+                    <span className="text-xs font-medium text-ag-textPrimary">啟用桌面通知</span>
+                    <p className="text-[11px] text-ag-textMuted">開啟後於任務狀態變更或需審批時發送提醒</p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-label="啟用桌面通知"
+                    aria-checked={notificationsEnabledInput}
+                    onClick={async () => {
+                      const next = !notificationsEnabledInput;
+                      setNotificationsEnabledInput(next);
+                      if (next && getNotificationPermission() === 'default') {
+                        const perm = await requestNotificationPermission();
+                        setNotificationPermission(perm);
+                      }
+                    }}
+                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                      notificationsEnabledInput ? 'bg-ag-primary' : 'bg-slate-300'
+                    }`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
+                        notificationsEnabledInput ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {/* Toggle 2: Notify Only When Hidden */}
+                <div className="flex items-center justify-between pt-2 border-t border-ag-border/50">
+                  <div className="space-y-0.5">
+                    <span className="text-xs font-medium text-ag-textPrimary">僅在背景視窗時通知</span>
+                    <p className="text-[11px] text-ag-textMuted">當您正在專注操作 Harni 視窗時不重複打擾</p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-label="僅在背景視窗時通知"
+                    aria-checked={notifyOnlyWhenHiddenInput}
+                    onClick={() => setNotifyOnlyWhenHiddenInput((prev) => !prev)}
+                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                      notifyOnlyWhenHiddenInput ? 'bg-ag-primary' : 'bg-slate-300'
+                    }`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
+                        notifyOnlyWhenHiddenInput ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {/* Toggle 3: Enable Notification Sound */}
+                <div className="flex items-center justify-between pt-2 border-t border-ag-border/50">
+                  <div className="space-y-0.5">
+                    <div className="flex items-center space-x-1.5 text-xs font-medium text-ag-textPrimary">
+                      <Volume2 className="h-3.5 w-3.5 text-ag-primary" />
+                      <span>啟用提示音效</span>
+                    </div>
+                    <p className="text-[11px] text-ag-textMuted">透過 Web Audio 播放輕柔提示音</p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-label="啟用提示音效"
+                    aria-checked={notificationSoundEnabledInput}
+                    onClick={() => setNotificationSoundEnabledInput((prev) => !prev)}
+                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                      notificationSoundEnabledInput ? 'bg-ag-primary' : 'bg-slate-300'
+                    }`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
+                        notificationSoundEnabledInput ? 'translate-x-5' : 'translate-x-0'
                       }`}
                     />
                   </button>

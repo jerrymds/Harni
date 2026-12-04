@@ -86,6 +86,13 @@ export const NATIVE_MUTATING_TOOL_NAMES: ReadonlySet<string> = new Set([
   'swarm_wait',
   'memory_save',
   'memory_forget',
+  'invoke_subagent',
+  'send_message',
+  'manage_subagents',
+  'create_directory',
+  'copy_file',
+  'patch_file',
+  'send_command_input',
 ]);
 
 /**
@@ -525,7 +532,7 @@ export function normalizeToolArguments(
         'name',
         'Name',
       ]);
-      if (skillName !== undefined) args.skill_name = String(skillName);
+      if (skillName !== undefined) args.skillName = String(skillName);
       break;
     }
 

@@ -209,7 +209,145 @@ describe('Server Session Pub/Sub & Workspace Isolation', () => {
     expect(c1InC2).toBe(false);
     expect(c2InC1).toBe(false);
 
+    // Cross-session/client file:open isolation:
+    // Register client1Dir in sessionWorkspaceRoots for session_ws1 via workspace:set,
+    // then verify ws2 (whose clientWorkspaceRoot is client2Dir) cannot fallback-read an absolute path in client1Dir.
+    ws1.send(JSON.stringify({ type: 'workspace:set', payload: { path: client1Dir, sessionId: 'session_ws1_iso' } }));
+    await new Promise((r) => setTimeout(r, 100));
+
+    ws2Messages.length = 0;
+    const c1SecretFile = path.join(client1Dir, 'c1_saved.txt');
+    ws2.send(JSON.stringify({ type: 'file:open', payload: { path: c1SecretFile } }));
+
+    await waitForCondition(() => ws2Messages.some((m) => m.type === 'error' && (m.payload as any)?.code === 'FILE_READ_ERROR'));
+    expect(ws2Messages.some((m) => m.type === 'file:content' && (m.payload as any)?.path === c1SecretFile)).toBe(false);
+    expect(ws2Messages.some((m) => m.type === 'error' && (m.payload as any)?.code === 'FILE_READ_ERROR')).toBe(true);
+
     ws1.close();
     ws2.close();
+  });
+
+  it('isolates PTY terminal:data to subscribers, validates shell allowlist, blocks non-subscribers, and cleans up on disconnect', async () => {
+    const ws1 = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+    const ws2 = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+
+    const ws1Messages: ServerMessage[] = [];
+    const ws2Messages: ServerMessage[] = [];
+
+    ws1.on('message', (d) => {
+      try {
+        ws1Messages.push(JSON.parse(d.toString()));
+      } catch {}
+    });
+    ws2.on('message', (d) => {
+      try {
+        ws2Messages.push(JSON.parse(d.toString()));
+      } catch {}
+    });
+
+    await Promise.all([
+      new Promise<void>((res) => ws1.on('open', () => res())),
+      new Promise<void>((res) => ws2.on('open', () => res())),
+    ]);
+
+    const waitForCondition = async (fn: () => boolean | Promise<boolean>, timeout = 4000) => {
+      const start = Date.now();
+      while (Date.now() - start < timeout) {
+        if (await fn()) return true;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      return false;
+    };
+
+    try {
+      // 1. Disallowed shell is rejected with TERMINAL_CREATE_ERROR
+      ws1.send(
+        JSON.stringify({
+          type: 'terminal:create',
+          payload: { terminalId: 'term_bad_shell', shell: 'C:\\evil\\python.exe' },
+        }),
+      );
+      await waitForCondition(() =>
+        ws1Messages.some(
+          (m) => m.type === 'error' && (m.payload as any)?.code === 'TERMINAL_CREATE_ERROR',
+        ),
+      );
+      expect(
+        ws1Messages.some(
+          (m) =>
+            m.type === 'error' &&
+            (m.payload as any)?.code === 'TERMINAL_CREATE_ERROR' &&
+            String((m.payload as any)?.message).includes('allowlist'),
+        ),
+      ).toBe(true);
+      expect(app.ptyService.hasSession('term_bad_shell')).toBe(false);
+
+      // 2. Allowed shell creates terminal and isolates terminal:data to ws1 only
+      const allowedShell = process.platform === 'win32' ? 'powershell.exe' : 'bash';
+      ws1Messages.length = 0;
+      ws2Messages.length = 0;
+
+      ws1.send(
+        JSON.stringify({
+          type: 'terminal:create',
+          payload: { terminalId: 'term_iso_1', shell: allowedShell },
+        }),
+      );
+      await waitForCondition(() => app.ptyService.hasSession('term_iso_1'));
+
+      ws1.send(
+        JSON.stringify({
+          type: 'terminal:input',
+          payload: { terminalId: 'term_iso_1', data: 'echo ws_pty_secret_marker_42\r\n' },
+        }),
+      );
+
+      const gotWs1Output = await waitForCondition(() =>
+        ws1Messages.some(
+          (m) =>
+            m.type === 'terminal:data' &&
+            (m.payload as any)?.terminalId === 'term_iso_1' &&
+            String((m.payload as any)?.data).includes('ws_pty_secret_marker_42'),
+        ),
+      );
+      expect(gotWs1Output).toBe(true);
+
+      // ws2 must NOT receive terminal:data for term_iso_1
+      await new Promise((r) => setTimeout(r, 150));
+      expect(
+        ws2Messages.some(
+          (m) => m.type === 'terminal:data' && (m.payload as any)?.terminalId === 'term_iso_1',
+        ),
+      ).toBe(false);
+
+      // 3. Non-subscriber ws2 cannot write/resize/close term_iso_1
+      ws2Messages.length = 0;
+      ws2.send(
+        JSON.stringify({
+          type: 'terminal:input',
+          payload: { terminalId: 'term_iso_1', data: 'echo unauthorized_write\r\n' },
+        }),
+      );
+      ws2.send(
+        JSON.stringify({
+          type: 'terminal:close',
+          payload: { terminalId: 'term_iso_1' },
+        }),
+      );
+      await waitForCondition(() =>
+        ws2Messages.some(
+          (m) => m.type === 'error' && (m.payload as any)?.code === 'TERMINAL_ACCESS_DENIED',
+        ),
+      );
+      expect(app.ptyService.hasSession('term_iso_1')).toBe(true);
+
+      // 4. Closing ws1 automatically closes non-default PTY session term_iso_1
+      ws1.close();
+      const closedOnDisconnect = await waitForCondition(() => !app.ptyService.hasSession('term_iso_1'));
+      expect(closedOnDisconnect).toBe(true);
+    } finally {
+      if (ws1.readyState === WebSocket.OPEN) ws1.close();
+      if (ws2.readyState === WebSocket.OPEN) ws2.close();
+    }
   });
 });

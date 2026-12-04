@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import {
@@ -154,6 +154,109 @@ describe('SchedulerService & ScheduleTool', () => {
     ).toThrow(/Impossible cron expression/i);
 
     scheduler.dispose();
+  });
+
+  it('rejects malformed cron tokens with trailing chars, invalid durationSeconds, prevents same-minute cron double fire, and supports cancelAllSchedules', async () => {
+    // 1. Strict integer validation in parseCronField
+    expect(() => parseCronExpression('5foo * * * *')).toThrow();
+    expect(() => parseCronExpression('*/2bar * * * *')).toThrow();
+    expect(() => parseCronExpression('1-5baz * * * *')).toThrow();
+    expect(() => parseCronExpression('1.5 * * * *')).toThrow();
+
+    const scheduler = new SchedulerService();
+
+    // 2. Rejects non-finite and > 365-day durationSeconds
+    expect(() =>
+      scheduler.createTimer({ sessionId: 's_val', durationSeconds: Number.NaN, prompt: 'x' }),
+    ).toThrow();
+    expect(() =>
+      scheduler.createTimer({ sessionId: 's_val', durationSeconds: Number.POSITIVE_INFINITY, prompt: 'x' }),
+    ).toThrow();
+    expect(() =>
+      scheduler.createTimer({ sessionId: 's_val', durationSeconds: 31_536_001, prompt: 'x' }),
+    ).toThrow();
+
+    // 3. Prevents same-minute double firing when setTimeout fires early & handles >MAX_TIMEOUT_MS segmentation
+    vi.useFakeTimers();
+    try {
+      const baseTime = new Date(2026, 5, 1, 12, 0, 10, 0).getTime();
+      vi.setSystemTime(baseTime);
+
+      const cronTriggers: Array<{ iteration: number; at: number }> = [];
+      scheduler.on('schedule:triggered', (ev) => {
+        if (ev.sessionId === 's_cron_early') {
+          cronTriggers.push({ iteration: ev.iteration, at: Date.now() });
+        }
+      });
+
+      const cronInfo = scheduler.createCron({
+        sessionId: 's_cron_early',
+        cronExpression: '* * * * *',
+        prompt: 'Minute tick',
+        maxIterations: 2,
+      });
+
+      // Simulate Windows setTimeout firing 5ms early before nextRunAt (12:01:00.000)
+      const firstTarget = cronInfo.nextRunAt!;
+      vi.advanceTimersByTime(firstTarget - baseTime - 1);
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(firstTarget - 5);
+      vi.advanceTimersByTime(1);
+      nowSpy.mockRestore();
+      expect(cronTriggers).toHaveLength(1);
+
+      const afterAdvance = scheduler.listSchedules('s_cron_early')[0]!;
+      expect(afterAdvance.nextRunAt).toBe(firstTarget + 60_000);
+
+      // Advance 59s -> still 1 trigger (no same-minute double fire); advance remaining 1005ms (5ms early offset) -> 2nd trigger
+      vi.advanceTimersByTime(59_000);
+      expect(cronTriggers).toHaveLength(1);
+      vi.advanceTimersByTime(1_005);
+      expect(cronTriggers).toHaveLength(2);
+
+      // 30-day timer segments (> 2_147_483_647 ms) dynamically compute remainingMs from nextRunAt
+      const longTriggers: string[] = [];
+      scheduler.on('schedule:triggered', (ev) => {
+        if (ev.sessionId === 's_long') longTriggers.push(ev.scheduleId);
+      });
+      const thirtyDaysSec = 30 * 24 * 60 * 60;
+      const longTimer = scheduler.createTimer({
+        sessionId: 's_long',
+        durationSeconds: thirtyDaysSec,
+        prompt: '30-day reminder',
+      });
+      vi.advanceTimersByTime(thirtyDaysSec * 1000);
+      expect(longTriggers).toContain(longTimer.id);
+
+      // 4. cancelAllSchedules cancels across sessions & daemons while preserving listeners
+      scheduler.createCron({
+        sessionId: 's_daemon_1',
+        cronExpression: '0 * * * *',
+        prompt: 'Daemon 1',
+        isDaemon: true,
+      });
+      scheduler.createTimer({
+        sessionId: 's_timer_2',
+        durationSeconds: 60,
+        prompt: 'Timer 2',
+      });
+
+      const cancelledEvents: string[] = [];
+      scheduler.on('schedule:cancelled', (ev) => cancelledEvents.push(ev.scheduleId));
+
+      const nonDaemonCancelled = scheduler.cancelAllSchedules(false);
+      expect(nonDaemonCancelled).toBe(1);
+      expect(scheduler.listSchedules()).toHaveLength(1); // s_daemon_1 remains
+
+      const allCancelled = scheduler.cancelAllSchedules(true);
+      expect(allCancelled).toBe(1);
+      expect(scheduler.listSchedules()).toHaveLength(0);
+      expect(cancelledEvents).toHaveLength(2); // s_timer_2 + s_daemon_1
+      // Listeners preserved after cancelAllSchedules
+      expect(scheduler.listenerCount('schedule:cancelled')).toBeGreaterThan(0);
+    } finally {
+      vi.useRealTimers();
+      scheduler.dispose();
+    }
   });
 });
 

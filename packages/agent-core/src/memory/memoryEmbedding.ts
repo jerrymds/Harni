@@ -318,6 +318,7 @@ export class MemoryEmbeddingClient {
       }
 
       let shouldFallback = false;
+      let shouldAbortBatch = false;
       try {
         const response = await this.fetchFn(endpoint, {
           method: 'POST',
@@ -330,7 +331,14 @@ export class MemoryEmbeddingClient {
         });
 
         if (!response.ok) {
-          shouldFallback = true;
+          if (response.status === 401 || response.status === 403 || response.status === 404) {
+            console.warn(
+              `[MemoryEmbeddingClient] Batch embedding aborted with HTTP ${response.status}`,
+            );
+            shouldAbortBatch = true;
+          } else {
+            shouldFallback = true;
+          }
         } else {
           const payload: unknown = await response.json();
           const data =
@@ -380,6 +388,10 @@ export class MemoryEmbeddingClient {
         if (signal) {
           signal.removeEventListener('abort', onExternalAbort);
         }
+      }
+
+      if (shouldAbortBatch) {
+        return texts.map(() => null);
       }
 
       if (shouldFallback && !signal?.aborted) {

@@ -11,6 +11,11 @@ const OPENAI_COMPATIBLE_DEFAULTS: Record<
   string,
   { defaultModel: string; baseURL: string; envKey?: string; keyless?: boolean }
 > = {
+  gemini: {
+    defaultModel: 'gemini-2.5-flash',
+    baseURL: process.env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai',
+    envKey: 'GEMINI_API_KEY',
+  },
   openai: {
     defaultModel: 'gpt-4o',
     baseURL: 'https://api.openai.com/v1',

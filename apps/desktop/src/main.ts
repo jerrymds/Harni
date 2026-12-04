@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, shell, type Event } from 'electron';
+import { app, BrowserWindow, dialog, Menu, shell, type Event } from 'electron';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -72,6 +72,21 @@ function createWindow(url: string): void {
     return { action: 'deny' };
   });
 
+  mainWindow.webContents.on('will-navigate', (event: Event, targetUrl: string) => {
+    try {
+      const parsed = new URL(targetUrl);
+      const isAllowedOrigin =
+        parsed.protocol === 'http:' &&
+        parsed.port === String(SERVER_PORT) &&
+        (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost');
+      if (!isAllowedOrigin) {
+        event.preventDefault();
+      }
+    } catch {
+      event.preventDefault();
+    }
+  });
+
   void mainWindow.loadURL(url);
   mainWindow.on('closed', () => {
     mainWindow = null;
@@ -111,17 +126,40 @@ async function startBackend(): Promise<void> {
   await serverApp.start();
 }
 
-app.whenReady().then(async () => {
-  try {
-    // 全域關閉 Electron 預設選單列
-    Menu.setApplicationMenu(null);
-    await startBackend();
-    createWindow(`http://127.0.0.1:${SERVER_PORT}`);
-  } catch (err) {
-    console.error('[Harni Desktop] Failed to start:', err);
-    app.quit();
-  }
-});
+const gotTheLock = app.requestSingleInstanceLock();
+
+if (!gotTheLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) {
+        mainWindow.restore();
+      }
+      mainWindow.focus();
+    }
+  });
+
+  app.whenReady().then(async () => {
+    try {
+      // 全域關閉 Electron 預設選單列
+      Menu.setApplicationMenu(null);
+      await startBackend();
+      createWindow(`http://127.0.0.1:${SERVER_PORT}`);
+    } catch (err) {
+      console.error('[Harni Desktop] Failed to start:', err);
+      const errMsg = err instanceof Error ? err.message : String(err);
+      const isPortInUse =
+        (err as NodeJS.ErrnoException | undefined)?.code === 'EADDRINUSE' ||
+        errMsg.includes('EADDRINUSE');
+      const detail = isPortInUse
+        ? `本機埠號 ${SERVER_PORT} 已被其他程式佔用，請關閉佔用該埠號的程式後再重新啟動 Harni。\n\n(${errMsg})`
+        : `應用程式啟動時發生錯誤：\n\n${errMsg}`;
+      dialog.showErrorBox('Harni 啟動失敗', detail);
+      app.quit();
+    }
+  });
+}
 
 app.on('window-all-closed', () => {
   app.quit();

@@ -569,7 +569,14 @@ describe('useAgentStore and Slices', () => {
         }),
       });
 
+      // Tokens are batched in a 50ms window before updating store state
       let sub = useAgentStore.getState().subagents['sess_stream_sub'][0];
+      expect(sub.streamingThinking).toBeUndefined();
+      expect(sub.streamingText).toBeUndefined();
+
+      await new Promise((resolve) => setTimeout(resolve, 80));
+
+      sub = useAgentStore.getState().subagents['sess_stream_sub'][0];
       expect(sub.streamingThinking).toBe('Thinking part 1... ');
       expect(sub.streamingText).toBe('Executing step 1. ');
 
@@ -585,6 +592,8 @@ describe('useAgentStore and Slices', () => {
           },
         }),
       });
+
+      await new Promise((resolve) => setTimeout(resolve, 80));
 
       sub = useAgentStore.getState().subagents['sess_stream_sub'][0];
       expect(sub.streamingText).toBe('Executing step 1. Step 2 done.');
@@ -1243,6 +1252,1565 @@ describe('useAgentStore and Slices', () => {
       useAgentStore.getState().dismissSwarmAlert('sess_swarm_ws', alerts[0].id);
       expect(useAgentStore.getState().swarmAlerts['sess_swarm_ws']).toHaveLength(1);
     } finally {
+      globalThis.WebSocket = originalWS;
+    }
+  });
+
+  it('rollbackCheckpoint, mergeWorktree, discardWorktree, and pruneCheckpoints use HTTP POST only without duplicate ws.send', async () => {
+    const sentPayloads: any[] = [];
+    const fakeWs = {
+      readyState: 1,
+      send: vi.fn((raw: string) => sentPayloads.push(JSON.parse(raw))),
+    };
+    const originalWS = globalThis.WebSocket;
+    const originalFetch = globalThis.fetch;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/api/checkpoints?')) {
+        return new Response(JSON.stringify({ checkpoints: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ success: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    try {
+      globalThis.WebSocket = Object.assign(
+        function () {
+          return fakeWs as any;
+        },
+        { OPEN: 1 },
+      ) as any;
+      globalThis.fetch = fetchMock as any;
+
+      useAgentStore.setState({
+        ws: fakeWs as any,
+        currentSessionId: 'sess_git_ops',
+        activeWorktrees: {
+          sess_git_ops_merge: { worktreePath: '/tmp/wt-merge', branch: 'harni/merge', sessionId: 'sess_git_ops_merge' } as any,
+          sess_git_ops_discard: { worktreePath: '/tmp/wt-discard', branch: 'harni/discard', sessionId: 'sess_git_ops_discard' } as any,
+        },
+        folders: [{ id: 'folder_1', name: 'Repo', path: '/repo/main', createdAt: 1 }],
+        activeFolderId: 'folder_1',
+      });
+
+      const rbOk = await useAgentStore.getState().rollbackCheckpoint('sess_git_ops', 'cp_1');
+      expect(rbOk).toBe(true);
+
+      const mergeOk = await useAgentStore.getState().mergeWorktree('sess_git_ops_merge', 'Merge wt');
+      expect(mergeOk).toBe(true);
+
+      const discardOk = await useAgentStore.getState().discardWorktree('sess_git_ops_discard');
+      expect(discardOk).toBe(true);
+
+      await useAgentStore.getState().pruneCheckpoints(5);
+
+      // Must NOT send destructive git ops over WebSocket (loadDirectory may still emit workspace:getDir)
+      const sentTypes = sentPayloads.map((p) => p.type);
+      expect(sentTypes).not.toContain('checkpoint:rollback');
+      expect(sentTypes).not.toContain('worktree:merge');
+      expect(sentTypes).not.toContain('worktree:discard');
+      expect(sentTypes).not.toContain('checkpoint:prune');
+
+      // Must issue one HTTP POST per operation
+      const postCalls = fetchMock.mock.calls.filter(
+        (call) => (call[1] as RequestInit | undefined)?.method === 'POST',
+      );
+      expect(postCalls.map((c) => String(c[0]))).toEqual([
+        expect.stringContaining('/api/checkpoints/rollback'),
+        expect.stringContaining('/api/worktrees/merge'),
+        expect.stringContaining('/api/worktrees/discard'),
+        expect.stringContaining('/api/checkpoints/prune'),
+      ]);
+    } finally {
+      globalThis.WebSocket = originalWS;
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('WS auto-reconnect via onclose skips initFromDB and bootstrap REST calls while re-subscribing sessions', async () => {
+    vi.useFakeTimers();
+    const originalWS = globalThis.WebSocket;
+    const prevState = useAgentStore.getState();
+
+    const initFromDBSpy = vi.fn(async () => {});
+    const fetchGoogleAuthStatusSpy = vi.fn(async () => {});
+    const fetchCredentialsSpy = vi.fn(async () => {});
+    const fetchModelsSpy = vi.fn(async () => {});
+    const fetchSkillsSpy = vi.fn(async () => {});
+    const fetchCheckpointsSpy = vi.fn(async () => {});
+    const fetchBranchesSpy = vi.fn(async () => {});
+
+    const instances: Array<{
+      readyState: number;
+      sent: Array<Record<string, unknown>>;
+      onopen: (() => void) | null;
+      onclose: (() => void) | null;
+      onmessage: ((event: { data: string }) => void) | null;
+      onerror: ((err: unknown) => void) | null;
+      send: (raw: string) => void;
+    }> = [];
+
+    try {
+      globalThis.WebSocket = Object.assign(
+        function () {
+          const instance = {
+            readyState: 1,
+            sent: [] as Array<Record<string, unknown>>,
+            onopen: null as (() => void) | null,
+            onclose: null as (() => void) | null,
+            onmessage: null as ((event: { data: string }) => void) | null,
+            onerror: null as ((err: unknown) => void) | null,
+            send(raw: string) {
+              this.sent.push(JSON.parse(raw));
+            },
+          };
+          instances.push(instance);
+          return instance as unknown as WebSocket;
+        },
+        { OPEN: 1, CONNECTING: 0 },
+      ) as unknown as typeof WebSocket;
+
+      useAgentStore.setState({
+        ws: null,
+        connected: false,
+        currentSessionId: 'sess_reconn_1',
+        sessions: [
+          {
+            id: 'sess_reconn_1',
+            title: 'Reconnect Session',
+            status: 'streaming',
+            messages: [{ id: 'm1', role: 'assistant', content: 'Streaming...', timestamp: 1 }],
+            messageCount: 1,
+            mode: 'code',
+            createdAt: 1,
+            updatedAt: 1,
+            folderId: 'folder_default',
+          },
+        ],
+        initFromDB: initFromDBSpy,
+        fetchGoogleAuthStatus: fetchGoogleAuthStatusSpy,
+        fetchCredentials: fetchCredentialsSpy,
+        fetchModels: fetchModelsSpy,
+        fetchSkills: fetchSkillsSpy,
+        fetchCheckpoints: fetchCheckpointsSpy,
+        fetchBranches: fetchBranchesSpy,
+      });
+
+      // 1. Initial manual connect triggers bootstrap calls once
+      useAgentStore.getState().connect('ws://localhost:3001/ws');
+      expect(instances).toHaveLength(1);
+      expect(initFromDBSpy).toHaveBeenCalledTimes(1);
+      expect(fetchGoogleAuthStatusSpy).toHaveBeenCalledTimes(1);
+      expect(fetchCredentialsSpy).toHaveBeenCalledTimes(1);
+      expect(fetchModelsSpy).toHaveBeenCalledTimes(1);
+      expect(fetchSkillsSpy).toHaveBeenCalledTimes(1);
+      expect(fetchCheckpointsSpy).toHaveBeenCalledTimes(1);
+      expect(fetchBranchesSpy).toHaveBeenCalledTimes(1);
+
+      instances[0]!.onopen?.();
+      expect(instances[0]!.sent).toContainEqual({
+        type: 'session:subscribe',
+        payload: { sessionId: 'sess_reconn_1' },
+      });
+
+      // 2. Simulate WS drop -> onclose schedules reconnect timer
+      instances[0]!.onclose?.();
+      expect(useAgentStore.getState().connected).toBe(false);
+
+      // Advance timers past initial 3000ms reconnect backoff
+      await vi.advanceTimersByTimeAsync(3100);
+
+      // Reconnect created a new WebSocket WITHOUT re-calling initFromDB or bootstrap REST calls
+      expect(instances).toHaveLength(2);
+      expect(initFromDBSpy).toHaveBeenCalledTimes(1);
+      expect(fetchGoogleAuthStatusSpy).toHaveBeenCalledTimes(1);
+      expect(fetchCredentialsSpy).toHaveBeenCalledTimes(1);
+      expect(fetchModelsSpy).toHaveBeenCalledTimes(1);
+      expect(fetchSkillsSpy).toHaveBeenCalledTimes(1);
+      expect(fetchCheckpointsSpy).toHaveBeenCalledTimes(1);
+      expect(fetchBranchesSpy).toHaveBeenCalledTimes(1);
+
+      // Reconnected WS sends session:subscribe on open and keeps streaming message intact
+      instances[1]!.onopen?.();
+      expect(instances[1]!.sent).toContainEqual({
+        type: 'session:subscribe',
+        payload: { sessionId: 'sess_reconn_1' },
+      });
+      expect(useAgentStore.getState().sessions[0]?.messages?.[0]?.content).toBe('Streaming...');
+    } finally {
+      vi.useRealTimers();
+      globalThis.WebSocket = originalWS;
+      useAgentStore.setState({
+        initFromDB: prevState.initFromDB,
+        fetchGoogleAuthStatus: prevState.fetchGoogleAuthStatus,
+        fetchCredentials: prevState.fetchCredentials,
+        fetchModels: prevState.fetchModels,
+        fetchSkills: prevState.fetchSkills,
+        fetchCheckpoints: prevState.fetchCheckpoints,
+        fetchBranches: prevState.fetchBranches,
+        ws: null,
+        connected: false,
+      });
+    }
+  });
+
+  it('task:state clears zombie pendingApproval, pendingQuestion, and activeThinking according to status', () => {
+    let messageHandler: ((event: { data: string }) => void) | null = null;
+    const emitWsMessage = (payload: unknown): void => {
+      messageHandler?.({ data: JSON.stringify(payload) });
+    };
+    const fakeWs = {
+      readyState: 1,
+      send: () => {},
+      set onmessage(fn: ((event: { data: string }) => void) | null) {
+        messageHandler = fn;
+      },
+      get onmessage() {
+        return messageHandler;
+      },
+    };
+    const originalWS = globalThis.WebSocket;
+
+    try {
+      globalThis.WebSocket = Object.assign(
+        function () {
+          return fakeWs as unknown as WebSocket;
+        },
+        { OPEN: 1, CONNECTING: 0 },
+      ) as unknown as typeof WebSocket;
+
+      const zombieApproval = {
+        id: 'tc_zombie',
+        name: 'run_command',
+        arguments: { command: 'echo hi' },
+        requiresApproval: true,
+      };
+      const zombieQuestion = {
+        toolCallId: 'q_zombie',
+        question: 'Continue?',
+        options: ['Yes', 'No'],
+      };
+
+      useAgentStore.setState({
+        ws: null,
+        currentSessionId: 'sess_active',
+        status: 'waiting_approval',
+        pendingApproval: zombieApproval,
+        pendingQuestion: zombieQuestion,
+        activeThinking: 'Still thinking...',
+        sessions: [
+          {
+            id: 'sess_active',
+            title: 'Active',
+            status: 'waiting_approval',
+            messages: [],
+            messageCount: 0,
+            mode: 'code',
+            createdAt: 1,
+            updatedAt: 1,
+            folderId: 'folder_default',
+            pendingApproval: zombieApproval,
+            pendingQuestion: zombieQuestion,
+            activeThinking: 'Still thinking...',
+          },
+          {
+            id: 'sess_bg',
+            title: 'Background',
+            status: 'waiting_user_input',
+            messages: [],
+            messageCount: 0,
+            mode: 'code',
+            createdAt: 1,
+            updatedAt: 1,
+            folderId: 'folder_default',
+            pendingApproval: zombieApproval,
+            pendingQuestion: zombieQuestion,
+            activeThinking: 'BG thinking...',
+          },
+        ],
+      });
+
+      useAgentStore.getState().connect();
+
+      // 1. When status is waiting_approval, pendingApproval is kept while pendingQuestion is cleared
+      emitWsMessage({
+        type: 'task:state',
+        payload: {
+          sessionId: 'sess_active',
+          status: 'waiting_approval',
+          messages: [],
+        },
+      });
+      let state = useAgentStore.getState();
+      expect(state.pendingApproval).toEqual(zombieApproval);
+      expect(state.pendingQuestion).toBeNull();
+      expect(state.activeThinking).toBe('Still thinking...');
+
+      // 2. When task:state arrives with 'idle', pendingApproval, pendingQuestion, and activeThinking are all cleared
+      emitWsMessage({
+        type: 'task:state',
+        payload: {
+          sessionId: 'sess_active',
+          status: 'idle',
+          messages: [],
+        },
+      });
+      state = useAgentStore.getState();
+      expect(state.status).toBe('idle');
+      expect(state.pendingApproval).toBeNull();
+      expect(state.pendingQuestion).toBeNull();
+      expect(state.activeThinking).toBe('');
+      const activeSess = state.sessions.find((s) => s.id === 'sess_active');
+      expect(activeSess?.pendingApproval).toBeNull();
+      expect(activeSess?.pendingQuestion).toBeNull();
+      expect(activeSess?.activeThinking).toBe('');
+
+      // 3. When task:state arrives with 'completed' for background session, its zombie cards and thinking are cleared too
+      emitWsMessage({
+        type: 'task:state',
+        payload: {
+          sessionId: 'sess_bg',
+          status: 'completed',
+          messages: [],
+        },
+      });
+      const bgSess = useAgentStore.getState().sessions.find((s) => s.id === 'sess_bg');
+      expect(bgSess?.status).toBe('completed');
+      expect(bgSess?.pendingApproval).toBeNull();
+      expect(bgSess?.pendingQuestion).toBeNull();
+      expect(bgSess?.activeThinking).toBe('');
+    } finally {
+      globalThis.WebSocket = originalWS;
+    }
+  });
+
+  it('settings and chat actions do not throw when localStorage.setItem throws QuotaExceededError', () => {
+    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('Quota exceeded', 'QuotaExceededError');
+    });
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    try {
+      const { setTheme, setMode, setModel } = useAgentStore.getState();
+      expect(() => setTheme('dark')).not.toThrow();
+      expect(() => setMode('ask')).not.toThrow();
+      expect(() => setModel('gpt-5.6-sol')).not.toThrow();
+      expect(useAgentStore.getState().theme).toBe('dark');
+      expect(useAgentStore.getState().selectedMode).toBe('ask');
+      expect(useAgentStore.getState().selectedModel).toBe('gpt-5.6-sol');
+      expect(setItemSpy).toHaveBeenCalled();
+      expect(warnSpy).toHaveBeenCalled();
+    } finally {
+      setItemSpy.mockRestore();
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('switchSession calls fetchModels when switching to a session with a different provider', () => {
+    const prevFetchModels = useAgentStore.getState().fetchModels;
+    const prevFetchBranches = useAgentStore.getState().fetchBranches;
+    const fetchModelsSpy = vi.fn().mockResolvedValue(undefined);
+    const fetchBranchesSpy = vi.fn().mockResolvedValue(undefined);
+
+    try {
+      useAgentStore.setState({
+        fetchModels: fetchModelsSpy,
+        fetchBranches: fetchBranchesSpy,
+        selectedProvider: 'anthropic',
+        selectedModel: 'claude-3-5-sonnet',
+        currentSessionId: 'sess_p1',
+        sessions: [
+          {
+            id: 'sess_p1',
+            title: 'Anthropic Session',
+            status: 'idle',
+            messages: [],
+            messageCount: 0,
+            mode: 'code',
+            provider: 'anthropic',
+            model: 'claude-3-5-sonnet',
+            folderId: 'folder_default',
+            createdAt: 1,
+            updatedAt: 1,
+          },
+          {
+            id: 'sess_p2',
+            title: 'OpenAI Session',
+            status: 'idle',
+            messages: [],
+            messageCount: 0,
+            mode: 'code',
+            provider: 'openai',
+            model: 'gpt-4o',
+            folderId: 'folder_default',
+            createdAt: 2,
+            updatedAt: 2,
+          },
+        ],
+      });
+
+      useAgentStore.getState().switchSession('sess_p2');
+      expect(useAgentStore.getState().selectedProvider).toBe('openai');
+      expect(useAgentStore.getState().selectedModel).toBe('gpt-4o');
+      expect(fetchModelsSpy).toHaveBeenCalledWith('openai');
+
+      fetchModelsSpy.mockClear();
+      // Switching back to same provider should NOT refetch
+      useAgentStore.setState({ selectedProvider: 'openai' });
+      useAgentStore.getState().switchSession('sess_p2');
+      expect(fetchModelsSpy).not.toHaveBeenCalled();
+    } finally {
+      useAgentStore.setState({
+        fetchModels: prevFetchModels,
+        fetchBranches: prevFetchBranches,
+      });
+    }
+  });
+
+  it('deleteSession on a background session preserves streaming status of current session, and deleting current session restores next session state', () => {
+    useAgentStore.setState({
+      currentSessionId: 'sess_streaming',
+      status: 'streaming',
+      messages: [{ id: 'm1', role: 'user', content: 'hi', timestamp: 1 }],
+      activeThinking: 'thinking...',
+      pendingQuestion: {
+        toolCallId: 'q_curr',
+        question: 'Choose?',
+        options: ['A', 'B'],
+      },
+      sessions: [
+        {
+          id: 'sess_streaming',
+          title: 'Active Streaming',
+          status: 'streaming',
+          messages: [{ id: 'm1', role: 'user', content: 'hi', timestamp: 1 }],
+          messageCount: 1,
+          mode: 'code',
+          provider: 'anthropic',
+          model: 'claude-3-5-sonnet',
+          folderId: 'folder_default',
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        {
+          id: 'sess_bg_idle',
+          title: 'Background Idle',
+          status: 'idle',
+          messages: [],
+          messageCount: 0,
+          mode: 'ask',
+          provider: 'openai',
+          model: 'gpt-4o',
+          folderId: 'folder_default',
+          createdAt: 2,
+          updatedAt: 2,
+        },
+      ],
+    });
+
+    // Delete background idle session -> current streaming session must remain streaming
+    useAgentStore.getState().deleteSession('sess_bg_idle');
+    let state = useAgentStore.getState();
+    expect(state.currentSessionId).toBe('sess_streaming');
+    expect(state.status).toBe('streaming');
+    expect(state.messages).toHaveLength(1);
+    expect(state.pendingQuestion?.toolCallId).toBe('q_curr');
+    expect(state.sessions.map((s) => s.id)).toEqual(['sess_streaming']);
+
+    // Now add another session and delete the current session -> restores nextSession's state
+    useAgentStore.setState({
+      sessions: [
+        ...state.sessions,
+        {
+          id: 'sess_next',
+          title: 'Next Thinking',
+          status: 'thinking',
+          messages: [{ id: 'm2', role: 'user', content: 'next', timestamp: 2 }],
+          messageCount: 1,
+          mode: 'ask',
+          provider: 'openai',
+          model: 'gpt-4o',
+          activeThinking: 'next thinking',
+          pendingQuestion: null,
+          pendingApproval: null,
+          folderId: 'folder_default',
+          createdAt: 3,
+          updatedAt: 3,
+        },
+      ],
+    });
+
+    useAgentStore.getState().deleteSession('sess_streaming');
+    state = useAgentStore.getState();
+    expect(state.currentSessionId).toBe('sess_next');
+    expect(state.status).toBe('thinking');
+    expect(state.activeThinking).toBe('next thinking');
+    expect(state.pendingQuestion).toBeNull();
+    expect(state.selectedMode).toBe('ask');
+    expect(state.messages).toHaveLength(1);
+  });
+
+  it('clearMessages and WS error clear pendingQuestion alongside pendingApproval', () => {
+    const question = {
+      toolCallId: 'q_clear_1',
+      question: 'Proceed?',
+      options: ['Yes', 'No'],
+    };
+    const approval = {
+      id: 'tc_clear_1',
+      name: 'run_command',
+      arguments: { command: 'ls' },
+      requiresApproval: true,
+    };
+
+    useAgentStore.setState({
+      currentSessionId: 'sess_clear_q',
+      status: 'waiting_user_input',
+      pendingQuestion: question,
+      pendingApproval: approval,
+      sessions: [
+        {
+          id: 'sess_clear_q',
+          title: 'Clear Q',
+          status: 'waiting_user_input',
+          messages: [],
+          messageCount: 0,
+          mode: 'code',
+          folderId: 'folder_default',
+          pendingQuestion: question,
+          pendingApproval: approval,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+    });
+
+    useAgentStore.getState().clearMessages();
+    expect(useAgentStore.getState().pendingQuestion).toBeNull();
+    expect(useAgentStore.getState().pendingApproval).toBeNull();
+    expect(useAgentStore.getState().sessions[0]?.pendingQuestion).toBeNull();
+
+    // Test WS error clears pendingQuestion
+    let messageHandler: ((event: { data: string }) => void) | null = null;
+    const fakeWs = {
+      readyState: 1,
+      send: () => {},
+      set onmessage(fn: ((event: { data: string }) => void) | null) {
+        messageHandler = fn;
+      },
+      get onmessage() {
+        return messageHandler;
+      },
+    };
+    const originalWS = globalThis.WebSocket;
+    try {
+      globalThis.WebSocket = Object.assign(
+        function () {
+          return fakeWs as unknown as WebSocket;
+        },
+        { OPEN: 1, CONNECTING: 0 },
+      ) as unknown as typeof WebSocket;
+
+      useAgentStore.setState({
+        ws: null,
+        pendingQuestion: question,
+        pendingApproval: approval,
+        sessions: [
+          {
+            id: 'sess_clear_q',
+            title: 'Clear Q',
+            status: 'waiting_user_input',
+            messages: [],
+            messageCount: 0,
+            mode: 'code',
+            folderId: 'folder_default',
+            pendingQuestion: question,
+            pendingApproval: approval,
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        ],
+      });
+
+      useAgentStore.getState().connect();
+      fakeWs.onmessage?.({
+        data: JSON.stringify({
+          type: 'error',
+          payload: { sessionId: 'sess_clear_q', code: 'INTERNAL_ERROR', message: 'boom' },
+        }),
+      });
+
+      expect(useAgentStore.getState().pendingQuestion).toBeNull();
+      expect(useAgentStore.getState().pendingApproval).toBeNull();
+      expect(useAgentStore.getState().sessions[0]?.pendingQuestion).toBeNull();
+    } finally {
+      globalThis.WebSocket = originalWS;
+    }
+  });
+
+  it('ignores stale fetchCheckpoints and fetchBranches responses when newer requests are issued', async () => {
+    let resolveCkpt1!: (val: Response) => void;
+    let resolveCkpt2!: (val: Response) => void;
+    let resolveBr1!: (val: Response) => void;
+    let resolveBr2!: (val: Response) => void;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/checkpoints') && url.includes('ws_old')) {
+        return new Promise<Response>((r) => {
+          resolveCkpt1 = r;
+        });
+      }
+      if (url.includes('/api/checkpoints') && url.includes('ws_new')) {
+        return new Promise<Response>((r) => {
+          resolveCkpt2 = r;
+        });
+      }
+      if (url.includes('/api/git/branches') && url.includes('ws_old')) {
+        return new Promise<Response>((r) => {
+          resolveBr1 = r;
+        });
+      }
+      if (url.includes('/api/git/branches') && url.includes('ws_new')) {
+        return new Promise<Response>((r) => {
+          resolveBr2 = r;
+        });
+      }
+      return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+    });
+
+    const pCkpt1 = useAgentStore.getState().fetchCheckpoints('/ws_old');
+    const pCkpt2 = useAgentStore.getState().fetchCheckpoints('/ws_new');
+    const pBr1 = useAgentStore.getState().fetchBranches('/ws_old');
+    const pBr2 = useAgentStore.getState().fetchBranches('/ws_new');
+
+    // New requests resolve first
+    resolveCkpt2(
+      new Response(
+        JSON.stringify({
+          checkpoints: [{ id: 'ckpt_new', sessionId: 's2', commitHash: 'abc', createdAt: 2 }],
+        }),
+        { status: 200 },
+      ),
+    );
+    resolveBr2(
+      new Response(
+        JSON.stringify({
+          branches: [{ name: 'feature/new', current: true }],
+          currentBranch: 'feature/new',
+          isGitRepo: true,
+        }),
+        { status: 200 },
+      ),
+    );
+    await Promise.all([pCkpt2, pBr2]);
+
+    expect(useAgentStore.getState().checkpoints.map((c) => c.id)).toEqual(['ckpt_new']);
+    expect(useAgentStore.getState().currentBranch).toBe('feature/new');
+
+    // Stale requests resolve later -> must NOT overwrite new state
+    resolveCkpt1(
+      new Response(
+        JSON.stringify({
+          checkpoints: [{ id: 'ckpt_old', sessionId: 's1', commitHash: 'xyz', createdAt: 1 }],
+        }),
+        { status: 200 },
+      ),
+    );
+    resolveBr1(
+      new Response(
+        JSON.stringify({
+          branches: [{ name: 'old-branch', current: true }],
+          currentBranch: 'old-branch',
+          isGitRepo: true,
+        }),
+        { status: 200 },
+      ),
+    );
+    await Promise.all([pCkpt1, pBr1]);
+
+    expect(useAgentStore.getState().checkpoints.map((c) => c.id)).toEqual(['ckpt_new']);
+    expect(useAgentStore.getState().currentBranch).toBe('feature/new');
+  });
+
+  it('createMemory increments memoryTotal and deleteMemory decrements memoryTotal (clamped at 0)', async () => {
+    const createdMemory = {
+      id: 'mem_1',
+      title: 'Test Memory',
+      content: 'Use strict TS',
+      category: 'preference',
+      scope: 'global',
+      pinned: false,
+      createdAt: 100,
+      updatedAt: 100,
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+      if (init?.method === 'POST') {
+        return new Response(JSON.stringify({ memory: createdMemory }), { status: 200 });
+      }
+      if (init?.method === 'DELETE') {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    useAgentStore.setState({
+      memories: [],
+      memoryTotal: 5,
+      memoryStats: { total: 5, globalCount: 5, workspaceCount: 0, pinnedCount: 0 },
+    });
+
+    const created = await useAgentStore.getState().createMemory({
+      title: 'Test Memory',
+      content: 'Use strict TS',
+      category: 'preference',
+      scope: 'global',
+    });
+
+    expect(created?.id).toBe('mem_1');
+    expect(useAgentStore.getState().memoryTotal).toBe(6);
+
+    const deleted = await useAgentStore.getState().deleteMemory('mem_1');
+    expect(deleted).toBe(true);
+    expect(useAgentStore.getState().memoryTotal).toBe(5);
+
+    // Clamp at 0 when deleting from 0
+    useAgentStore.setState({ memoryTotal: 0 });
+    await useAgentStore.getState().deleteMemory('mem_nonexistent');
+    expect(useAgentStore.getState().memoryTotal).toBe(0);
+  });
+
+  it('flushes buffered subagent:token chunks immediately on ws.onclose', () => {
+    let closeHandler: (() => void) | null = null;
+    let messageHandler: ((event: { data: string }) => void) | null = null;
+    const fakeWs = {
+      readyState: 1,
+      send: () => {},
+      set onclose(fn: (() => void) | null) {
+        closeHandler = fn;
+      },
+      get onclose() {
+        return closeHandler;
+      },
+      set onmessage(fn: ((event: { data: string }) => void) | null) {
+        messageHandler = fn;
+      },
+      get onmessage() {
+        return messageHandler;
+      },
+    };
+    const originalWS = globalThis.WebSocket;
+    vi.useFakeTimers();
+
+    try {
+      globalThis.WebSocket = Object.assign(
+        function () {
+          return fakeWs as unknown as WebSocket;
+        },
+        { OPEN: 1, CONNECTING: 0 },
+      ) as unknown as typeof WebSocket;
+
+      useAgentStore.setState({
+        ws: null,
+        currentSessionId: 'sess_sub_close',
+        subagents: {
+          sess_sub_close: [
+            {
+              id: 'sub_c1',
+              parentId: 'parent',
+              sessionId: 'sess_sub_close',
+              typeName: 'coder',
+              role: 'Coder',
+              prompt: 'task',
+              status: 'running',
+              depth: 1,
+              createdAt: 1,
+              updatedAt: 1,
+            },
+          ],
+        },
+      });
+
+      useAgentStore.getState().connect();
+
+      fakeWs.onmessage?.({
+        data: JSON.stringify({
+          type: 'subagent:token',
+          payload: {
+            sessionId: 'sess_sub_close',
+            subagentId: 'sub_c1',
+            text: 'Buffered chunk',
+            isThinking: false,
+          },
+        }),
+      });
+
+      // Not flushed synchronously before 50ms
+      expect(useAgentStore.getState().subagents['sess_sub_close'][0]?.streamingText).toBeUndefined();
+
+      // Trigger ws.onclose -> must flush immediately without waiting 50ms
+      fakeWs.onclose?.();
+      expect(useAgentStore.getState().subagents['sess_sub_close'][0]?.streamingText).toBe('Buffered chunk');
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+      globalThis.WebSocket = originalWS;
+    }
+  });
+
+  it('compactSession sends session:compact over WS and session:compacted appends notice message', () => {
+    const sentPayloads: Array<{ type: string; payload: unknown }> = [];
+    const originalWS = globalThis.WebSocket;
+    let fakeWs: any = null;
+
+    class MockWS {
+      static OPEN = 1;
+      readyState = 1;
+      onopen: (() => void) | null = null;
+      onmessage: ((event: { data: string }) => void) | null = null;
+      onclose: (() => void) | null = null;
+      onerror: ((err: unknown) => void) | null = null;
+      send = vi.fn((raw: string) => {
+        sentPayloads.push(JSON.parse(raw));
+      });
+      close = vi.fn();
+      constructor() {
+        fakeWs = this;
+      }
+    }
+    globalThis.WebSocket = MockWS as unknown as typeof WebSocket;
+
+    try {
+      useAgentStore.setState({
+        ws: null,
+        currentSessionId: 'sess_compact_store',
+        messages: [
+          { id: 'm1', role: 'user', content: 'Hello', timestamp: 1 },
+          { id: 'm2', role: 'assistant', content: 'World', timestamp: 2 },
+        ],
+        sessions: [
+          {
+            id: 'sess_compact_store',
+            title: 'Compact Test',
+            status: 'idle',
+            messages: [
+              { id: 'm1', role: 'user', content: 'Hello', timestamp: 1 },
+              { id: 'm2', role: 'assistant', content: 'World', timestamp: 2 },
+            ],
+            messageCount: 2,
+            mode: 'code',
+            provider: 'cline',
+            model: 'test-model',
+            folderId: 'folder_default',
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        ],
+      });
+
+      useAgentStore.getState().connect();
+      fakeWs.onopen?.();
+      useAgentStore.getState().compactSession();
+
+      const compactMsg = sentPayloads.find((m) => m.type === 'session:compact');
+      expect(compactMsg).toBeDefined();
+      expect(compactMsg?.payload).toMatchObject({
+        sessionId: 'sess_compact_store',
+      });
+
+      fakeWs.onmessage?.({
+        data: JSON.stringify({
+          type: 'session:compacted',
+          payload: {
+            sessionId: 'sess_compact_store',
+            beforeCount: 10,
+            afterCount: 7,
+            beforeTokens: 2000,
+            afterTokens: 900,
+            prunedCount: 3,
+          },
+        }),
+      });
+
+      const msgs = useAgentStore.getState().messages;
+      expect(msgs[msgs.length - 1]?.content).toContain('上下文已壓縮：訊息 10 → 7 則，估算 Token 2000 → 900');
+    } finally {
+      globalThis.WebSocket = originalWS;
+    }
+  });
+
+  it('dispatches desktop notifications on task completion, tool approval, question ask, and swarm stall', () => {
+    const originalWS = globalThis.WebSocket;
+    const originalNotification = globalThis.Notification;
+    const originalHidden = Object.getOwnPropertyDescriptor(document, 'hidden');
+    let fakeWs: any = null;
+    const dispatchedNotifications: Array<{ title: string; body?: string; onclick?: (() => void) | null }> = [];
+
+    class MockWS {
+      static OPEN = 1;
+      readyState = 1;
+      onopen: (() => void) | null = null;
+      onmessage: ((event: { data: string }) => void) | null = null;
+      onclose: (() => void) | null = null;
+      onerror: ((err: unknown) => void) | null = null;
+      send = vi.fn();
+      close = vi.fn();
+      constructor() {
+        fakeWs = this;
+      }
+    }
+    class MockNotification {
+      static permission: NotificationPermission = 'granted';
+      static requestPermission = vi.fn().mockResolvedValue('granted');
+      onclick: (() => void) | null = null;
+      close = vi.fn();
+      constructor(public title: string, options?: NotificationOptions) {
+        const entry = { title, body: options?.body, onclick: null as (() => void) | null };
+        dispatchedNotifications.push(entry);
+        Object.defineProperty(this, 'onclick', {
+          get: () => entry.onclick,
+          set: (fn) => {
+            entry.onclick = fn;
+          },
+        });
+      }
+    }
+
+    globalThis.WebSocket = MockWS as unknown as typeof WebSocket;
+    Object.defineProperty(globalThis, 'Notification', {
+      configurable: true,
+      writable: true,
+      value: MockNotification,
+    });
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+
+    try {
+      useAgentStore.setState({
+        ws: null,
+        notificationsEnabled: true,
+        notificationSoundEnabled: false,
+        notifyOnlyWhenHidden: true,
+        currentSessionId: 'sess_notif_active',
+        activeWorkspaceView: 'chat',
+        sessions: [
+          {
+            id: 'sess_notif_active',
+            title: 'Active Session',
+            status: 'thinking',
+            messages: [],
+            messageCount: 0,
+            mode: 'code',
+            provider: 'cline',
+            model: 'test-model',
+            folderId: 'folder_default',
+            createdAt: 1,
+            updatedAt: 1,
+          },
+          {
+            id: 'sess_notif_bg',
+            title: 'Background Session',
+            status: 'idle',
+            messages: [],
+            messageCount: 0,
+            mode: 'code',
+            provider: 'cline',
+            model: 'test-model',
+            folderId: 'folder_default',
+            createdAt: 2,
+            updatedAt: 2,
+          },
+        ],
+      });
+
+      useAgentStore.getState().connect();
+
+      // 1. task:status busy -> completed
+      fakeWs.onmessage?.({
+        data: JSON.stringify({
+          type: 'task:status',
+          payload: { sessionId: 'sess_notif_active', taskId: 't1', status: 'completed' },
+        }),
+      });
+      expect(dispatchedNotifications).toHaveLength(1);
+      expect(dispatchedNotifications[0]?.title).toBe('Harni：任務執行完成');
+
+      // 2. tool:request with requiresApproval
+      fakeWs.onmessage?.({
+        data: JSON.stringify({
+          type: 'tool:request',
+          payload: {
+            id: 'tc_1',
+            name: 'run_command',
+            arguments: { command: 'ls' },
+            requiresApproval: true,
+            sessionId: 'sess_notif_bg',
+          },
+        }),
+      });
+      expect(dispatchedNotifications).toHaveLength(2);
+      expect(dispatchedNotifications[1]?.title).toBe('Harni：需要工具審批');
+      expect(dispatchedNotifications[1]?.body).toContain('run_command');
+
+      // 3. question:ask
+      fakeWs.onmessage?.({
+        data: JSON.stringify({
+          type: 'question:ask',
+          payload: {
+            toolCallId: 'q_1',
+            question: 'Deploy to staging?',
+            options: ['Yes', 'No'],
+            sessionId: 'sess_notif_active',
+          },
+        }),
+      });
+      expect(dispatchedNotifications).toHaveLength(3);
+      expect(dispatchedNotifications[2]?.title).toBe('Harni：等待您的決策回覆');
+
+      // 4. swarm:stall -> clicking switches to orchestrator view
+      fakeWs.onmessage?.({
+        data: JSON.stringify({
+          type: 'swarm:stall',
+          payload: {
+            sessionId: 'sess_notif_bg',
+            idleMs: 120000,
+            headSeq: 4,
+            message: 'Swarm stalled for 2m',
+            timestamp: Date.now(),
+          },
+        }),
+      });
+      expect(dispatchedNotifications).toHaveLength(4);
+      expect(dispatchedNotifications[3]?.title).toBe('Harni：Swarm 協作停滯告警');
+
+      dispatchedNotifications[3]?.onclick?.();
+      expect(useAgentStore.getState().currentSessionId).toBe('sess_notif_bg');
+      expect(useAgentStore.getState().activeWorkspaceView).toBe('orchestrator');
+    } finally {
+      globalThis.WebSocket = originalWS;
+      Object.defineProperty(globalThis, 'Notification', {
+        configurable: true,
+        writable: true,
+        value: originalNotification,
+      });
+      if (originalHidden) {
+        Object.defineProperty(document, 'hidden', originalHidden);
+      }
+    }
+  });
+
+  it('manages follow-up prompt queue and auto-flushes ONLY on completed status', () => {
+    const sentMessages: Array<{ type: string; payload: { prompt?: string; sessionId?: string } }> = [];
+    const fakeWs: {
+      readyState: number;
+      send: (data: string) => void;
+      onmessage: ((event: { data: string }) => void) | null;
+    } = {
+      readyState: 1,
+      send: vi.fn((data: string) => {
+        sentMessages.push(JSON.parse(data));
+      }),
+      onmessage: null,
+    };
+
+    const originalWS = globalThis.WebSocket;
+    try {
+      const MockWS = function () {
+        return fakeWs as unknown as WebSocket;
+      } as unknown as typeof WebSocket;
+      (MockWS as unknown as { OPEN: number }).OPEN = 1;
+      globalThis.WebSocket = MockWS;
+
+      useAgentStore.setState({
+        ws: null,
+        currentSessionId: 'sess_queue_store',
+        status: 'thinking',
+        queuedPrompts: {},
+        sessions: [
+          {
+            id: 'sess_queue_store',
+            folderId: 'folder_default',
+            title: 'Queue Test',
+            status: 'thinking',
+            messages: [],
+            messageCount: 0,
+            mode: 'code',
+            provider: 'cline',
+            model: 'test-model',
+            createdAt: 1000,
+            updatedAt: 1000,
+          },
+        ],
+      });
+
+      useAgentStore.getState().connect();
+      useAgentStore.setState({ ws: fakeWs as unknown as WebSocket });
+
+      const { enqueuePrompt, updateQueuedPrompt, removeQueuedPrompt, clearQueuedPrompts } =
+        useAgentStore.getState();
+
+      enqueuePrompt('sess_queue_store', { prompt: 'First queued' });
+      enqueuePrompt('sess_queue_store', { prompt: 'Second queued' });
+      enqueuePrompt('sess_queue_store', { prompt: 'Third queued' });
+
+      let queue = useAgentStore.getState().queuedPrompts['sess_queue_store'] || [];
+      expect(queue).toHaveLength(3);
+
+      updateQueuedPrompt('sess_queue_store', queue[0]!.id, 'First queued edited');
+      removeQueuedPrompt('sess_queue_store', queue[2]!.id);
+
+      queue = useAgentStore.getState().queuedPrompts['sess_queue_store'] || [];
+      expect(queue).toHaveLength(2);
+      expect(queue[0]?.prompt).toBe('First queued edited');
+
+      // Error status must NOT flush queue
+      fakeWs.onmessage?.({
+        data: JSON.stringify({
+          type: 'task:status',
+          payload: { sessionId: 'sess_queue_store', status: 'error' },
+        }),
+      });
+      expect(useAgentStore.getState().queuedPrompts['sess_queue_store']).toHaveLength(2);
+      expect(sentMessages.some((m) => m.type === 'user:prompt')).toBe(false);
+
+      // Cancelled status must NOT flush queue
+      fakeWs.onmessage?.({
+        data: JSON.stringify({
+          type: 'task:status',
+          payload: { sessionId: 'sess_queue_store', status: 'cancelled' },
+        }),
+      });
+      expect(useAgentStore.getState().queuedPrompts['sess_queue_store']).toHaveLength(2);
+
+      // Completed status MUST flush next item
+      fakeWs.onmessage?.({
+        data: JSON.stringify({
+          type: 'task:status',
+          payload: { sessionId: 'sess_queue_store', status: 'completed' },
+        }),
+      });
+      expect(useAgentStore.getState().queuedPrompts['sess_queue_store']).toHaveLength(1);
+      const userPromptMsg = sentMessages.find((m) => m.type === 'user:prompt');
+      expect(userPromptMsg?.payload.prompt).toBe('First queued edited');
+
+      clearQueuedPrompts('sess_queue_store');
+      expect(useAgentStore.getState().queuedPrompts['sess_queue_store']).toBeUndefined();
+    } finally {
+      globalThis.WebSocket = originalWS;
+    }
+  });
+
+  it('renames and toggles pin on sessions', () => {
+    useAgentStore.setState({
+      sessions: [
+        {
+          id: 'sess_pin_1',
+          folderId: 'folder_default',
+          title: 'Initial Title',
+          status: 'idle',
+          messages: [],
+          messageCount: 0,
+          mode: 'code',
+          pinned: false,
+          createdAt: 1000,
+          updatedAt: 1000,
+        },
+      ],
+    });
+
+    const { renameSession, togglePinSession } = useAgentStore.getState();
+    renameSession('sess_pin_1', '  Updated Title  ');
+    expect(useAgentStore.getState().sessions[0]?.title).toBe('Updated Title');
+
+    // Empty title is ignored
+    renameSession('sess_pin_1', '   ');
+    expect(useAgentStore.getState().sessions[0]?.title).toBe('Updated Title');
+
+    togglePinSession('sess_pin_1');
+    expect(useAgentStore.getState().sessions[0]?.pinned).toBe(true);
+    togglePinSession('sess_pin_1');
+    expect(useAgentStore.getState().sessions[0]?.pinned).toBe(false);
+  });
+
+  it('editAndResendFromMessage truncates history, optionally rolls back checkpoint, preserves attachments, and resends', async () => {
+    const sentMessages: Array<{ type: string; payload: Record<string, unknown> }> = [];
+    const fakeWs = {
+      readyState: 1,
+      send: vi.fn((data: string) => {
+        sentMessages.push(JSON.parse(data) as { type: string; payload: Record<string, unknown> });
+      }),
+    };
+
+    const rollbackSpy = vi.fn().mockResolvedValue(true);
+    const originalRollback = useAgentStore.getState().rollbackCheckpoint;
+
+    const attachment = {
+      id: 'att_edit_1',
+      name: 'spec.md',
+      size: 100,
+      type: 'text/markdown',
+      content: '# Spec',
+    };
+
+    const initialMessages = [
+      { id: 'u1', role: 'user' as const, content: 'First prompt', timestamp: 1000 },
+      { id: 'a1', role: 'assistant' as const, content: 'First reply', timestamp: 1100 },
+      {
+        id: 'u2',
+        role: 'user' as const,
+        content: 'Second prompt',
+        attachments: [attachment],
+        timestamp: 2000,
+      },
+      { id: 'a2', role: 'assistant' as const, content: 'Second reply', timestamp: 2100 },
+    ];
+
+    try {
+      useAgentStore.setState({
+        ws: fakeWs as unknown as WebSocket,
+        currentSessionId: 'sess_edit_1',
+        status: 'idle',
+        messages: initialMessages,
+        rollbackCheckpoint: rollbackSpy,
+        sessions: [
+          {
+            id: 'sess_edit_1',
+            folderId: 'folder_default',
+            title: 'Edit Session',
+            status: 'idle',
+            messages: initialMessages,
+            messageCount: 4,
+            mode: 'code',
+            provider: 'cline',
+            model: 'test-model',
+            createdAt: 1000,
+            updatedAt: 2100,
+          },
+        ],
+      });
+
+      const { editAndResendFromMessage } = useAgentStore.getState();
+
+      // Empty/whitespace prompt is ignored
+      await editAndResendFromMessage('u2', '   ');
+      expect(useAgentStore.getState().messages).toHaveLength(4);
+      expect(rollbackSpy).not.toHaveBeenCalled();
+
+      // Unknown messageId is ignored
+      await editAndResendFromMessage('unknown_id', 'Updated prompt');
+      expect(useAgentStore.getState().messages).toHaveLength(4);
+
+      // Edit u2 with checkpoint rollback
+      await editAndResendFromMessage('u2', '  Updated second prompt  ', {
+        rollbackCheckpointId: 'ckpt_2',
+      });
+
+      expect(rollbackSpy).toHaveBeenCalledWith('sess_edit_1', 'ckpt_2');
+      const state = useAgentStore.getState();
+      // u1, a1 preserved, u2 replaced by new sent user message
+      expect(state.messages).toHaveLength(3);
+      expect(state.messages[0]?.id).toBe('u1');
+      expect(state.messages[1]?.id).toBe('a1');
+      expect(state.messages[2]?.content).toBe('Updated second prompt');
+      expect(state.messages[2]?.attachments).toEqual([attachment]);
+
+      const promptFrame = sentMessages.find((m) => m.type === 'user:prompt');
+      expect(promptFrame?.payload.prompt).toBe('Updated second prompt');
+      expect(promptFrame?.payload.attachments).toEqual([attachment]);
+      expect(promptFrame?.payload.history).toHaveLength(2);
+    } finally {
+      useAgentStore.setState({ rollbackCheckpoint: originalRollback });
+    }
+  });
+
+  it('editAndResendFromMessage aborts without truncating or sending when rollbackCheckpoint returns false', async () => {
+    const rollbackSpy = vi.fn().mockResolvedValue(false);
+    const sendPromptSpy = vi.fn();
+    const originalRollback = useAgentStore.getState().rollbackCheckpoint;
+    const originalSendPrompt = useAgentStore.getState().sendPrompt;
+
+    const initialMessages = [
+      { id: 'u1', role: 'user' as const, content: 'First prompt', timestamp: 1000 },
+      { id: 'a1', role: 'assistant' as const, content: 'First reply', timestamp: 1100 },
+      { id: 'u2', role: 'user' as const, content: 'Second prompt', timestamp: 2000 },
+      { id: 'a2', role: 'assistant' as const, content: 'Second reply', timestamp: 2100 },
+    ];
+
+    try {
+      useAgentStore.setState({
+        currentSessionId: 'sess_rb_fail',
+        status: 'idle',
+        messages: initialMessages,
+        rollbackCheckpoint: rollbackSpy,
+        sendPrompt: sendPromptSpy,
+        sessions: [
+          {
+            id: 'sess_rb_fail',
+            folderId: 'folder_default',
+            title: 'Rollback Fail Session',
+            status: 'idle',
+            messages: initialMessages,
+            messageCount: 4,
+            mode: 'code',
+            provider: 'cline',
+            model: 'test-model',
+            createdAt: 1000,
+            updatedAt: 2100,
+          },
+        ],
+      });
+
+      await useAgentStore.getState().editAndResendFromMessage('u2', 'Updated prompt', {
+        rollbackCheckpointId: 'ckpt_fail',
+      });
+
+      expect(rollbackSpy).toHaveBeenCalledWith('sess_rb_fail', 'ckpt_fail');
+      expect(sendPromptSpy).not.toHaveBeenCalled();
+      const state = useAgentStore.getState();
+      expect(state.messages).toEqual(initialMessages);
+      expect(state.sessions.find((s) => s.id === 'sess_rb_fail')?.messages).toEqual(initialMessages);
+    } finally {
+      useAgentStore.setState({
+        rollbackCheckpoint: originalRollback,
+        sendPrompt: originalSendPrompt,
+      });
+    }
+  });
+
+  it('editAndResendFromMessage aborts without mutating new session if currentSessionId changes during rollback', async () => {
+    let resolveRollback!: (value: boolean) => void;
+    const rollbackSpy = vi.fn().mockImplementation(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveRollback = resolve;
+        }),
+    );
+    const sendPromptSpy = vi.fn();
+    const originalRollback = useAgentStore.getState().rollbackCheckpoint;
+    const originalSendPrompt = useAgentStore.getState().sendPrompt;
+
+    const sess1Messages = [
+      { id: 'u1', role: 'user' as const, content: 'Session 1 first', timestamp: 1000 },
+      { id: 'u2', role: 'user' as const, content: 'Session 1 second', timestamp: 2000 },
+    ];
+    const sess2Messages = [
+      { id: 's2_u1', role: 'user' as const, content: 'Session 2 first', timestamp: 3000 },
+    ];
+
+    try {
+      useAgentStore.setState({
+        currentSessionId: 'sess_1',
+        status: 'idle',
+        messages: sess1Messages,
+        rollbackCheckpoint: rollbackSpy,
+        sendPrompt: sendPromptSpy,
+        sessions: [
+          {
+            id: 'sess_1',
+            folderId: 'folder_default',
+            title: 'Session 1',
+            status: 'idle',
+            messages: sess1Messages,
+            messageCount: 2,
+            mode: 'code',
+            provider: 'cline',
+            model: 'test-model',
+            createdAt: 1000,
+            updatedAt: 2000,
+          },
+          {
+            id: 'sess_2',
+            folderId: 'folder_default',
+            title: 'Session 2',
+            status: 'idle',
+            messages: sess2Messages,
+            messageCount: 1,
+            mode: 'code',
+            provider: 'cline',
+            model: 'test-model',
+            createdAt: 3000,
+            updatedAt: 3000,
+          },
+        ],
+      });
+
+      const pendingEdit = useAgentStore.getState().editAndResendFromMessage('u2', 'Updated prompt', {
+        rollbackCheckpointId: 'ckpt_1',
+      });
+
+      // Switch active session while rollbackCheckpoint is still awaiting
+      useAgentStore.setState({
+        currentSessionId: 'sess_2',
+        messages: sess2Messages,
+      });
+
+      resolveRollback(true);
+      await pendingEdit;
+
+      expect(rollbackSpy).toHaveBeenCalledWith('sess_1', 'ckpt_1');
+      expect(sendPromptSpy).not.toHaveBeenCalled();
+      const state = useAgentStore.getState();
+      expect(state.currentSessionId).toBe('sess_2');
+      expect(state.messages).toEqual(sess2Messages);
+      expect(state.sessions.find((s) => s.id === 'sess_2')?.messages).toEqual(sess2Messages);
+      expect(state.sessions.find((s) => s.id === 'sess_1')?.messages).toEqual(sess1Messages);
+    } finally {
+      useAgentStore.setState({
+        rollbackCheckpoint: originalRollback,
+        sendPrompt: originalSendPrompt,
+      });
+    }
+  });
+
+  it('forkSessionFromMessage creates a new forked session up to target message and switches to it', () => {
+    const initialMessages = [
+      { id: 'u1', role: 'user' as const, content: 'First prompt', timestamp: 1000 },
+      { id: 'a1', role: 'assistant' as const, content: 'First reply', timestamp: 1100 },
+      { id: 'u2', role: 'user' as const, content: 'Second prompt', timestamp: 2000 },
+      { id: 'a2', role: 'assistant' as const, content: 'Second reply', timestamp: 2100 },
+    ];
+
+    useAgentStore.setState({
+      ws: null,
+      currentSessionId: 'sess_orig',
+      activeFolderId: 'folder_custom',
+      selectedMode: 'code',
+      selectedProvider: 'cline',
+      selectedModel: 'test-model',
+      status: 'error',
+      activeThinking: 'stale thinking',
+      messages: initialMessages,
+      sessions: [
+        {
+          id: 'sess_orig',
+          folderId: 'folder_custom',
+          title: 'Original Task',
+          status: 'error',
+          messages: initialMessages,
+          messageCount: 4,
+          mode: 'code',
+          provider: 'cline',
+          model: 'test-model',
+          createdAt: 1000,
+          updatedAt: 2100,
+        },
+      ],
+    });
+
+    const { forkSessionFromMessage } = useAgentStore.getState();
+
+    // Unknown messageId is ignored
+    forkSessionFromMessage('non_existent');
+    expect(useAgentStore.getState().sessions).toHaveLength(1);
+
+    // Fork at u2 (index 2 => 3 messages: u1, a1, u2)
+    forkSessionFromMessage('u2');
+
+    const state = useAgentStore.getState();
+    expect(state.sessions).toHaveLength(2);
+    const forked = state.sessions[0]!;
+    expect(forked.id).not.toBe('sess_orig');
+    expect(forked.title).toBe('Original Task (Fork)');
+    expect(forked.folderId).toBe('folder_custom');
+    expect(forked.messageCount).toBe(3);
+    expect(forked.messages?.map((m) => m.id)).toEqual(['u1', 'a1', 'u2']);
+
+    expect(state.currentSessionId).toBe(forked.id);
+    expect(state.messages.map((m) => m.id)).toEqual(['u1', 'a1', 'u2']);
+    expect(state.status).toBe('idle');
+    expect(state.activeThinking).toBe('');
+    expect(state.pendingApproval).toBeNull();
+    expect(state.pendingQuestion).toBeNull();
+
+    // Forking an already "(Fork)" session should not double "(Fork)"
+    forkSessionFromMessage('u1');
+    const secondFork = useAgentStore.getState().sessions[0]!;
+    expect(secondFork.title).toBe('Original Task (Fork)');
+    expect(secondFork.messageCount).toBe(1);
+  });
+
+  it('flushNextQueuedPrompt preserves queuedPrompts and calls connect when ws is null or closed', () => {
+    const originalWS = globalThis.WebSocket;
+    const connectSpy = vi.fn();
+    const originalConnect = useAgentStore.getState().connect;
+
+    try {
+      const MockWS = Object.assign(
+        vi.fn(() => ({ readyState: 3 })),
+        { OPEN: 1, CLOSED: 3 },
+      ) as unknown as typeof WebSocket;
+      globalThis.WebSocket = MockWS;
+
+      useAgentStore.setState({
+        ws: null,
+        currentSessionId: 'sess_q_active',
+        connect: connectSpy,
+        queuedPrompts: {
+          sess_q_active: [
+            { id: 'q_1', prompt: 'Queued active prompt', createdAt: 1000 },
+          ],
+          sess_q_bg: [
+            { id: 'q_2', prompt: 'Queued background prompt', createdAt: 1001 },
+          ],
+        },
+        sessions: [
+          {
+            id: 'sess_q_active',
+            folderId: 'folder_default',
+            title: 'Active Queue Session',
+            status: 'idle',
+            messages: [],
+            messageCount: 0,
+            mode: 'code',
+            provider: 'cline',
+            model: 'test-model',
+            createdAt: 1000,
+            updatedAt: 1000,
+          },
+          {
+            id: 'sess_q_bg',
+            folderId: 'folder_default',
+            title: 'Background Queue Session',
+            status: 'idle',
+            messages: [],
+            messageCount: 0,
+            mode: 'code',
+            provider: 'cline',
+            model: 'test-model',
+            createdAt: 1000,
+            updatedAt: 1000,
+          },
+        ],
+      });
+
+      // 1. ws is null -> neither active nor background queue item should be dropped
+      useAgentStore.getState().flushNextQueuedPrompt('sess_q_active');
+      expect(connectSpy).toHaveBeenCalledTimes(1);
+      expect(useAgentStore.getState().queuedPrompts['sess_q_active']).toHaveLength(1);
+      expect(useAgentStore.getState().queuedPrompts['sess_q_active']?.[0]?.id).toBe('q_1');
+
+      useAgentStore.getState().flushNextQueuedPrompt('sess_q_bg');
+      expect(connectSpy).toHaveBeenCalledTimes(2);
+      expect(useAgentStore.getState().queuedPrompts['sess_q_bg']).toHaveLength(1);
+      expect(useAgentStore.getState().queuedPrompts['sess_q_bg']?.[0]?.id).toBe('q_2');
+
+      // 2. ws is CLOSED (readyState !== WebSocket.OPEN) -> still preserved
+      const closedWs = { readyState: 3 } as unknown as WebSocket;
+      useAgentStore.setState({ ws: closedWs });
+
+      useAgentStore.getState().flushNextQueuedPrompt('sess_q_active');
+      useAgentStore.getState().flushNextQueuedPrompt('sess_q_bg');
+      expect(connectSpy).toHaveBeenCalledTimes(4);
+      expect(useAgentStore.getState().queuedPrompts['sess_q_active']).toHaveLength(1);
+      expect(useAgentStore.getState().queuedPrompts['sess_q_bg']).toHaveLength(1);
+    } finally {
+      useAgentStore.setState({ connect: originalConnect });
       globalThis.WebSocket = originalWS;
     }
   });

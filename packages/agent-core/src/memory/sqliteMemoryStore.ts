@@ -306,6 +306,7 @@ export class SqliteMemoryStore {
         updated_at INTEGER NOT NULL,
         FOREIGN KEY(memory_id) REFERENCES memories(id) ON DELETE CASCADE
       );
+      CREATE INDEX IF NOT EXISTS idx_memory_embeddings_model_dim ON memory_embeddings(model, dimensions);
     `);
   }
 

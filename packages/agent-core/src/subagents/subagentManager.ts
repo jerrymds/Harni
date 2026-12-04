@@ -362,13 +362,15 @@ export class SubagentManager extends EventEmitter {
       ...storedParams,
       background: true,
     };
-    const resumePromise = this.executeManagedInstance(subagentId, instance, resumeParams).finally(
-      () => {
-        this.resumingIds.delete(subagentId);
-      },
-    );
+    const resumePromise = this.executeManagedInstance(subagentId, instance, resumeParams);
     this.executionPromises.set(subagentId, resumePromise);
-    return await resumePromise;
+    try {
+      return await resumePromise;
+    } finally {
+      if (this.executionPromises.get(subagentId) === resumePromise) {
+        this.resumingIds.delete(subagentId);
+      }
+    }
   }
 
   public upsertExternalSubagent(info: {
@@ -1207,6 +1209,7 @@ export class SubagentManager extends EventEmitter {
     }
 
     if (!slotAcquired || instance.getStatus() === 'cancelled' || params.parentSignal?.aborted) {
+      this.resumingIds.delete(subagentId);
       if (slotAcquired) {
         this.releaseConcurrencySlot();
       }
@@ -1357,6 +1360,7 @@ export class SubagentManager extends EventEmitter {
         role: params.role,
       });
     } finally {
+      this.resumingIds.delete(subagentId);
       this.releaseConcurrencySlot();
       const willResume =
         result?.status === 'completed' &&

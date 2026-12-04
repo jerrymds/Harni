@@ -3,6 +3,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { createApp } from '../src/server.js';
 import { DBService } from '../src/services/dbService.js';
+import { getAllowedWorkspaceRoots } from '../src/utils/workspaceSecurity.js';
 
 describe('Server SQLite DB REST Endpoints', () => {
   const tempDir = path.resolve('temp_server_test_db');
@@ -451,6 +452,178 @@ describe('Server SQLite DB REST Endpoints', () => {
       expect(svc.loadSwarmBoard('sess_standalone')).not.toBeNull();
       svc.deleteSwarmBoard('sess_standalone');
       expect(svc.loadSwarmBoard('sess_standalone')).toBeNull();
+    } finally {
+      svc.close();
+    }
+  });
+
+  it('rejects filesystem root paths in POST /api/db/import and filters them in getAllowedWorkspaceRoots', async () => {
+    const fsRoot = path.parse(tempDir).root; // '/' on POSIX, 'D:\\' or 'C:\\' on Windows
+    const importRootRes = await fetch(`http://localhost:${port}/api/db/import`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        folders: [
+          {
+            id: 'folder_root_exploit',
+            name: 'Root Exploit',
+            path: fsRoot,
+            createdAt: Date.now(),
+          },
+        ],
+      }),
+    });
+    expect(importRootRes.status).toBe(403);
+    const importErrJson = (await importRootRes.json()) as any;
+    expect(importErrJson.error).toMatch(/filesystem root/i);
+
+    // Also verify '/' specifically is rejected even on Windows
+    const importSlashRes = await fetch(`http://localhost:${port}/api/db/import`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        folders: [
+          {
+            id: 'folder_slash_exploit',
+            name: 'Slash Exploit',
+            path: '/',
+            createdAt: Date.now(),
+          },
+        ],
+      }),
+    });
+    expect(importSlashRes.status).toBe(403);
+
+    // Defensive filtering in getAllowedWorkspaceRoots even if a legacy DB row contains a filesystem root
+    const validFolderDir = path.join(tempDir, 'valid_legacy_folder');
+    await fs.mkdir(validFolderDir, { recursive: true });
+    const mockDb = {
+      getFolders: () => [
+        { id: 'f_root', name: 'FS Root', path: fsRoot, createdAt: 1 },
+        { id: 'f_slash', name: 'Slash Root', path: '/', createdAt: 2 },
+        { id: 'f_valid', name: 'Valid Folder', path: validFolderDir, createdAt: 3 },
+      ],
+    } as unknown as DBService;
+
+    const allowedRoots = getAllowedWorkspaceRoots({
+      defaultWorkspaceRoot: tempDir,
+      dbService: mockDb,
+    });
+    expect(allowedRoots).toContain(path.resolve(tempDir));
+    expect(allowedRoots).toContain(path.resolve(validFolderDir));
+    expect(allowedRoots).not.toContain(path.resolve(fsRoot));
+    expect(allowedRoots).not.toContain(path.resolve('/'));
+  });
+
+  it('configures busy_timeout and synchronous PRAGMAs and executes saveSessions/saveSession/deleteFolder atomically', () => {
+    const dbPath = path.join(tempDir, `tx-atomic-${Date.now()}.db`);
+    const svc = new DBService({ dbPath });
+    try {
+      const db = svc.getDatabase();
+      const busyTimeoutRow = db.prepare('PRAGMA busy_timeout').get() as { timeout?: number } | undefined;
+      const syncRow = db.prepare('PRAGMA synchronous').get() as { synchronous?: number } | undefined;
+      expect(busyTimeoutRow?.timeout).toBe(5000);
+      expect(syncRow?.synchronous).toBe(1);
+
+      const circular: any = {};
+      circular.self = circular;
+
+      // saveSession should roll back session insert if saveMessages fails mid-transaction
+      expect(() =>
+        svc.saveSession({
+          id: 'sess_rollback_single',
+          title: 'Should Rollback',
+          mode: 'code',
+          createdAt: 1000,
+          updatedAt: 1000,
+          messages: [
+            { id: 'bad_msg', role: 'assistant', content: 'oops', toolCalls: [circular], timestamp: 1010 },
+          ],
+        }),
+      ).toThrow();
+      expect(svc.getSession('sess_rollback_single')).toBeNull();
+
+      // saveSessions should roll back earlier sessions in the batch if a later session fails
+      expect(() =>
+        svc.saveSessions([
+          {
+            id: 'sess_batch_1',
+            title: 'Batch 1',
+            mode: 'code',
+            createdAt: 2000,
+            updatedAt: 2000,
+            messages: [{ id: 'ok_msg_1', role: 'user', content: 'ok', timestamp: 2010 }],
+          },
+          {
+            id: 'sess_batch_2',
+            title: 'Batch 2',
+            mode: 'code',
+            createdAt: 2000,
+            updatedAt: 2000,
+            messages: [{ id: 'bad_msg_2', role: 'assistant', content: 'bad', toolCalls: [circular], timestamp: 2020 }],
+          },
+        ]),
+      ).toThrow();
+      expect(svc.getSession('sess_batch_1')).toBeNull();
+      expect(svc.getSession('sess_batch_2')).toBeNull();
+
+      // deleteFolder atomically reassigns sessions and removes the folder
+      svc.saveFolder({ id: 'f_src', name: 'Source', createdAt: 3000, isCollapsed: false, sortOrder: 0 });
+      svc.saveFolder({ id: 'f_dst', name: 'Fallback', createdAt: 3000, isCollapsed: false, sortOrder: 1 });
+      svc.saveSession({
+        id: 'sess_in_src',
+        folderId: 'f_src',
+        title: 'Moved Session',
+        mode: 'code',
+        createdAt: 3000,
+        updatedAt: 3000,
+      });
+      svc.deleteFolder('f_src', 'f_dst');
+      expect(svc.getFolders().map((f) => f.id)).toEqual(['f_dst']);
+      expect(svc.getSession('sess_in_src')?.folderId).toBe('f_dst');
+    } finally {
+      svc.close();
+    }
+  });
+
+  it('persists and retrieves session pinned flag across saveSession, getSession, and getSessions', () => {
+    const dbPath = path.join(tempDir, `pinned-session-${Date.now()}.db`);
+    const svc = new DBService({ dbPath });
+    try {
+      svc.saveSession({
+        id: 'sess_pinned',
+        title: 'Pinned Session',
+        mode: 'code',
+        pinned: true,
+        createdAt: 1000,
+        updatedAt: 1000,
+      });
+      svc.saveSession({
+        id: 'sess_unpinned',
+        title: 'Unpinned Session',
+        mode: 'code',
+        pinned: false,
+        createdAt: 2000,
+        updatedAt: 2000,
+      });
+
+      expect(svc.getSession('sess_pinned')?.pinned).toBe(true);
+      expect(svc.getSession('sess_unpinned')?.pinned).toBe(false);
+
+      const all = svc.getSessions();
+      expect(all.find((s) => s.id === 'sess_pinned')?.pinned).toBe(true);
+      expect(all.find((s) => s.id === 'sess_unpinned')?.pinned).toBe(false);
+
+      // Toggle pinned off
+      svc.saveSession({
+        id: 'sess_pinned',
+        title: 'Pinned Session',
+        mode: 'code',
+        pinned: false,
+        createdAt: 1000,
+        updatedAt: 3000,
+      });
+      expect(svc.getSession('sess_pinned')?.pinned).toBe(false);
     } finally {
       svc.close();
     }

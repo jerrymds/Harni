@@ -341,4 +341,22 @@ describe('Server Swarm WebSocket & REST Routes', () => {
     expect(badWtRes.status).toBe(400);
     worktreeSpy.mockRestore();
   });
+
+  it('handles /api/swarm/:sessionId containing literal % characters without throwing URIError 500', async () => {
+    const rawSessionId = 'sess%100_percent_test';
+    const encodedSessionId = encodeURIComponent(rawSessionId);
+
+    const postRes = await fetch(`http://127.0.0.1:${port}/api/swarm/${encodedSessionId}/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: 'Percent session message' }),
+    });
+    expect(postRes.status).toBe(200);
+
+    const getRes = await fetch(`http://127.0.0.1:${port}/api/swarm/${encodedSessionId}`);
+    expect(getRes.status).toBe(200);
+    const boardJson = (await getRes.json()) as { sessionId: string; messages: Array<{ content: string }> };
+    expect(boardJson.sessionId).toBe(rawSessionId);
+    expect(boardJson.messages.some((m) => m.content === 'Percent session message')).toBe(true);
+  });
 });

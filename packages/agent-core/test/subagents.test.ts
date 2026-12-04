@@ -2074,4 +2074,74 @@ Reviewed report parser.
     expect(registry.remove('research')).toBe(true);
     expect(registry.get('research')?.name).toBe('researcher');
   });
+
+  it('resumes cleanly when a new pendingInbox message arrives before resumeSubagent finishes', async () => {
+    const manager = new SubagentManager({ workspaceRoot: tempTestDir });
+
+    let callCount = 0;
+    let subId = '';
+    const customProvider = new MockProvider();
+    customProvider.streamCompletion = async (_messages, _systemPrompt, _tools, onChunk) => {
+      callCount++;
+      if (callCount === 2) {
+        // While the resumed run (#2) is executing, enqueue another message into pendingInbox
+        const delivered = manager.deliverSwarmMessage(subId, 'Follow-up #3 during resume');
+        expect(delivered).toBe(true);
+      }
+      const text = `Processed round ${callCount}`;
+      onChunk({ type: 'token', content: text });
+      return {
+        text,
+        thinking: '',
+        toolCalls: [],
+        usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
+      };
+    };
+
+    const [spawnRes] = await manager.spawnSubagents([
+      {
+        typeName: 'researcher',
+        role: 'Resume Race Tester',
+        prompt: 'Round 1 task',
+        sessionId: 'sess_resume_race',
+        parentId: 'parent',
+        customProvider,
+      },
+    ]);
+    subId = spawnRes.id;
+    expect(callCount).toBe(1);
+
+    // Trigger resumeSubagent via deliverSwarmMessage
+    const queued = manager.deliverSwarmMessage(subId, 'Wakeup #2');
+    expect(queued).toBe(true);
+
+    // Wait until both round 2 AND round 3 (triggered via queueMicrotask after round 2) complete
+    await vi.waitFor(
+      () => {
+        expect(callCount).toBe(3);
+        const inst = manager.getInstance(subId);
+        expect(inst?.getStatus()).toBe('completed');
+        expect(inst?.hasPendingInbox()).toBe(false);
+      },
+      { timeout: 3000 },
+    );
+  });
+
+  it('HarnirulesParser sets enableWriteTools case-insensitively for both canonical and legacy write tool names', () => {
+    const rules = HarnirulesParser.parse(`
+## Subagents
+### canonical_writer
+- Allowed Tools: read_file, WRITE_FILE
+### legacy_editor
+- Allowed Tools: read_file, Replace_File_Content
+### readonly_custom
+- Allowed Tools: read_file, search_files
+`);
+    const definitions = new Map<string, import('@harni/types').SubagentDefinition>();
+    HarnirulesParser.applyRules(rules, definitions);
+
+    expect(definitions.get('canonical_writer')?.enableWriteTools).toBe(true);
+    expect(definitions.get('legacy_editor')?.enableWriteTools).toBe(true);
+    expect(definitions.get('readonly_custom')?.enableWriteTools).toBe(false);
+  });
 });

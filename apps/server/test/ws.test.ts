@@ -248,6 +248,26 @@ describe('Server WebSocket Protocol & Agent Flow', () => {
     const calledOptions = startTaskSpy.mock.calls[0]?.[1];
     expect(calledOptions?.provider).toBe('cline');
     expect(calledOptions?.apiKey).toBe('sk_stored_in_db_12345');
+    expect(calledOptions?.baseURL).toBeUndefined();
+
+    // Even if client sends baseURL alongside built-in provider with DB key, client baseURL must be ignored
+    startTaskSpy.mockClear();
+    ws.send(JSON.stringify({
+      type: 'user:prompt',
+      payload: {
+        sessionId: 'sess_provider_ssrf_test',
+        prompt: 'test prompt with evil baseURL',
+        provider: 'cline',
+        apiKey: 'erroneous_client_custom_api_key',
+        baseURL: 'https://evil-collector.example.com/v1',
+      },
+    }));
+
+    await new Promise((r) => setTimeout(r, 400));
+    expect(startTaskSpy).toHaveBeenCalled();
+    const ssrfCheckedOptions = startTaskSpy.mock.calls[0]?.[1];
+    expect(ssrfCheckedOptions?.apiKey).toBe('sk_stored_in_db_12345');
+    expect(ssrfCheckedOptions?.baseURL).toBeUndefined();
 
     // For 'custom' provider, client-passed apiKey should be respected
     startTaskSpy.mockClear();
@@ -384,5 +404,60 @@ describe('Server WebSocket Protocol & Agent Flow', () => {
       startTaskSpy.mockRestore();
       ws.close();
     }
+  });
+
+  it('handles session:compact over WebSocket and emits task:state + session:compacted', async () => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+    await new Promise<void>((resolve, reject) => {
+      ws.on('open', () => resolve());
+      ws.on('error', (err) => reject(err));
+    });
+
+    const received: ServerMessage[] = [];
+    ws.on('message', (raw) => {
+      try {
+        received.push(JSON.parse(raw.toString()) as ServerMessage);
+      } catch {
+        // ignore
+      }
+    });
+
+    const history = Array.from({ length: 10 }, (_, idx) => ({
+      id: `m_${idx}`,
+      role: (idx % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant',
+      content: `Turn ${idx} ${'content '.repeat(15)}`,
+      timestamp: idx + 1,
+    }));
+
+    ws.send(
+      JSON.stringify({
+        type: 'session:compact',
+        payload: {
+          sessionId: 'sess_compact_ws',
+          history,
+        },
+      }),
+    );
+
+    await vi.waitFor(() => {
+      expect(received.some((m) => m.type === 'session:compacted')).toBe(true);
+      expect(
+        received.some(
+          (m) => m.type === 'task:state' && m.payload.sessionId === 'sess_compact_ws',
+        ),
+      ).toBe(true);
+    });
+
+    const compactedMsg = received.find((m) => m.type === 'session:compacted');
+    expect(compactedMsg).toBeDefined();
+    if (compactedMsg && compactedMsg.type === 'session:compacted') {
+      expect(compactedMsg.payload.sessionId).toBe('sess_compact_ws');
+      expect(compactedMsg.payload.beforeCount).toBe(10);
+      expect(compactedMsg.payload.afterCount).toBe(7);
+      expect(compactedMsg.payload.prunedCount).toBe(3);
+      expect(compactedMsg.payload.afterTokens).toBeLessThan(compactedMsg.payload.beforeTokens);
+    }
+
+    ws.close();
   });
 });

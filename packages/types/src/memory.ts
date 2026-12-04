@@ -1,3 +1,5 @@
+import type { LLMProviderType } from './agent.js';
+
 export type MemoryScope = 'global' | 'workspace';
 
 export type MemoryCategory =
@@ -80,9 +82,15 @@ export interface MemoryPromoteResult {
   absolutePath: string;
 }
 
+export interface MemoryReflectionModelConfig {
+  provider?: LLMProviderType;
+  model?: string;
+}
+
 export interface MemorySettingsResponse {
   learningMode: MemoryLearningMode;
   embedding?: MemoryEmbeddingPublicConfig;
+  reflectionModel?: MemoryReflectionModelConfig;
 }
 
 export interface MemoryItem {

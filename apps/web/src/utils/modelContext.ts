@@ -5,6 +5,7 @@ import type { LLMProviderType, ModelInfo } from '@harni/types';
  */
 export const PROVIDER_DEFAULT_CONTEXT: Record<LLMProviderType, number> = {
   antigravity: 1048576, // 1M tokens default for Google Antigravity / Gemini
+  gemini: 1048576,      // 1M tokens default for Google Gemini API
   anthropic: 200000,   // 200k tokens default for Claude 3.5 / 3.7
   cline: 131072,       // 128k/131k default for Cline Pass models
   openai: 128000,      // 128k default for GPT-4o

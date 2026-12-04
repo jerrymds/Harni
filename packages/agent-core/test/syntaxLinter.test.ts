@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   SyntaxLinterService,
@@ -207,5 +208,117 @@ describe('Tool Integration with Syntax & Linter Instant Feedback', () => {
     expect(replaceResult.output).toContain('service.ts');
     expect(receivedDiagnostics).not.toBeNull();
     expect(receivedDiagnostics!.hasErrors).toBe(true);
+  });
+});
+
+describe('SyntaxLinterService.checkWorkspaceEslint (execFile safety & resolution)', () => {
+  it('returns [] when eslint config exists but local eslint JS entry is absent', async () => {
+    const isolatedRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'harni-eslint-missing-'));
+    try {
+      await fs.writeFile(path.join(isolatedRoot, 'eslint.config.js'), 'export default [];\n', 'utf-8');
+      const target = path.join(isolatedRoot, 'sample.ts');
+      await fs.writeFile(target, 'export const a = 1;\n', 'utf-8');
+
+      const diags = await SyntaxLinterService.checkWorkspaceEslint(target, isolatedRoot);
+      expect(diags).toEqual([]);
+    } finally {
+      await fs.rm(isolatedRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('executes local eslint.js via execFile without shell injection on special filenames', async () => {
+    const isolatedRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'harni-eslint-execfile-'));
+    try {
+      await fs.writeFile(path.join(isolatedRoot, 'eslint.config.js'), 'export default [];\n', 'utf-8');
+      const eslintBinDir = path.join(isolatedRoot, 'node_modules', 'eslint', 'bin');
+      await fs.mkdir(eslintBinDir, { recursive: true });
+
+      const pwnedFile = path.join(isolatedRoot, 'pwned.txt');
+      // Fake eslint binary that records its exact argv and emits ESLint JSON diagnostics
+      const fakeEslintScript = `
+        const fs = require('node:fs');
+        const path = require('node:path');
+        fs.writeFileSync(path.join(process.cwd(), 'argv.json'), JSON.stringify(process.argv.slice(2)), 'utf8');
+        process.stdout.write(JSON.stringify([{
+          filePath: process.argv[process.argv.length - 1],
+          messages: [{
+            line: 2,
+            column: 7,
+            severity: 2,
+            message: 'Unexpected var',
+            ruleId: 'no-var'
+          }]
+        }]));
+        process.exitCode = 1;
+      `;
+      await fs.writeFile(path.join(eslintBinDir, 'eslint.js'), fakeEslintScript, 'utf-8');
+
+      // Filename containing shell metacharacters (valid on both Windows and POSIX)
+      const trickyName = "evil$(whoami);echo pwned&'test'.ts";
+      const trickyPath = path.join(isolatedRoot, trickyName);
+      await fs.writeFile(trickyPath, 'export const x = 1;\n', 'utf-8');
+
+      const diags = await SyntaxLinterService.checkWorkspaceEslint(trickyPath, isolatedRoot);
+
+      expect(diags).toEqual([
+        {
+          line: 2,
+          column: 7,
+          message: 'Unexpected var',
+          severity: 'error',
+          source: 'eslint',
+          code: 'no-var',
+        },
+      ]);
+
+      // Verify exact argv passed without shell interpretation
+      const recordedArgv = JSON.parse(
+        await fs.readFile(path.join(isolatedRoot, 'argv.json'), 'utf-8'),
+      );
+      expect(recordedArgv).toEqual(['--format', 'json', '--', trickyName]);
+
+      // Shell injection file must NOT exist
+      const pwnedExists = await fs
+        .access(pwnedFile)
+        .then(() => true)
+        .catch(() => false);
+      expect(pwnedExists).toBe(false);
+    } finally {
+      await fs.rm(isolatedRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves monorepo parent node_modules eslint binary when workspaceRoot is a subpackage', async () => {
+    const monorepoRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'harni-eslint-monorepo-'));
+    try {
+      const subPkgRoot = path.join(monorepoRoot, 'packages', 'subpkg');
+      await fs.mkdir(subPkgRoot, { recursive: true });
+      await fs.writeFile(path.join(subPkgRoot, 'eslint.config.js'), 'export default [];\n', 'utf-8');
+
+      const eslintBinDir = path.join(monorepoRoot, 'node_modules', 'eslint', 'bin');
+      await fs.mkdir(eslintBinDir, { recursive: true });
+      await fs.writeFile(
+        path.join(eslintBinDir, 'eslint.js'),
+        `process.stdout.write(JSON.stringify([{ messages: [{ line: 1, column: 1, severity: 1, message: 'Warn from parent', ruleId: 'prefer-const' }] }]));`,
+        'utf-8',
+      );
+
+      const target = path.join(subPkgRoot, 'index.ts');
+      await fs.writeFile(target, 'let x = 1;\n', 'utf-8');
+
+      const diags = await SyntaxLinterService.checkWorkspaceEslint(target, subPkgRoot);
+      expect(diags).toEqual([
+        {
+          line: 1,
+          column: 1,
+          message: 'Warn from parent',
+          severity: 'warning',
+          source: 'eslint',
+          code: 'prefer-const',
+        },
+      ]);
+    } finally {
+      await fs.rm(monorepoRoot, { recursive: true, force: true });
+    }
   });
 });

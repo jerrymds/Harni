@@ -511,18 +511,55 @@ export class MemoryReflector {
           typeof parsed.mergedContent === 'string' && parsed.mergedContent.trim()
             ? parsed.mergedContent.trim()
             : candidate.content;
-        const mergedTags = Array.isArray(parsed.mergedTags)
+        const parsedTags = Array.isArray(parsed.mergedTags)
           ? parsed.mergedTags
               .filter((t): t is string => typeof t === 'string')
               .map((t) => t.trim())
               .filter(Boolean)
-          : Array.from(new Set([...target.tags, ...candidate.tags]));
-        const mergedRelatedFiles = Array.isArray(parsed.mergedRelatedFiles)
+          : [];
+        const fallbackTags = Array.from(new Set([...target.tags, ...candidate.tags]));
+        const mergedTags =
+          parsedTags.length > 0
+            ? Array.from(new Set([...target.tags, ...parsedTags]))
+            : fallbackTags;
+
+        const parsedRelatedFiles = Array.isArray(parsed.mergedRelatedFiles)
           ? parsed.mergedRelatedFiles
               .filter((f): f is string => typeof f === 'string')
               .map((f) => f.trim())
               .filter(Boolean)
-          : Array.from(new Set([...target.relatedFiles, ...candidate.relatedFiles]));
+          : [];
+        const fallbackRelatedFiles = Array.from(
+          new Set([...target.relatedFiles, ...candidate.relatedFiles]),
+        );
+        const mergedRelatedFiles =
+          parsedRelatedFiles.length > 0
+            ? Array.from(new Set([...target.relatedFiles, ...parsedRelatedFiles]))
+            : fallbackRelatedFiles;
+
+        if (target.pinned) {
+          // CRITICAL PINNED GUARDRAIL: never overwrite a pinned memory on UPDATE/MERGE
+          const saved = this.memoryService.saveMemory(
+            {
+              scope: candidateScope,
+              workspaceRoot: candidateWorkspaceRoot,
+              category: candidate.category,
+              title: mergedTitle,
+              content: mergedContent,
+              triggerCondition: candidate.triggerCondition,
+              tags: mergedTags,
+              relatedFiles: mergedRelatedFiles,
+              confidence: candidate.confidence,
+              source: candidateSource,
+              sourceSessionId: input.sessionId,
+              ...gitCommitOpt,
+            },
+            { skipTitleDedup: true },
+          );
+          summary.addedCount++;
+          learnedMemories.push(saved);
+          continue;
+        }
 
         const updated = this.memoryService.updateMemory(target.id, {
           title: mergedTitle,
@@ -547,20 +584,23 @@ export class MemoryReflector {
       // decision === 'SUPERSEDE'
       if (target.pinned) {
         // CRITICAL PINNED GUARDRAIL: never overwrite or delete a pinned memory
-        const saved = this.memoryService.saveMemory({
-          scope: candidateScope,
-          workspaceRoot: candidateWorkspaceRoot,
-          category: candidate.category,
-          title: candidate.title,
-          content: candidate.content,
-          triggerCondition: candidate.triggerCondition,
-          tags: candidate.tags,
-          relatedFiles: candidate.relatedFiles,
-          confidence: candidate.confidence,
-          source: candidateSource,
-          sourceSessionId: input.sessionId,
-          ...gitCommitOpt,
-        });
+        const saved = this.memoryService.saveMemory(
+          {
+            scope: candidateScope,
+            workspaceRoot: candidateWorkspaceRoot,
+            category: candidate.category,
+            title: candidate.title,
+            content: candidate.content,
+            triggerCondition: candidate.triggerCondition,
+            tags: candidate.tags,
+            relatedFiles: candidate.relatedFiles,
+            confidence: candidate.confidence,
+            source: candidateSource,
+            sourceSessionId: input.sessionId,
+            ...gitCommitOpt,
+          },
+          { skipTitleDedup: true },
+        );
         summary.addedCount++;
         learnedMemories.push(saved);
       } else {

@@ -12,6 +12,14 @@ describe('ProviderFactory & Providers', () => {
     expect(agProvider.defaultModel).toBe('gemini-3.8-flash');
   });
 
+  it('creates Gemini API provider instance with Google OpenAI-compatible endpoint and default model', () => {
+    const geminiProvider = ProviderFactory.create('gemini');
+    expect(geminiProvider).toBeInstanceOf(OpenAIProvider);
+    expect(geminiProvider.providerType).toBe('gemini');
+    expect(geminiProvider.defaultModel).toBe('gemini-2.5-flash');
+    expect(geminiProvider.getBaseURL()).toBe('https://generativelanguage.googleapis.com/v1beta/openai');
+  });
+
   it('creates OpenRouter and OpenCode provider instances with default endpoints', () => {
     const openrouter = ProviderFactory.create('openrouter');
     expect(openrouter.providerType).toBe('openrouter');

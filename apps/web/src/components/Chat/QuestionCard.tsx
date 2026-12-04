@@ -26,7 +26,10 @@ export const QuestionCard: React.FC<QuestionCardProps> = memo(({
     }
   };
 
+  const hasContent = selectedOptions.length > 0 || customInput.trim().length > 0;
+
   const handleSubmit = () => {
+    if (!hasContent) return;
     onSubmit(
       prompt.toolCallId,
       selectedOptions,
@@ -40,8 +43,6 @@ export const QuestionCard: React.FC<QuestionCardProps> = memo(({
       handleSubmit();
     }
   };
-
-  const hasContent = selectedOptions.length > 0 || customInput.trim().length > 0;
 
   return (
     <div className="my-3.5 rounded-2xl border border-ag-primary/30 bg-ag-panel p-4 shadow-soft animate-in fade-in duration-200">

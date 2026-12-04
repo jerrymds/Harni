@@ -20,10 +20,10 @@ const ACTIVE_TRANSIENT_STATUSES: ReadonlySet<AgentStatus> = new Set<AgentStatus>
 ]);
 
 export const PROVIDER_DEFAULT_MODELS: Record<string, string> = {
-  cline: 'cline-pass/deepseek-v4-pro',
+  antigravity: 'gemini-3.8-flash',
+  gemini: 'gemini-2.5-flash',
   anthropic: 'claude-3-5-sonnet-20241022',
   openai: 'gpt-5.6-sol',
-  antigravity: 'gemini-3.8-flash',
   ollama: 'llama3.3',
   openrouter: 'anthropic/claude-3.5-sonnet',
   opencode: 'claude-fable-5',
@@ -39,6 +39,28 @@ export const PROVIDER_DEFAULT_MODELS: Record<string, string> = {
   vllm: 'default-model',
   custom: 'custom-model',
 };
+
+export function normalizePersistedProvider(provider?: string | null): LLMProviderType {
+  if (!provider || provider === 'cline') {
+    return 'antigravity';
+  }
+  return provider as LLMProviderType;
+}
+
+export function getInitialSavedProviderAndModel(): {
+  savedProvider: LLMProviderType;
+  savedModel: string;
+} {
+  const rawProvider = localStorage.getItem('harni_web_provider');
+  const isLegacyRemoved = rawProvider === 'cline';
+  const savedProvider = normalizePersistedProvider(rawProvider);
+  const savedModel =
+    (!isLegacyRemoved ? localStorage.getItem('harni_web_model') : null) ||
+    localStorage.getItem(`harni_web_model_${savedProvider}`) ||
+    PROVIDER_DEFAULT_MODELS[savedProvider] ||
+    '';
+  return { savedProvider, savedModel };
+}
 
 export function loadSavedCustomProviders(): LLMProviderConfig[] {
   try {
@@ -104,7 +126,7 @@ export const apiFetch = async (urlOrPath: string, init: RequestInit = {}): Promi
 
 // --- SQLite Backend Sync Helpers ---
 
-let dbSyncSessionTimeout: ReturnType<typeof setTimeout> | null = null;
+const dbSyncSessionTimeouts = new Map<string, ReturnType<typeof setTimeout>>();
 export function syncSessionToDB(session: ChatSession, immediate = false): void {
   const doSync = async () => {
     try {
@@ -118,12 +140,20 @@ export function syncSessionToDB(session: ChatSession, immediate = false): void {
     }
   };
 
+  const existingTimeout = dbSyncSessionTimeouts.get(session.id);
+  if (existingTimeout) {
+    clearTimeout(existingTimeout);
+    dbSyncSessionTimeouts.delete(session.id);
+  }
+
   if (immediate) {
-    if (dbSyncSessionTimeout) clearTimeout(dbSyncSessionTimeout);
-    doSync();
+    void doSync();
   } else {
-    if (dbSyncSessionTimeout) clearTimeout(dbSyncSessionTimeout);
-    dbSyncSessionTimeout = setTimeout(doSync, 500);
+    const timer = setTimeout(() => {
+      dbSyncSessionTimeouts.delete(session.id);
+      void doSync();
+    }, 500);
+    dbSyncSessionTimeouts.set(session.id, timer);
   }
 }
 
@@ -224,10 +254,21 @@ export function loadSavedFolders(): WorkspaceFolder[] {
   return [defaultFolder];
 }
 
+// Safely write a key/value pair to localStorage without throwing on QuotaExceededError
+export function safeStorageSet(key: string, value: string): boolean {
+  try {
+    localStorage.setItem(key, value);
+    return true;
+  } catch (err) {
+    console.warn(`[store] Failed to write localStorage key "${key}":`, err);
+    return false;
+  }
+}
+
 // Helper to persist folders to localStorage
 export function saveFoldersToStorage(folders: WorkspaceFolder[]): void {
   try {
-    localStorage.setItem('harni_web_folders', JSON.stringify(folders));
+    safeStorageSet('harni_web_folders', JSON.stringify(folders));
   } catch (err) {
     console.warn('[store] Failed to save folders:', err);
   }
@@ -243,9 +284,11 @@ export function persistGoogleAuthMetadata(info: GoogleAuthInfo | null): void {
       picture: info.picture,
       authenticatedAt: info.authenticatedAt,
     };
-    localStorage.setItem('harni_web_google_auth', JSON.stringify(safe));
+    safeStorageSet('harni_web_google_auth', JSON.stringify(safe));
   } else {
-    localStorage.removeItem('harni_web_google_auth');
+    try {
+      localStorage.removeItem('harni_web_google_auth');
+    } catch {}
   }
 }
 
@@ -284,33 +327,36 @@ export function loadSavedSessions(
     if (raw) {
       const parsed = JSON.parse(raw) as ChatSession[];
       if (Array.isArray(parsed) && parsed.length > 0) {
-        const sanitized = parsed.map((s) => ({
-          ...s,
-          id: s.id || `session_${Date.now()}_${Math.random()}`,
-          folderId: s.folderId || defaultFolderId,
-          title: s.title || 'Conversation',
-          createdAt: typeof s.createdAt === 'number' && !isNaN(s.createdAt) ? s.createdAt : Date.now(),
-          updatedAt: typeof s.updatedAt === 'number' && !isNaN(s.updatedAt) ? s.updatedAt : Date.now(),
-          messageCount: Array.isArray(s.messages) ? s.messages.length : (s.messageCount || 0),
-          mode: normalizeAgentMode(s.mode || defaultMode),
-          provider: s.provider || defaultProvider,
-          model: s.model || defaultModel,
-          status: s.status && ACTIVE_TRANSIENT_STATUSES.has(s.status)
-            ? ('idle' as const)
-            : (s.status || 'idle'),
-          activeThinking: '',
-          pendingApproval: null,
-          pendingQuestion: null,
-          messages: Array.isArray(s.messages)
-            ? s.messages.map((m) => ({
-                ...m,
-                id: m.id || `msg_${Date.now()}_${Math.random()}`,
-                role: m.role || 'user',
-                content: m.content || '',
-                timestamp: typeof m.timestamp === 'number' && !isNaN(m.timestamp) ? m.timestamp : Date.now(),
-              }))
-            : [],
-        }));
+        const sanitized = parsed.map((s) => {
+          const isLegacyRemovedProvider = s.provider === 'cline';
+          return {
+            ...s,
+            id: s.id || `session_${Date.now()}_${Math.random()}`,
+            folderId: s.folderId || defaultFolderId,
+            title: s.title || 'Conversation',
+            createdAt: typeof s.createdAt === 'number' && !isNaN(s.createdAt) ? s.createdAt : Date.now(),
+            updatedAt: typeof s.updatedAt === 'number' && !isNaN(s.updatedAt) ? s.updatedAt : Date.now(),
+            messageCount: Array.isArray(s.messages) ? s.messages.length : (s.messageCount || 0),
+            mode: normalizeAgentMode(s.mode || defaultMode),
+            provider: isLegacyRemovedProvider ? defaultProvider : (s.provider || defaultProvider),
+            model: isLegacyRemovedProvider ? defaultModel : (s.model || defaultModel),
+            status: s.status && ACTIVE_TRANSIENT_STATUSES.has(s.status)
+              ? ('idle' as const)
+              : (s.status || 'idle'),
+            activeThinking: '',
+            pendingApproval: null,
+            pendingQuestion: null,
+            messages: Array.isArray(s.messages)
+              ? s.messages.map((m) => ({
+                  ...m,
+                  id: m.id || `msg_${Date.now()}_${Math.random()}`,
+                  role: m.role || 'user',
+                  content: m.content || '',
+                  timestamp: typeof m.timestamp === 'number' && !isNaN(m.timestamp) ? m.timestamp : Date.now(),
+                }))
+              : [],
+          };
+        });
 
         const targetSession =
           sanitized.find((s) => s.id === savedActiveId) || sanitized[0]!;
@@ -353,25 +399,127 @@ export function loadSavedSessions(
   };
 }
 
+const MAX_PRUNED_SESSIONS = 6;
+const MAX_PRUNED_MESSAGES = 20;
+const MAX_PRUNED_TOOL_OUTPUT_CHARS = 1000;
+
+/**
+ * Strip base64 dataUrl payloads from message attachments before writing to localStorage
+ * while preserving attachment metadata (id, name, type/mimeType, size, etc.).
+ */
+export function stripAttachmentDataUrls(sessions: ChatSession[]): ChatSession[] {
+  return sessions.map((session) => {
+    if (!Array.isArray(session.messages) || session.messages.length === 0) {
+      return session;
+    }
+    let messagesChanged = false;
+    const strippedMessages = session.messages.map((msg) => {
+      if (!Array.isArray(msg.attachments) || msg.attachments.length === 0) {
+        return msg;
+      }
+      let attachmentsChanged = false;
+      const strippedAttachments = msg.attachments.map((att) => {
+        if ('dataUrl' in att && att.dataUrl !== undefined) {
+          attachmentsChanged = true;
+          const { dataUrl: _dataUrl, ...rest } = att;
+          return rest;
+        }
+        return att;
+      });
+      if (!attachmentsChanged) {
+        return msg;
+      }
+      messagesChanged = true;
+      return {
+        ...msg,
+        attachments: strippedAttachments,
+      };
+    });
+    return messagesChanged ? { ...session, messages: strippedMessages } : session;
+  });
+}
+
+function truncateToolOutput(output: unknown, maxChars: number): unknown {
+  if (typeof output === 'string') {
+    return output.length > maxChars ? `${output.slice(0, maxChars)}... [truncated]` : output;
+  }
+  if (output !== undefined && output !== null) {
+    try {
+      const serialized = JSON.stringify(output);
+      if (serialized && serialized.length > maxChars) {
+        return `${serialized.slice(0, maxChars)}... [truncated]`;
+      }
+    } catch {
+      return '[truncated]';
+    }
+  }
+  return output;
+}
+
+function pruneSessionsForStorage(
+  sessions: ChatSession[],
+  maxSessions = MAX_PRUNED_SESSIONS,
+  maxMessages = MAX_PRUNED_MESSAGES,
+  maxToolOutputChars = MAX_PRUNED_TOOL_OUTPUT_CHARS,
+): ChatSession[] {
+  const recentSessions = [...sessions]
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+    .slice(0, maxSessions);
+
+  return recentSessions.map((s) => {
+    const msgs = Array.isArray(s.messages) ? s.messages.slice(-maxMessages) : s.messages;
+    const prunedMsgs = Array.isArray(msgs)
+      ? msgs.map((m) => {
+          const nextToolResult = m.toolResult
+            ? {
+                ...m.toolResult,
+                output: truncateToolOutput(m.toolResult.output, maxToolOutputChars),
+              }
+            : undefined;
+          const nextContent =
+            m.role === 'tool' && typeof m.content === 'string' && m.content.length > maxToolOutputChars
+              ? `${m.content.slice(0, maxToolOutputChars)}... [truncated]`
+              : m.content;
+          if (nextToolResult || nextContent !== m.content) {
+            return {
+              ...m,
+              content: nextContent,
+              ...(nextToolResult ? { toolResult: nextToolResult } : {}),
+            };
+          }
+          return m;
+        })
+      : msgs;
+
+    return {
+      ...s,
+      messages: prunedMsgs,
+    };
+  });
+}
+
 // Helper to safely persist sessions to localStorage
 let saveSessionTimeout: ReturnType<typeof setTimeout> | null = null;
 export function saveSessionsToStorage(sessions: ChatSession[], immediate = false): void {
   const executeSave = () => {
     try {
-      localStorage.setItem('harni_web_sessions', JSON.stringify(sessions));
-    } catch (err) {
-      console.warn('[store] Failed to save sessions, attempting pruning:', err);
-      try {
-        const pruned = sessions.map((s, idx) => {
-          if (idx > 5 && s.messages && s.messages.length > 20) {
-            return { ...s, messages: s.messages.slice(-20) };
-          }
-          return s;
-        });
-        localStorage.setItem('harni_web_sessions', JSON.stringify(pruned));
-      } catch (pruneErr) {
-        console.error('[store] Failed to write sessions to localStorage:', pruneErr);
+      const stripped = stripAttachmentDataUrls(sessions);
+      if (safeStorageSet('harni_web_sessions', JSON.stringify(stripped))) {
+        return;
       }
+
+      console.warn('[store] Failed to save sessions, attempting pruning');
+      const pruned = pruneSessionsForStorage(stripped);
+      if (safeStorageSet('harni_web_sessions', JSON.stringify(pruned))) {
+        return;
+      }
+
+      const minimal = pruneSessionsForStorage(stripped, 1, 5, 300);
+      if (!safeStorageSet('harni_web_sessions', JSON.stringify(minimal))) {
+        console.error('[store] Failed to write sessions to localStorage even after pruning');
+      }
+    } catch (err) {
+      console.error('[store] Failed to write sessions to localStorage:', err);
     }
   };
 
@@ -395,7 +543,7 @@ export function loadSavedProviderBaseUrls(): Record<string, string> {
       }
     }
   } catch {}
-  const providers: LLMProviderType[] = ['cline', 'anthropic', 'openai', 'antigravity', 'ollama', 'openrouter', 'opencode', 'custom'];
+  const providers: LLMProviderType[] = ['antigravity', 'gemini', 'anthropic', 'openai', 'ollama', 'openrouter', 'opencode', 'custom'];
   for (const p of providers) {
     if (!result[p]) {
       const single = localStorage.getItem(`harni_web_base_url_${p}`);
@@ -482,7 +630,7 @@ export function saveSubagentsToStorage(subagents: Record<string, SubagentInstanc
           });
         }
       }
-      localStorage.setItem('harni_web_subagents', JSON.stringify(sanitized));
+      safeStorageSet('harni_web_subagents', JSON.stringify(sanitized));
     } catch (err) {
       console.warn('[store] Failed to save subagents to localStorage:', err);
     }

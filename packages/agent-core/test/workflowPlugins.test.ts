@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import {
   AgentCoreEngine,
   MockProvider,
+  ToolGuardPlugin,
   WorkflowPluginManager,
 } from '../src/index.js';
 import {
@@ -788,6 +789,195 @@ describe('Harni Core Workflow Plugin Architecture', () => {
       expect(engine.getTaskState()?.mode).toBe('code');
       expect(resolvedToolNames).toContain('write_file');
       expect(resolvedToolNames).toContain('run_command');
+    });
+
+    it('blocks flat, PascalCase, worktree-isolated, and invalid invoke_subagent calls in ask mode (engine + ToolGuardPlugin)', async () => {
+      const engine = new AgentCoreEngine({
+        workspaceRoot: tempTestDir,
+        experienceLearningEnabled: false,
+        autoTestEnabled: false,
+        gitCheckpointEnabled: false,
+      });
+
+      const toolResults: ToolResult[] = [];
+      engine.on('tool:result', (ev) => {
+        toolResults.push(ev);
+      });
+
+      let spawnCallCount = 0;
+      const subMockProvider = new MockProvider({
+        script: [{ thought: 'Readonly inspect', text: 'Inspected OK' }],
+      });
+      const origSpawn = engine.getSubagentManager().spawnSubagents.bind(engine.getSubagentManager());
+      engine.getSubagentManager().spawnSubagents = async (paramsList) => {
+        spawnCallCount++;
+        return origSpawn(
+          paramsList.map((p) => ({
+            ...p,
+            customProvider: subMockProvider,
+          })),
+        );
+      };
+
+      const mockProvider = new MockProvider({
+        script: [
+          {
+            thought: 'Attempting bypass variants of invoke_subagent in ask mode',
+            text: 'Testing invoke_subagent normalization guard',
+            toolCalls: [
+              {
+                id: 'call_flat_coder',
+                name: 'invoke_subagent',
+                arguments: {
+                  typeName: 'coder',
+                  role: 'Flat Bypass Coder',
+                  prompt: 'Try bypassing via flat args',
+                },
+              },
+              {
+                id: 'call_pascal_coder',
+                name: 'invoke_subagent',
+                arguments: {
+                  Subagents: [
+                    {
+                      TypeName: 'coder',
+                      Role: 'Pascal Bypass Coder',
+                      Prompt: 'Try bypassing via PascalCase',
+                    },
+                  ],
+                },
+              },
+              {
+                id: 'call_pascal_worktree',
+                name: 'invoke_subagent',
+                arguments: {
+                  Subagents: [
+                    {
+                      TypeName: 'researcher',
+                      Workspace: 'worktree',
+                      Prompt: 'Try worktree isolation in ask mode',
+                    },
+                  ],
+                },
+              },
+              {
+                id: 'call_empty_subagents',
+                name: 'invoke_subagent',
+                arguments: {},
+              },
+              {
+                id: 'call_flat_researcher',
+                name: 'invoke_subagent',
+                arguments: {
+                  typeName: 'researcher',
+                  prompt: 'Read-only flat researcher call',
+                },
+              },
+            ],
+          },
+          {
+            thought: 'Done',
+            text: 'Completed ask mode bypass checks.',
+          },
+        ],
+      });
+
+      await engine.startTask('Check invoke_subagent normalization in ask mode', {
+        mode: 'ask',
+        customProvider: mockProvider,
+      });
+
+      const flatCoderRes = toolResults.find((r) => r.toolCallId === 'call_flat_coder');
+      const pascalCoderRes = toolResults.find((r) => r.toolCallId === 'call_pascal_coder');
+      const pascalWorktreeRes = toolResults.find((r) => r.toolCallId === 'call_pascal_worktree');
+      const emptyRes = toolResults.find((r) => r.toolCallId === 'call_empty_subagents');
+      const flatResearcherRes = toolResults.find((r) => r.toolCallId === 'call_flat_researcher');
+
+      expect(flatCoderRes?.isError).toBe(true);
+      expect(String(flatCoderRes?.output)).toContain("not permitted in 'ask' mode");
+      expect(pascalCoderRes?.isError).toBe(true);
+      expect(String(pascalCoderRes?.output)).toContain("not permitted in 'ask' mode");
+      expect(pascalWorktreeRes?.isError).toBe(true);
+      expect(String(pascalWorktreeRes?.output)).toContain('Worktree isolation is not permitted');
+      expect(emptyRes?.isError).toBe(true);
+      expect(String(emptyRes?.output)).toContain("Invalid or missing 'subagents' argument");
+      expect(flatResearcherRes?.isError).not.toBe(true);
+      expect(spawnCallCount).toBe(1);
+
+      // Direct isolated unit tests on ToolGuardPlugin
+      const guard = new ToolGuardPlugin();
+      const askCtx = {
+        isSubagent: false,
+        taskState: { mode: 'ask' },
+      } as unknown as WorkflowPluginContext;
+      const nextAllow: ToolCallNext = async () => ({
+        toolCallId: 'next_id',
+        isError: false,
+        output: 'allowed',
+      });
+
+      const directFlatBlocked = await guard.onToolCall(
+        askCtx,
+        {
+          toolCall: { id: 't1', name: 'invoke_subagent', arguments: { typeName: 'coder', prompt: 'edit' } },
+          canonicalToolName: 'invoke_subagent',
+          requiresApproval: false,
+          isMcpTool: false,
+          metadata: {},
+        },
+        nextAllow,
+      );
+      expect(directFlatBlocked.isError).toBe(true);
+      expect(String(directFlatBlocked.output)).toContain("not permitted in 'ask' mode");
+
+      const directPascalBlocked = await guard.onToolCall(
+        askCtx,
+        {
+          toolCall: {
+            id: 't2',
+            name: 'invoke_subagent',
+            arguments: { Subagents: [{ TypeName: 'coder', Prompt: 'edit' }] },
+          },
+          canonicalToolName: 'invoke_subagent',
+          requiresApproval: false,
+          isMcpTool: false,
+          metadata: {},
+        },
+        nextAllow,
+      );
+      expect(directPascalBlocked.isError).toBe(true);
+
+      const directInvalidBlocked = await guard.onToolCall(
+        askCtx,
+        {
+          toolCall: { id: 't3', name: 'invoke_subagent', arguments: { subagents: [] } },
+          canonicalToolName: 'invoke_subagent',
+          requiresApproval: false,
+          isMcpTool: false,
+          metadata: {},
+        },
+        nextAllow,
+      );
+      expect(directInvalidBlocked.isError).toBe(true);
+      expect(String(directInvalidBlocked.output)).toContain("Invalid or missing 'subagents' argument");
+
+      const directReadOnlyAllowed = await guard.onToolCall(
+        askCtx,
+        {
+          toolCall: {
+            id: 't4',
+            name: 'invoke_subagent',
+            arguments: { Subagents: [{ TypeName: 'architect', Prompt: 'review' }] },
+          },
+          canonicalToolName: 'invoke_subagent',
+          requiresApproval: false,
+          isMcpTool: false,
+          metadata: {},
+        },
+        nextAllow,
+      );
+      expect(directReadOnlyAllowed.isError).toBe(false);
+      expect(directReadOnlyAllowed.output).toBe('allowed');
     });
   });
 

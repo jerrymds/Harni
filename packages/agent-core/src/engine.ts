@@ -9,7 +9,7 @@ import { AntigravityProvider } from './providers/antigravityProvider.js';
 import { AGY_ACP_SESSION_POOL } from './providers/agyAcpSession.js';
 import { HARNI_ACP_MCP_BRIDGE } from './providers/harniAcpMcpBridge.js';
 import { ProviderFactory } from './providers/providerFactory.js';
-import { isMutatingNativeTool, normalizeToolCall } from './tools/toolAdapter.js';
+import { isMutatingNativeTool, normalizeToolArguments, normalizeToolCall } from './tools/toolAdapter.js';
 import { ToolRegistry } from './tools/toolRegistry.js';
 import { SkillRegistry } from './skills/skillRegistry.js';
 import { McpServerManager } from './mcp/mcpServerManager.js';
@@ -43,6 +43,8 @@ import type {
   FileDiff,
   GitBranchesResponse,
   GitBranchSwitchResult,
+  GitFileRevertResult,
+  GitWorkingTreeChangesResponse,
   HarnessExperience,
   LLMProviderType,
   MemoryEmbeddingConfig,
@@ -51,6 +53,7 @@ import type {
   MemoryLearningMode,
   MemoryPromoteResult,
   MemoryPromoteTarget,
+  MemoryReflectionModelConfig,
   MemoryStalenessReport,
   ModelQuotaResponse,
   ServerToClientEvents,
@@ -132,6 +135,8 @@ interface SessionTask {
   taskState: TaskState;
   contextManager: ContextManager;
   abortController: AbortController | null;
+  runId: number;
+  activeLoopPromise?: Promise<void> | null;
   pendingApproval: {
     toolCallId: string;
     resolve: (approved: boolean, feedback?: string) => void;
@@ -197,6 +202,7 @@ export class AgentCoreEngine extends EventEmitter {
   private pluginManager: WorkflowPluginManager;
   private memoryService?: MemoryService;
   private _memoryLearningMode: MemoryLearningMode = 'auto';
+  private _memoryReflectionConfig: MemoryReflectionModelConfig = {};
   private reflectionLlmCaller?: ReflectionLlmCaller;
   private memoryReflector?: MemoryReflector;
   private compactionFlusher?: MemoryCompactionFlusher;
@@ -745,11 +751,33 @@ export class AgentCoreEngine extends EventEmitter {
         if (this.autoApprove) {
           return { approved: true };
         }
+        const approvalSignal = signal ?? sessionTask.abortController?.signal;
+        if (approvalSignal?.aborted) {
+          return { approved: false, feedback: 'Task cancelled by user' };
+        }
         this.setStatus(sessionTask, 'waiting_approval');
         const res = await new Promise<{ approved: boolean; feedback?: string }>((resolve) => {
+          let settled = false;
+          const finish = (result: { approved: boolean; feedback?: string }) => {
+            if (settled) return;
+            settled = true;
+            approvalSignal?.removeEventListener('abort', onAbort);
+            if (sessionTask.pendingApproval?.toolCallId === toolCall.id) {
+              sessionTask.pendingApproval = null;
+            }
+            resolve(result);
+          };
+          const onAbort = () => {
+            finish({ approved: false, feedback: 'Task cancelled by user' });
+          };
+          if (approvalSignal?.aborted) {
+            onAbort();
+            return;
+          }
+          approvalSignal?.addEventListener('abort', onAbort, { once: true });
           sessionTask.pendingApproval = {
             toolCallId: toolCall.id,
-            resolve: (approved, feedback) => resolve({ approved, feedback }),
+            resolve: (approved, feedback) => finish({ approved, feedback }),
           };
         });
         if (!res.approved) {
@@ -758,7 +786,7 @@ export class AgentCoreEngine extends EventEmitter {
             toolCall.name,
             toolCall.arguments,
             res.feedback,
-            signal,
+            approvalSignal,
             provider,
           );
         }
@@ -1005,6 +1033,27 @@ export class AgentCoreEngine extends EventEmitter {
     this.memoryService?.setEmbeddingConfig(config);
   }
 
+  public getMemoryReflectionConfig(): MemoryReflectionModelConfig {
+    return { ...this._memoryReflectionConfig };
+  }
+
+  public setMemoryReflectionConfig(config: MemoryReflectionModelConfig): void {
+    const provider = config.provider?.trim();
+    const model = config.model?.trim();
+    if (!provider) {
+      this._memoryReflectionConfig = {};
+      return;
+    }
+    this._memoryReflectionConfig = {
+      provider,
+      ...(model ? { model } : {}),
+    };
+  }
+
+  public setReflectionLlmCaller(caller?: ReflectionLlmCaller): void {
+    this.reflectionLlmCaller = caller;
+  }
+
   public async reindexMemoryEmbeddings(
     workspaceRoot?: string,
   ): Promise<{ indexedCount: number; failedCount: number }> {
@@ -1066,6 +1115,8 @@ export class AgentCoreEngine extends EventEmitter {
       const channelMentionSet = new Set(channelMentions.map((c) => c.toLowerCase()));
       const msgChannelLower = (msg.channel || 'main').toLowerCase();
       const members = this.swarmBoardService.listMembers(msg.sessionId);
+      const channels = this.swarmBoardService.listChannels(msg.sessionId);
+      const targetChannel = channels.find((c) => c.name.toLowerCase() === msgChannelLower);
       const notifiedSubagents = new Set<string>();
       let notifyCoordinator = false;
 
@@ -1073,11 +1124,31 @@ export class AgentCoreEngine extends EventEmitter {
         if (msg.sender !== 'coordinator') {
           notifyCoordinator = true;
         }
+        const restrictToChannelMembers =
+          Boolean(targetChannel) &&
+          ((targetChannel!.name.toLowerCase() !== 'main' &&
+            targetChannel!.name.toLowerCase() !== 'general') ||
+            targetChannel!.members.length > 0);
+        const channelMemberNames = restrictToChannelMembers
+          ? new Set(targetChannel!.members.map((n) => n.toLowerCase()))
+          : undefined;
+
         for (const member of members) {
           if (
             member.subagentId !== msg.senderSubagentId &&
             member.status !== 'cancelled'
           ) {
+            if (restrictToChannelMembers) {
+              const memberChannels = new Set(
+                ['main', ...(member.channels ?? [])].map((c) => c.toLowerCase()),
+              );
+              const isSubscribed =
+                channelMemberNames!.has(member.name.toLowerCase()) ||
+                memberChannels.has(msgChannelLower);
+              if (!isSubscribed) {
+                continue;
+              }
+            }
             notifiedSubagents.add(member.subagentId);
           }
         }
@@ -1145,6 +1216,23 @@ export class AgentCoreEngine extends EventEmitter {
         }
       }
 
+      if (!notifyCoordinator && msg.sender !== 'coordinator') {
+        const coordWait = this.swarmBoardService.getCoordinatorWaitState(msg.sessionId);
+        if (
+          coordWait &&
+          !coordWait.mentionsOnly &&
+          msg.seq > coordWait.waitingSinceSeq
+        ) {
+          const channelAllowed =
+            !coordWait.channels ||
+            coordWait.channels.length === 0 ||
+            coordWait.channels.some((c) => c.toLowerCase() === msgChannelLower);
+          if (channelAllowed) {
+            notifyCoordinator = true;
+          }
+        }
+      }
+
       for (const subId of notifiedSubagents) {
         this.swarmBoardService.updateMemberWaitState(msg.sessionId, subId, {
           waitingSinceSeq: undefined,
@@ -1158,6 +1246,7 @@ export class AgentCoreEngine extends EventEmitter {
       }
 
       if (notifyCoordinator) {
+        this.swarmBoardService.clearCoordinatorWaitState(msg.sessionId);
         const MAX_SWARM_WAKEUP_CHARS = 600;
         const channel = msg.channel || 'main';
         const payloadText =
@@ -1455,7 +1544,7 @@ export class AgentCoreEngine extends EventEmitter {
       void AGY_ACP_SESSION_POOL.evictBySessionId(sessionId);
       this.cancelTask(sessionId);
       this.schedulerService.cancelSessionSchedules(sessionId, true);
-      this.stallMonitor.disarm(sessionId);
+      this.stallMonitor.clearSession(sessionId);
       this.swarmBoardService.clearSession(sessionId);
       this.subagentApprovalQueues.delete(sessionId);
       const sessionTask = this.tasksBySession.get(sessionId);
@@ -1471,10 +1560,11 @@ export class AgentCoreEngine extends EventEmitter {
       void HARNI_ACP_MCP_BRIDGE.close();
       void AGY_ACP_SESSION_POOL.shutdown();
       this.cancelTask();
+      this.schedulerService.cancelAllSchedules(true);
+      this.stallMonitor.clearAll();
       this.swarmBoardService.clearSession();
       this.subagentApprovalQueues.clear();
       for (const sessionTask of this.tasksBySession.values()) {
-        this.schedulerService.cancelSessionSchedules(sessionTask.sessionId, true);
         sessionTask.subagentTokenUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
         sessionTask.wakeupQueue = [];
         sessionTask.contextManager.clear();
@@ -1482,6 +1572,92 @@ export class AgentCoreEngine extends EventEmitter {
       }
       this.tasksBySession.clear();
     }
+  }
+
+  /**
+   * Manually compact a session's context messages and flush pruned history to memory if enabled.
+   */
+  public compactSession(
+    sessionId: string,
+    history?: ChatMessage[],
+  ): {
+    beforeCount: number;
+    afterCount: number;
+    beforeTokens: number;
+    afterTokens: number;
+    prunedCount: number;
+  } {
+    let sessionTask = this.tasksBySession.get(sessionId);
+    if (!sessionTask) {
+      sessionTask = {
+        sessionId,
+        workspaceRoot: this.workspaceRoot,
+        mainWorkspaceRoot: this.workspaceRoot,
+        contextManager: new ContextManager(),
+        abortController: null,
+        runId: 0,
+        activeLoopPromise: null,
+        pendingApproval: null,
+        pendingQuestion: null,
+        codeModified: false,
+        hasModifiedCodeInTask: false,
+        autoTestRetries: 0,
+        subagentsEnabled: this.subagentsEnabled,
+        strictOrchestration: this.strictOrchestration,
+        subagentTokenUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+        successfulActions: [],
+        encounteredErrors: [],
+        modifiedFiles: new Set<string>(),
+        testFailureDiffs: [],
+        pluginStates: new Map<string, unknown>(),
+        wakeupQueue: [],
+        isLoopRunning: false,
+        autoTestConfig: {
+          enabled: this.autoTestEnabled,
+          testCommand: this.defaultTestCommand,
+          maxRetries: this.maxTestRetries,
+        },
+        taskState: {
+          id: `task_${Date.now()}`,
+          sessionId,
+          status: 'idle',
+          prompt: '',
+          currentTurn: 0,
+          maxTurns: 100,
+          mode: 'code',
+          provider: this.defaultProvider,
+          model: this.defaultModel || '',
+          messages: [],
+          tokenUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+          subagents: this.subagentManager.getInstancesBySession(sessionId),
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        },
+      };
+      this.tasksBySession.set(sessionId, sessionTask);
+    }
+
+    if (sessionTask.isLoopRunning) {
+      const currentCount = sessionTask.contextManager.getMessages().length;
+      const currentTokens = sessionTask.contextManager.estimateTokens();
+      return {
+        beforeCount: currentCount,
+        afterCount: currentCount,
+        beforeTokens: currentTokens,
+        afterTokens: currentTokens,
+        prunedCount: 0,
+      };
+    }
+
+    this.bindCompactionFlusher(sessionTask);
+
+    if (sessionTask.contextManager.getMessages().length === 0 && history && history.length > 0) {
+      sessionTask.contextManager.setMessages(history);
+    }
+
+    const stats = sessionTask.contextManager.forceCompact();
+    this.syncTaskState(sessionTask);
+    return stats;
   }
 
   /**
@@ -1543,6 +1719,10 @@ export class AgentCoreEngine extends EventEmitter {
         sessionTask.pendingApproval.resolve(false, 'Superseded by new prompt');
         sessionTask.pendingApproval = null;
       }
+      if (sessionTask.pendingQuestion) {
+        sessionTask.pendingQuestion.resolve({ answers: [], customInput: 'Superseded by new prompt' });
+        sessionTask.pendingQuestion = null;
+      }
     }
 
     if (options.autoApprove !== undefined) {
@@ -1578,7 +1758,10 @@ export class AgentCoreEngine extends EventEmitter {
         mainWorkspaceRoot: sessionWorkspaceRoot,
         contextManager: new ContextManager(),
         abortController,
+        runId: 0,
+        activeLoopPromise: null,
         pendingApproval: null,
+        pendingQuestion: null,
         codeModified: false,
         hasModifiedCodeInTask: false,
         autoTestRetries: 0,
@@ -1630,10 +1813,22 @@ export class AgentCoreEngine extends EventEmitter {
       };
       this.tasksBySession.set(sessionId, sessionTask);
     } else {
-      sessionTask.workspaceRoot = sessionWorkspaceRoot;
+      const rootChanged =
+        options.workspaceRoot !== undefined &&
+        path.resolve(options.workspaceRoot) !== sessionTask.mainWorkspaceRoot;
+      if (rootChanged || !sessionTask.isWorktree) {
+        sessionTask.workspaceRoot = sessionWorkspaceRoot;
+      }
+      if (rootChanged) {
+        sessionTask.isWorktree = false;
+        sessionTask.worktreeBranch = undefined;
+        sessionTask.checkpointId = undefined;
+      }
       sessionTask.mainWorkspaceRoot = sessionWorkspaceRoot;
       sessionTask.abortController = abortController;
       sessionTask.pendingApproval = null;
+      sessionTask.pendingQuestion = null;
+      sessionTask.isLoopRunning = false;
       sessionTask.codeModified = false;
       sessionTask.hasModifiedCodeInTask = false;
       sessionTask.autoTestRetries = 0;
@@ -1658,33 +1853,18 @@ export class AgentCoreEngine extends EventEmitter {
       };
     }
 
+    const currentRunId = ++sessionTask.runId;
     this.bindCompactionFlusher(sessionTask);
-
-    if (options.resetContext) {
-      await this.pluginManager.runSessionReset(sessionId);
-    }
-
-    const pluginCtx = this.createPluginContext(sessionTask, abortController.signal);
-    await this.pluginManager.runTaskStart(pluginCtx, {
-      ...options,
-      prompt,
-      enableWorktree: options.enableWorktree,
-      enableCheckpoint: options.enableCheckpoint,
-      worktreeTimeoutMs: options.worktreeTimeoutMs,
-    });
-
-    if (sessionTask.taskState.checkpointId) {
-      sessionTask.checkpointId = sessionTask.taskState.checkpointId;
-    }
-    if (sessionTask.taskState.isWorktree !== undefined) {
-      sessionTask.isWorktree = sessionTask.taskState.isWorktree;
-    }
-    if (sessionTask.taskState.worktreeBranch) {
-      sessionTask.worktreeBranch = sessionTask.taskState.worktreeBranch;
-    }
 
     if (options.contextWindow && options.contextWindow > 0) {
       sessionTask.contextManager.setMaxContextTokens(options.contextWindow);
+    }
+
+    if (options.resetContext) {
+      await this.pluginManager.runSessionReset(sessionId);
+      if (sessionTask.runId !== currentRunId) {
+        return;
+      }
     }
 
     if (options.history && options.history.length > 0) {
@@ -1705,6 +1885,7 @@ export class AgentCoreEngine extends EventEmitter {
         worktreePath: sessionTask.isWorktree ? sessionTask.workspaceRoot : undefined,
         messages: sessionTask.contextManager.getMessages(),
         tokenUsage: sessionTask.contextManager.getTokenUsage(),
+        subagents: this.subagentManager.getInstancesBySession(sessionId),
         createdAt: sessionTask.taskState.createdAt || Date.now(),
         updatedAt: Date.now(),
       };
@@ -1745,7 +1926,38 @@ export class AgentCoreEngine extends EventEmitter {
       sessionTask.taskState.isWorktree = sessionTask.isWorktree;
       sessionTask.taskState.worktreeBranch = sessionTask.worktreeBranch;
       sessionTask.taskState.worktreePath = sessionTask.isWorktree ? sessionTask.workspaceRoot : undefined;
+      sessionTask.taskState.updatedAt = Date.now();
     }
+
+    const pluginCtx = this.createPluginContext(sessionTask, abortController.signal);
+    await this.pluginManager.runTaskStart(pluginCtx, {
+      ...options,
+      prompt,
+      enableWorktree: options.enableWorktree,
+      enableCheckpoint: options.enableCheckpoint,
+      worktreeTimeoutMs: options.worktreeTimeoutMs,
+    });
+    if (sessionTask.runId !== currentRunId) {
+      return;
+    }
+
+    if (sessionTask.taskState.checkpointId !== undefined) {
+      sessionTask.checkpointId = sessionTask.taskState.checkpointId;
+    }
+    if (sessionTask.taskState.isWorktree !== undefined) {
+      sessionTask.isWorktree = sessionTask.taskState.isWorktree;
+    }
+    if (sessionTask.taskState.worktreeBranch !== undefined) {
+      sessionTask.worktreeBranch = sessionTask.taskState.worktreeBranch;
+    }
+    if (sessionTask.taskState.worktreePath !== undefined && sessionTask.isWorktree) {
+      sessionTask.workspaceRoot = path.resolve(sessionTask.taskState.worktreePath);
+    } else if (sessionTask.isWorktree) {
+      sessionTask.taskState.worktreePath = sessionTask.workspaceRoot;
+    }
+    sessionTask.taskState.checkpointId = sessionTask.checkpointId;
+    sessionTask.taskState.isWorktree = sessionTask.isWorktree;
+    sessionTask.taskState.worktreeBranch = sessionTask.worktreeBranch;
 
     // 1. Append User Message to Context
     let userMessageContent = prompt;
@@ -1849,6 +2061,10 @@ export class AgentCoreEngine extends EventEmitter {
           if (this.autoApprove) {
             return { approved: true };
           }
+          const approvalSignal = sessionTask.abortController?.signal ?? abortController.signal;
+          if (approvalSignal.aborted) {
+            return { approved: false, feedback: 'Task cancelled by user' };
+          }
           this.setStatus(sessionTask, 'waiting_approval');
           const toolCallRequest: ToolCallRequest = {
             id: req.toolCallId,
@@ -1858,9 +2074,27 @@ export class AgentCoreEngine extends EventEmitter {
           };
           this.emitEvent('tool:request', { ...toolCallRequest, sessionId, taskId: sessionTask.taskState.id });
           const res = await new Promise<{ approved: boolean; feedback?: string }>((resolve) => {
+            let settled = false;
+            const finish = (result: { approved: boolean; feedback?: string }) => {
+              if (settled) return;
+              settled = true;
+              approvalSignal.removeEventListener('abort', onAbort);
+              if (sessionTask.pendingApproval?.toolCallId === req.toolCallId) {
+                sessionTask.pendingApproval = null;
+              }
+              resolve(result);
+            };
+            const onAbort = () => {
+              finish({ approved: false, feedback: 'Task cancelled by user' });
+            };
+            if (approvalSignal.aborted) {
+              onAbort();
+              return;
+            }
+            approvalSignal.addEventListener('abort', onAbort, { once: true });
             sessionTask.pendingApproval = {
               toolCallId: req.toolCallId,
-              resolve: (approved, feedback) => resolve({ approved, feedback }),
+              resolve: (approved, feedback) => finish({ approved, feedback }),
             };
           });
           if (!res.approved) {
@@ -1869,7 +2103,7 @@ export class AgentCoreEngine extends EventEmitter {
               req.name,
               req.arguments,
               res.feedback,
-              sessionTask.abortController?.signal,
+              approvalSignal,
               sessionTask.lastProvider,
             );
           }
@@ -1880,24 +2114,31 @@ export class AgentCoreEngine extends EventEmitter {
 
     // 3. Main Agent Loop
     sessionTask.lastProvider = provider;
-    await this.executeSessionLoop(sessionTask, provider, abortController, pluginCtx);
+    await this.executeSessionLoop(sessionTask, provider, abortController, pluginCtx, currentRunId);
   }
 
   /**
    * Core Agent Multi-turn execution loop
    */
-  private async runLoop(sessionTask: SessionTask, provider: BaseLLMProvider): Promise<void> {
+  private async runLoop(
+    sessionTask: SessionTask,
+    provider: BaseLLMProvider,
+    abortController: AbortController,
+    runId: number,
+  ): Promise<void> {
     const { sessionId } = sessionTask;
+    const isSupersededOrAborted = () =>
+      abortController.signal.aborted || sessionTask.runId !== runId;
     const pluginCtx = this.createPluginContext(
       sessionTask,
-      sessionTask.abortController?.signal,
+      abortController.signal,
       provider,
     );
     let acpIncompleteContinues = 0;
 
     while (
       sessionTask.taskState.currentTurn < sessionTask.taskState.maxTurns &&
-      !sessionTask.abortController?.signal.aborted
+      !isSupersededOrAborted()
     ) {
       this.drainWakeupQueue(sessionTask);
       sessionTask.taskState.currentTurn++;
@@ -1908,9 +2149,11 @@ export class AgentCoreEngine extends EventEmitter {
       const defaultDefinitions = this.toolRegistry.getDefinitions();
       let allDefinitions = [...defaultDefinitions, ...mcpDefinitions];
       allDefinitions = await this.pluginManager.runResolveTools(pluginCtx, allDefinitions);
+      if (isSupersededOrAborted()) return;
 
       // 2. Plugin prompt sections (driven by RulesAndSkillsPlugin, ExperienceLearningPlugin, etc.)
       const pluginSections = await this.pluginManager.runBuildSystemPrompt(pluginCtx);
+      if (isSupersededOrAborted()) return;
 
       // 3. Build system prompt
       const systemPrompt = SystemPromptBuilder.build({
@@ -1928,7 +2171,7 @@ export class AgentCoreEngine extends EventEmitter {
         systemPrompt,
         allDefinitions,
         (chunk) => {
-          if (sessionTask.abortController?.signal.aborted) return;
+          if (isSupersededOrAborted()) return;
           if (chunk.type === 'token') {
             this.emitEvent('chat:token', { text: chunk.content, sessionId, taskId: sessionTask.taskState.id });
           } else if (chunk.type === 'thinking') {
@@ -1992,8 +2235,9 @@ export class AgentCoreEngine extends EventEmitter {
             this.emitEvent('tool:request', { ...request, sessionId, taskId: sessionTask.taskState.id });
           }
         },
-        sessionTask.abortController?.signal,
+        abortController.signal,
       );
+      if (isSupersededOrAborted()) return;
 
       // 7. Record Assistant message
       const assistantMessage: ChatMessage = {
@@ -2028,6 +2272,7 @@ export class AgentCoreEngine extends EventEmitter {
           acpIncompleteContinues = 0;
         }
         const gateResult = await this.pluginManager.runBeforeComplete(pluginCtx);
+        if (isSupersededOrAborted()) return;
 
         if (gateResult.action === 'continue_loop') {
           if (gateResult.injectedMessages) {
@@ -2046,6 +2291,7 @@ export class AgentCoreEngine extends EventEmitter {
           if (this.memoryService) {
             await this.pluginManager.runTaskCompleted(pluginCtx);
           }
+          if (isSupersededOrAborted()) return;
           sessionTask.experienceSaved = true;
           this.setStatus(sessionTask, 'completed');
           this.syncTaskState(sessionTask);
@@ -2059,6 +2305,7 @@ export class AgentCoreEngine extends EventEmitter {
           }
 
           await this.pluginManager.runTaskCompleted(pluginCtx);
+          if (isSupersededOrAborted()) return;
           this.setStatus(sessionTask, 'completed');
           break;
         }
@@ -2066,15 +2313,21 @@ export class AgentCoreEngine extends EventEmitter {
 
       // 9. Execute tool calls through plugin middleware pipeline
       for (const toolCall of result.toolCalls) {
-        if (sessionTask.abortController?.signal.aborted) break;
+        if (isSupersededOrAborted()) break;
         await this.executeSingleToolCall(sessionTask, provider, pluginCtx, toolCall, {
           recordToolMessage: true,
+          signal: abortController.signal,
         });
       }
     }
 
+    if (sessionTask.runId !== runId) {
+      return;
+    }
+
     // Check if max turns limit was reached without natural completion
     if (
+      !isSupersededOrAborted() &&
       sessionTask.taskState.currentTurn >= sessionTask.taskState.maxTurns &&
       sessionTask.taskState.status !== 'completed' &&
       sessionTask.taskState.status !== 'cancelled'
@@ -2158,6 +2411,7 @@ export class AgentCoreEngine extends EventEmitter {
     },
   ): Promise<ToolResult> {
     const { sessionId } = sessionTask;
+    const callRunId = sessionTask.runId;
     const effectiveSignal = options?.signal ?? sessionTask.abortController?.signal;
     const tool = this.toolRegistry.getTool(toolCall.name);
     const mcpTool = this.mcpManager.getTool(toolCall.name);
@@ -2169,8 +2423,18 @@ export class AgentCoreEngine extends EventEmitter {
       ? this.mcpManager.isToolAllowedForReadOnly(toolCall.name)
       : true;
 
+    const normalizedToolCall: ToolCall = mcpTool
+      ? toolCall
+      : {
+          ...toolCall,
+          arguments: normalizeToolArguments(
+            canonicalToolName,
+            (toolCall.arguments ?? {}) as Record<string, unknown>,
+          ),
+        };
+
     const toolCtx: ToolCallMiddlewareContext = {
-      toolCall,
+      toolCall: normalizedToolCall,
       canonicalToolName,
       requiresApproval,
       isMcpTool: Boolean(mcpTool),
@@ -2226,6 +2490,9 @@ export class AgentCoreEngine extends EventEmitter {
       },
       executeTerminalCommand: this.executeTerminalCommand,
       askQuestion: async (params) => {
+        if (effectiveSignal?.aborted) {
+          return { answers: [], customInput: 'Task cancelled by user' };
+        }
         this.setStatus(sessionTask, 'waiting_user_input');
         this.emitEvent('question:ask', {
           toolCallId: toolCall.id,
@@ -2239,18 +2506,39 @@ export class AgentCoreEngine extends EventEmitter {
 
         const answer = await new Promise<{ answers: string[]; customInput?: string }>(
           (resolve) => {
+            let settled = false;
+            const finish = (ans: { answers: string[]; customInput?: string }) => {
+              if (settled) return;
+              settled = true;
+              effectiveSignal?.removeEventListener('abort', onAbort);
+              if (sessionTask.pendingQuestion?.toolCallId === toolCall.id) {
+                sessionTask.pendingQuestion = null;
+              }
+              resolve(ans);
+            };
+            const onAbort = () => {
+              finish({ answers: [], customInput: 'Task cancelled by user' });
+            };
+            if (effectiveSignal?.aborted) {
+              onAbort();
+              return;
+            }
+            effectiveSignal?.addEventListener('abort', onAbort, { once: true });
             sessionTask.pendingQuestion = {
               toolCallId: toolCall.id,
-              resolve: (ans) => resolve(ans),
+              resolve: (ans) => finish(ans),
             };
           },
         );
 
-        sessionTask.pendingQuestion = null;
-        this.setStatus(sessionTask, 'executing_tool');
+        if (!effectiveSignal?.aborted && sessionTask.runId === callRunId) {
+          this.setStatus(sessionTask, 'executing_tool');
+        }
         if (
           !effectiveSignal?.aborted &&
+          sessionTask.runId === callRunId &&
           answer.customInput !== 'Task cancelled by user' &&
+          answer.customInput !== 'Superseded by new prompt' &&
           (answer.answers.length > 0 || Boolean(answer.customInput?.trim()))
         ) {
           const expPlugin = this.pluginManager.getPlugin<ExperienceLearningPlugin>(
@@ -2313,7 +2601,7 @@ export class AgentCoreEngine extends EventEmitter {
       } else {
         return await this.toolRegistry.executeTool(
           toolCall.name,
-          toolCall.arguments,
+          normalizedToolCall.arguments,
           execContext,
         );
       }
@@ -2349,6 +2637,10 @@ export class AgentCoreEngine extends EventEmitter {
     }
 
     toolResult.toolCallId = toolCall.id;
+
+    if (sessionTask.runId !== callRunId) {
+      return toolResult;
+    }
 
     // Keep sessionTask tracking in sync
     if (!toolResult.isError) {
@@ -2618,6 +2910,7 @@ export class AgentCoreEngine extends EventEmitter {
     const taskId = sessionTask.taskState.id;
     const provider = sessionTask.lastProvider;
     const abortController = new AbortController();
+    const currentRunId = ++sessionTask.runId;
 
     sessionTask.abortController = abortController;
     sessionTask.taskState.currentTurn = 0;
@@ -2625,7 +2918,7 @@ export class AgentCoreEngine extends EventEmitter {
     this.emitEvent('task:status', { status: 'thinking', taskId, sessionId });
 
     const pluginCtx = this.createPluginContext(sessionTask, abortController.signal, provider);
-    await this.executeSessionLoop(sessionTask, provider, abortController, pluginCtx);
+    await this.executeSessionLoop(sessionTask, provider, abortController, pluginCtx, currentRunId);
   }
 
   private async executeSessionLoop(
@@ -2633,59 +2926,77 @@ export class AgentCoreEngine extends EventEmitter {
     provider: BaseLLMProvider,
     abortController: AbortController,
     pluginCtx: WorkflowPluginContext,
+    runId: number,
   ): Promise<void> {
     const { sessionId } = sessionTask;
     const taskId = sessionTask.taskState.id;
 
-    sessionTask.isLoopRunning = true;
-    try {
-      await this.runLoop(sessionTask, provider);
-    } catch (err: unknown) {
-      if (sessionTask.abortController?.signal.aborted) {
-        this.setStatus(sessionTask, 'cancelled');
-      } else {
-        const errorMsg = err instanceof Error ? err.message : String(err);
-        this.setStatus(sessionTask, 'error');
+    let loopPromise!: Promise<void>;
+    loopPromise = (async () => {
+      sessionTask.isLoopRunning = true;
+      try {
+        await this.runLoop(sessionTask, provider, abortController, runId);
+      } catch (err: unknown) {
+        if (sessionTask.runId !== runId) {
+          return;
+        }
+        if (abortController.signal.aborted || sessionTask.abortController?.signal.aborted) {
+          this.setStatus(sessionTask, 'cancelled');
+        } else {
+          const errorMsg = err instanceof Error ? err.message : String(err);
+          this.setStatus(sessionTask, 'error');
 
-        const errorResult = await this.pluginManager.runTaskError(pluginCtx, err);
-        if (errorResult && errorResult.handled && errorResult.customMessage) {
-          sessionTask.contextManager.addMessage(errorResult.customMessage);
-        } else {
-          const errChatMsg: ChatMessage = {
-            id: `msg_err_${Date.now()}`,
-            role: 'assistant',
-            content: `❌ **執行發生錯誤**:\n\n${errorMsg}`,
-            timestamp: Date.now(),
-          };
-          sessionTask.contextManager.addMessage(errChatMsg);
-          this.emitEvent('error', { code: 'TASK_ERROR', message: errorMsg, sessionId, taskId });
+          const errorResult = await this.pluginManager.runTaskError(pluginCtx, err);
+          if (sessionTask.runId !== runId) {
+            return;
+          }
+          if (errorResult && errorResult.handled && errorResult.customMessage) {
+            sessionTask.contextManager.addMessage(errorResult.customMessage);
+          } else {
+            const errChatMsg: ChatMessage = {
+              id: `msg_err_${Date.now()}`,
+              role: 'assistant',
+              content: `❌ **執行發生錯誤**:\n\n${errorMsg}`,
+              timestamp: Date.now(),
+            };
+            sessionTask.contextManager.addMessage(errChatMsg);
+            this.emitEvent('error', { code: 'TASK_ERROR', message: errorMsg, sessionId, taskId });
+          }
+        }
+      } finally {
+        if (sessionTask.activeLoopPromise === loopPromise) {
+          sessionTask.activeLoopPromise = null;
+        }
+        if (sessionTask.runId === runId) {
+          if (sessionTask.abortController === abortController) {
+            sessionTask.isLoopRunning = false;
+            sessionTask.abortController = null;
+            sessionTask.pendingApproval = null;
+            sessionTask.pendingQuestion = null;
+          }
+          this.syncTaskState(sessionTask);
+          const willWakeImmediately =
+            !sessionTask.isLoopRunning &&
+            sessionTask.wakeupQueue.length > 0 &&
+            (sessionTask.taskState.status === 'completed' || sessionTask.taskState.status === 'idle');
+          if (willWakeImmediately) {
+            void this.wakeSession(sessionTask);
+          } else if (!sessionTask.isLoopRunning) {
+            if (provider instanceof AntigravityProvider) {
+              await provider.releaseSession(sessionId).catch(() => {});
+            } else {
+              await AGY_ACP_SESSION_POOL.evictBySessionId(sessionId, {
+                includeSubagents: false,
+              }).catch(() => {});
+              HARNI_ACP_MCP_BRIDGE.unregisterBySessionId(sessionId, { includeSubagents: false });
+            }
+          }
         }
       }
-    } finally {
-      if (sessionTask.abortController === abortController) {
-        sessionTask.isLoopRunning = false;
-        sessionTask.abortController = null;
-        sessionTask.pendingApproval = null;
-        sessionTask.pendingQuestion = null;
-      }
-      this.syncTaskState(sessionTask);
-      const willWakeImmediately =
-        !sessionTask.isLoopRunning &&
-        sessionTask.wakeupQueue.length > 0 &&
-        (sessionTask.taskState.status === 'completed' || sessionTask.taskState.status === 'idle');
-      if (willWakeImmediately) {
-        void this.wakeSession(sessionTask);
-      } else if (!sessionTask.isLoopRunning) {
-        if (provider instanceof AntigravityProvider) {
-          await provider.releaseSession(sessionId).catch(() => {});
-        } else {
-          await AGY_ACP_SESSION_POOL.evictBySessionId(sessionId, {
-            includeSubagents: false,
-          }).catch(() => {});
-          HARNI_ACP_MCP_BRIDGE.unregisterBySessionId(sessionId, { includeSubagents: false });
-        }
-      }
-    }
+    })();
+
+    sessionTask.activeLoopPromise = loopPromise;
+    await loopPromise;
   }
 
   private async autoSynthesizeAndSaveExperience(sessionTask: SessionTask): Promise<void> {
@@ -2919,6 +3230,7 @@ export class AgentCoreEngine extends EventEmitter {
           if (
             !signal?.aborted &&
             result.customInput !== 'Task cancelled by user' &&
+            result.customInput !== 'Superseded by new prompt' &&
             (result.answers.length > 0 || Boolean(result.customInput?.trim()))
           ) {
             const expPlugin = this.pluginManager.getPlugin<ExperienceLearningPlugin>(
@@ -3084,6 +3396,41 @@ export class AgentCoreEngine extends EventEmitter {
     return this.gitCheckpointService.switchBranch(root, branchName, {
       create: options?.create,
     });
+  }
+
+  /**
+   * List working tree changed files and diff stats
+   */
+  public async getWorkingTreeChanges(
+    workspaceRoot?: string,
+  ): Promise<GitWorkingTreeChangesResponse> {
+    return this.gitCheckpointService.getWorkingTreeChanges(workspaceRoot || this.workspaceRoot);
+  }
+
+  /**
+   * Retrieve HEAD vs working tree file contents for Diff Viewer
+   */
+  public async getFileDiffContents(
+    filePath: string,
+    workspaceRoot?: string,
+  ): Promise<FileDiff> {
+    return this.gitCheckpointService.getFileDiffContents(
+      workspaceRoot || this.workspaceRoot,
+      filePath,
+    );
+  }
+
+  /**
+   * Revert a single file back to HEAD (or remove if untracked)
+   */
+  public async revertSingleFile(
+    filePath: string,
+    workspaceRoot?: string,
+  ): Promise<GitFileRevertResult> {
+    return this.gitCheckpointService.revertSingleFile(
+      workspaceRoot || this.workspaceRoot,
+      filePath,
+    );
   }
 
   /**

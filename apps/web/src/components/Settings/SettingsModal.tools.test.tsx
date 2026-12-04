@@ -445,4 +445,19 @@ describe('SettingsModal Tools Tab & Workflow Plugin Convergence', () => {
     expect((screen.getByLabelText('快速層模型 (fast)') as HTMLInputElement).value).toBe('gpt-4o-mini-custom');
     expect((screen.getByLabelText('推理層模型 (reasoning)') as HTMLInputElement).value).toBe('o3-mini-custom');
   });
+
+  it('renders with dialog role, aria-modal="true", and closes on Escape key', () => {
+    setupModalMocks();
+    const setSettingsOpenSpy = vi.fn();
+    useAgentStore.setState({ setSettingsOpen: setSettingsOpenSpy });
+
+    render(<SettingsModal />);
+
+    const dialog = screen.getByRole('dialog');
+    expect(dialog).toBeInTheDocument();
+    expect(dialog).toHaveAttribute('aria-modal', 'true');
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(setSettingsOpenSpy).toHaveBeenCalledWith(false);
+  });
 });

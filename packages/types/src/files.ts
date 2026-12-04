@@ -129,3 +129,26 @@ export interface GitBranchSwitchResult {
   branches?: GitBranchInfo[];
 }
 
+export type GitChangedFileStatus = 'modified' | 'added' | 'deleted' | 'renamed' | 'untracked';
+
+export interface GitChangedFileItem {
+  path: string;
+  status: GitChangedFileStatus;
+  additions: number;
+  deletions: number;
+}
+
+export interface GitWorkingTreeChangesResponse {
+  isGitRepo: boolean;
+  files: GitChangedFileItem[];
+  totalAdditions: number;
+  totalDeletions: number;
+}
+
+export interface GitFileRevertResult {
+  success: boolean;
+  path: string;
+  message: string;
+}
+
+

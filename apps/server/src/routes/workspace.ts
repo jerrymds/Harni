@@ -1,3 +1,4 @@
+import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type { Router } from './router.js';
 import { sendJsonError, sendJsonResponse } from '../utils/http.js';
@@ -6,6 +7,147 @@ import {
   resolveContextWorkspaceRoot,
 } from '../utils/workspaceSecurity.js';
 
+export interface WorkspaceFileEntry {
+  path: string;
+  name: string;
+  type: 'file' | 'directory';
+}
+
+interface WorkspaceFilesCacheEntry {
+  files: WorkspaceFileEntry[];
+  truncated: boolean;
+  expiresAt: number;
+}
+
+const WORKSPACE_FILES_CACHE_TTL_MS = 10_000;
+const WORKSPACE_FILES_MAX_DEPTH = 8;
+const WORKSPACE_FILES_MAX_ENTRIES = 5000;
+
+const IGNORED_WORKSPACE_DIRS = new Set<string>([
+  '.git',
+  'node_modules',
+  'dist',
+  'build',
+  'coverage',
+  '.harni-worktrees',
+  '.next',
+  '.turbo',
+  '.cache',
+  'out',
+  '__pycache__',
+  '.venv',
+  'target',
+]);
+
+const workspaceFilesCache = new Map<string, WorkspaceFilesCacheEntry>();
+
+async function scanWorkspaceFiles(
+  rootDir: string,
+): Promise<{ files: WorkspaceFileEntry[]; truncated: boolean }> {
+  const now = Date.now();
+  const cached = workspaceFilesCache.get(rootDir);
+  if (cached && cached.expiresAt > now) {
+    return { files: cached.files, truncated: cached.truncated };
+  }
+
+  const files: WorkspaceFileEntry[] = [];
+  let truncated = false;
+  const queue: Array<{ absDir: string; relDir: string; depth: number }> = [
+    { absDir: rootDir, relDir: '', depth: 0 },
+  ];
+
+  while (queue.length > 0 && !truncated) {
+    const current = queue.shift()!;
+    let entries;
+    try {
+      entries = await fs.readdir(current.absDir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+
+    for (const entry of entries) {
+      if (files.length >= WORKSPACE_FILES_MAX_ENTRIES) {
+        truncated = true;
+        break;
+      }
+      if (entry.isSymbolicLink()) continue;
+
+      const isDir = entry.isDirectory();
+      const isFile = entry.isFile();
+      if (!isDir && !isFile) continue;
+
+      if (isDir && IGNORED_WORKSPACE_DIRS.has(entry.name)) {
+        continue;
+      }
+
+      const relPath = current.relDir ? `${current.relDir}/${entry.name}` : entry.name;
+      files.push({
+        path: relPath,
+        name: entry.name,
+        type: isDir ? 'directory' : 'file',
+      });
+
+      if (isDir && current.depth + 1 < WORKSPACE_FILES_MAX_DEPTH) {
+        queue.push({
+          absDir: path.join(current.absDir, entry.name),
+          relDir: relPath,
+          depth: current.depth + 1,
+        });
+      }
+    }
+  }
+
+  workspaceFilesCache.set(rootDir, {
+    files,
+    truncated,
+    expiresAt: now + WORKSPACE_FILES_CACHE_TTL_MS,
+  });
+
+  return { files, truncated };
+}
+
+function rankAndFilterWorkspaceFiles(
+  entries: WorkspaceFileEntry[],
+  rawQuery: string,
+  limit: number,
+): { files: WorkspaceFileEntry[]; hasMore: boolean } {
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) {
+    return {
+      files: entries.slice(0, limit),
+      hasMore: entries.length > limit,
+    };
+  }
+
+  const scored: Array<{ entry: WorkspaceFileEntry; rank: number }> = [];
+  for (const entry of entries) {
+    const nameLower = entry.name.toLowerCase();
+    const pathLower = entry.path.toLowerCase();
+    if (nameLower.startsWith(q)) {
+      scored.push({ entry, rank: 0 });
+    } else if (nameLower.includes(q)) {
+      scored.push({ entry, rank: 1 });
+    } else if (pathLower.includes(q)) {
+      scored.push({ entry, rank: 2 });
+    }
+  }
+
+  scored.sort((a, b) => {
+    if (a.rank !== b.rank) return a.rank - b.rank;
+    if (a.entry.path.length !== b.entry.path.length) {
+      return a.entry.path.length - b.entry.path.length;
+    }
+    return a.entry.path.localeCompare(b.entry.path);
+  });
+
+  return {
+    files: scored.slice(0, limit).map((item) => item.entry),
+    hasMore: scored.length > limit,
+  };
+}
+
 export function registerWorkspaceRoutes(router: Router): void {
   router.get('/api/workspace', async ({ res, url, ctx }) => {
     try {
@@ -13,6 +155,26 @@ export function registerWorkspaceRoutes(router: Router): void {
       const authorizedRoot = resolveContextWorkspaceRoot(ctx, queryWorkspaceRoot);
       const info = await ctx.fsService.getWorkspaceInfo(authorizedRoot);
       sendJsonResponse(res, 200, info);
+    } catch (err: unknown) {
+      sendJsonError(res, err);
+    }
+  });
+
+  router.get('/api/workspace/files', async ({ res, url, ctx }) => {
+    try {
+      const queryWorkspaceRoot = url.searchParams.get('workspaceRoot') || undefined;
+      const authorizedRoot = resolveContextWorkspaceRoot(ctx, queryWorkspaceRoot);
+      const query = url.searchParams.get('query') || '';
+      const rawLimit = Number(url.searchParams.get('limit'));
+      const limit =
+        Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(100, Math.floor(rawLimit)) : 30;
+
+      const scanned = await scanWorkspaceFiles(authorizedRoot);
+      const { files, hasMore } = rankAndFilterWorkspaceFiles(scanned.files, query, limit);
+      sendJsonResponse(res, 200, {
+        files,
+        truncated: scanned.truncated || hasMore,
+      });
     } catch (err: unknown) {
       sendJsonError(res, err);
     }

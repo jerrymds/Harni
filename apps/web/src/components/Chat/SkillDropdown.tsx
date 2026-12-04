@@ -8,7 +8,7 @@ export interface SkillDropdownProps {
   disabled?: boolean;
 }
 
-const DEFAULT_BUILTIN_SKILLS: AgentSkill[] = [
+export const DEFAULT_BUILTIN_SKILLS: AgentSkill[] = [
   {
     name: 'find-skills',
     description: '尋找與探索所需的 Agent 技能',
@@ -72,6 +72,11 @@ export function isAntigravitySkill(skill: AgentSkill): boolean {
     nameLower.startsWith('agy-');
 
   return isAntigravityPath || isAntigravityName;
+}
+
+export function getAvailableSkills(skills?: AgentSkill[]): AgentSkill[] {
+  const rawSkills = skills && skills.length > 0 ? skills : DEFAULT_BUILTIN_SKILLS;
+  return rawSkills.filter((s) => !isAntigravitySkill(s));
 }
 
 export function getSkillPrompt(skill: { name: string; description?: string }): string {
@@ -156,8 +161,7 @@ export const SkillDropdown: React.FC<SkillDropdownProps> = memo(({
   const fetchSkills = useAgentStore((s) => s.fetchSkills);
 
   // Available skills list: combine store skills or fallback to built-in defaults, filtering out antigravity builtin skills
-  const rawSkills = skills && skills.length > 0 ? skills : DEFAULT_BUILTIN_SKILLS;
-  const availableSkills = rawSkills.filter((s) => !isAntigravitySkill(s));
+  const availableSkills = getAvailableSkills(skills);
 
   useEffect(() => {
     // If skills are not yet loaded, trigger fetch

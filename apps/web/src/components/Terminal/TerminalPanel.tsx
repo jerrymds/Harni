@@ -84,8 +84,20 @@ export const TerminalPanel: React.FC = () => {
     };
     window.addEventListener('resize', handleResize);
 
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && containerRef.current) {
+      resizeObserver = new ResizeObserver(() => {
+        handleResize();
+      });
+      resizeObserver.observe(containerRef.current);
+    }
+
     return () => {
       window.removeEventListener('resize', handleResize);
+      resizeObserver?.disconnect();
+      registerTerminalDataCallback(null);
+      termRef.current = null;
+      fitAddonRef.current = null;
       term.dispose();
     };
   }, []);

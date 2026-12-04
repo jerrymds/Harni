@@ -2,6 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import * as path from 'node:path';
 
 interface NodePtyProcess {
+  pid?: number;
   onData(listener: (data: string) => void): void;
   onExit(listener: () => void): void;
   write(data: string): void;
@@ -39,6 +40,7 @@ export interface PTYOptions {
   shell?: string;
   cols?: number;
   rows?: number;
+  maxSessions?: number;
 }
 
 export interface PTYSessionOptions {
@@ -78,6 +80,7 @@ export class PTYService {
   private defaultShell: string;
   private defaultCols: number;
   private defaultRows: number;
+  private readonly maxSessions: number;
 
   private sessions = new Map<string, PTYSession>();
   private globalDataListeners = new Set<(data: string, terminalId: string) => void>();
@@ -87,6 +90,7 @@ export class PTYService {
     this.defaultWorkspaceRoot = path.resolve(options.workspaceRoot);
     this.defaultCols = options.cols ?? 80;
     this.defaultRows = options.rows ?? 24;
+    this.maxSessions = options.maxSessions ?? 16;
 
     const isWindows = process.platform === 'win32';
     if (options.shell) {
@@ -157,7 +161,9 @@ export class PTYService {
         });
 
         proc.onExit(() => {
-          this.sessions.delete(terminalId);
+          if (this.sessions.get(terminalId)?.proc === proc) {
+            this.sessions.delete(terminalId);
+          }
         });
 
         return { proc, isNodePty: true };
@@ -183,7 +189,9 @@ export class PTYService {
     });
 
     child.on('close', () => {
-      this.sessions.delete(terminalId);
+      if (this.sessions.get(terminalId)?.proc === child) {
+        this.sessions.delete(terminalId);
+      }
     });
 
     return { proc: child, isNodePty: false };
@@ -196,6 +204,9 @@ export class PTYService {
     terminalId: string = 'default',
     options: Partial<PTYSessionOptions> = {},
   ): PTYSession {
+    if (!this.sessions.has(terminalId) && this.sessions.size >= this.maxSessions) {
+      throw new Error(`Maximum concurrent terminal sessions reached (${this.maxSessions})`);
+    }
     if (this.sessions.has(terminalId)) {
       this.closeSession(terminalId);
     }
@@ -245,10 +256,30 @@ export class PTYService {
       },
       close: () => {
         if (session.proc) {
-          try {
-            session.proc.kill();
-          } catch {}
+          const proc = session.proc;
           session.proc = null;
+          const pid = 'pid' in proc && typeof proc.pid === 'number' ? proc.pid : undefined;
+          if (process.platform === 'win32' && pid && pid > 0) {
+            try {
+              const killer = spawn('taskkill', ['/pid', String(pid), '/f', '/t'], {
+                stdio: 'ignore',
+                windowsHide: true,
+              });
+              killer.on('error', () => {
+                try {
+                  proc.kill();
+                } catch {}
+              });
+            } catch {
+              try {
+                proc.kill();
+              } catch {}
+            }
+          } else {
+            try {
+              proc.kill();
+            } catch {}
+          }
         }
         this.sessions.delete(terminalId);
         this.sessionDataListeners.delete(terminalId);
@@ -371,7 +402,13 @@ export class PTYService {
     cwd?: string,
     onData?: (data: string) => void,
     timeoutMs: number = 300000,
+    maxTotalTimeoutMs?: number,
   ): Promise<{ exitCode: number; output: string }> {
+    const MAX_OUTPUT_BYTES = 5 * 1024 * 1024;
+    const hardTimeoutMs =
+      typeof maxTotalTimeoutMs === 'number' && maxTotalTimeoutMs > 0
+        ? maxTotalTimeoutMs
+        : Math.max(timeoutMs * 3, 180_000);
     const isWindows = process.platform === 'win32';
     const shell = isWindows ? 'powershell.exe' : '/bin/bash';
     const shellArgs = isWindows
@@ -382,7 +419,9 @@ export class PTYService {
     return new Promise<{ exitCode: number; output: string }>((resolve) => {
       let isSettled = false;
       let fullOutput = '';
+      let isTruncated = false;
       let timeoutTimer: NodeJS.Timeout | null = null;
+      let hardTimeoutTimer: NodeJS.Timeout | null = null;
 
       const child = spawn(shell, shellArgs, {
         cwd: workingDir,
@@ -402,6 +441,52 @@ export class PTYService {
         child.stdin?.end();
       } catch {}
 
+      const cleanupTimers = () => {
+        if (timeoutTimer) {
+          clearTimeout(timeoutTimer);
+          timeoutTimer = null;
+        }
+        if (hardTimeoutTimer) {
+          clearTimeout(hardTimeoutTimer);
+          hardTimeoutTimer = null;
+        }
+      };
+
+      const killChild = () => {
+        try {
+          if (isWindows && child.pid) {
+            // Kill entire process tree on Windows
+            spawn('taskkill', ['/pid', String(child.pid), '/f', '/t'], {
+              stdio: 'ignore',
+              windowsHide: true,
+            });
+          } else {
+            child.kill('SIGKILL');
+          }
+        } catch {}
+      };
+
+      const appendOutput = (text: string) => {
+        if (isTruncated) return;
+        const remaining = MAX_OUTPUT_BYTES - fullOutput.length;
+        if (remaining <= 0) {
+          isTruncated = true;
+          return;
+        }
+        if (text.length > remaining) {
+          const slice = text.slice(0, remaining);
+          fullOutput += slice;
+          isTruncated = true;
+          onData?.(slice);
+        } else {
+          fullOutput += text;
+          onData?.(text);
+        }
+      };
+
+      const getTruncationSuffix = () =>
+        isTruncated ? '\n⚠️ [輸出截斷] 指令輸出超過 5MB 上限，後續內容已省略。' : '';
+
       const resetTimeout = () => {
         if (isSettled) return;
         if (timeoutTimer) {
@@ -410,17 +495,14 @@ export class PTYService {
         timeoutTimer = setTimeout(() => {
           if (!isSettled) {
             isSettled = true;
-            try {
-              if (isWindows && child.pid) {
-                // Kill entire process tree on Windows
-                spawn('taskkill', ['/pid', String(child.pid), '/f', '/t']);
-              } else {
-                child.kill('SIGKILL');
-              }
-            } catch {}
+            cleanupTimers();
+            killChild();
             resolve({
               exitCode: 124,
-              output: fullOutput + `\n⚠️ [逾時警告] 指令超過 ${timeoutMs / 1000} 秒無輸出或執行逾時，已被系統安全中止。`,
+              output:
+                fullOutput +
+                getTruncationSuffix() +
+                `\n⚠️ [逾時警告] 指令超過 ${timeoutMs / 1000} 秒無輸出或執行逾時，已被系統安全中止。`,
             });
           }
         }, timeoutMs);
@@ -428,27 +510,38 @@ export class PTYService {
 
       resetTimeout();
 
+      hardTimeoutTimer = setTimeout(() => {
+        if (!isSettled) {
+          isSettled = true;
+          cleanupTimers();
+          killChild();
+          resolve({
+            exitCode: 124,
+            output:
+              fullOutput +
+              getTruncationSuffix() +
+              `\n⚠️ [逾時警告] 指令總執行時間超過 ${hardTimeoutMs / 1000} 秒上限，已被系統強制中止。`,
+          });
+        }
+      }, hardTimeoutMs);
+
       child.stdout?.on('data', (chunk: Buffer) => {
         resetTimeout();
-        const text = chunk.toString();
-        fullOutput += text;
-        onData?.(text);
+        appendOutput(chunk.toString());
       });
 
       child.stderr?.on('data', (chunk: Buffer) => {
         resetTimeout();
-        const text = chunk.toString();
-        fullOutput += text;
-        onData?.(text);
+        appendOutput(chunk.toString());
       });
 
       child.on('close', (code) => {
         if (!isSettled) {
           isSettled = true;
-          if (timeoutTimer) clearTimeout(timeoutTimer);
+          cleanupTimers();
           resolve({
             exitCode: code ?? 0,
-            output: fullOutput || '(指令執行完成，無終端輸出)',
+            output: fullOutput ? fullOutput + getTruncationSuffix() : '(指令執行完成，無終端輸出)',
           });
         }
       });
@@ -456,7 +549,7 @@ export class PTYService {
       child.on('error', (err) => {
         if (!isSettled) {
           isSettled = true;
-          if (timeoutTimer) clearTimeout(timeoutTimer);
+          cleanupTimers();
           resolve({
             exitCode: 1,
             output: `指令啟動失敗: ${err.message}`,

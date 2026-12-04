@@ -4,13 +4,21 @@ import {
   ArrowDown,
   Bot,
   Brain,
+  Check,
+  Code2,
   CornerDownLeft,
+  Edit2,
+  FileCode,
   FileText,
+  Folder,
   GitBranch,
+  GitCompare,
   GitMerge,
+  HelpCircle,
   Layers,
+  ListOrdered,
+  Minimize2,
   Plus,
-  RotateCcw,
   Sparkles,
   Square,
   Trash2,
@@ -18,15 +26,16 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import type { AgentMode, ChatMessage, FileAttachment, LLMProviderType, ModelInfo, TokenUsage, ToolCallRequest } from '@harni/types';
+import type { AgentMode, ChatMessage, CheckpointInfo, FileAttachment, LLMProviderType, ModelInfo, TokenUsage, ToolCallRequest } from '@harni/types';
 
-const SLASH_COMMANDS = [
-  {
-    command: '/swarm',
-    description: '啟動多代理人 Swarm 協作團隊',
-    insertText: '/swarm ',
-  },
-] as const;
+interface SlashPaletteItem {
+  id: string;
+  command: string;
+  description: string;
+  badge?: string;
+  icon: React.ReactNode;
+  onSelect: () => void;
+}
 
 function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -42,12 +51,26 @@ function isInternalWakeupMessage(msg?: ChatMessage): boolean {
   );
 }
 import { useAgentStore, useShallow } from '../../store/useAgentStore.js';
+import { apiFetch } from '../../store/utils.js';
 import { resolveModelContextWindow, formatTokenCount } from '../../utils/modelContext.js';
+import {
+  detectAtMention,
+  filterFileMentions,
+  flattenFileTree,
+  removeAtMentionToken,
+  type WorkspaceFileMention,
+} from '../../utils/chatInputMentions.js';
 import { ApprovalCard } from './ApprovalCard.js';
 import { QuestionCard } from './QuestionCard.js';
 import { ChatMessageItem } from './ChatMessageItem.js';
-import { SkillDropdown } from './SkillDropdown.js';
+import {
+  SkillDropdown,
+  getAvailableSkills,
+  getSkillIcon,
+  getSkillPrompt,
+} from './SkillDropdown.js';
 import { BranchDropdown } from './BranchDropdown.js';
+import { CheckpointTimelineDropdown } from './CheckpointTimelineDropdown.js';
 import { SubagentPanel } from './SubagentPanel.js';
 import { ThinkingAccordion } from './ThinkingAccordion.js';
 import { CommandExecutionAccordion } from './CommandExecutionAccordion.js';
@@ -130,7 +153,9 @@ const ContextUsageBadge: React.FC<ContextUsageBadgeProps> = memo(({
     return resolveModelContextWindow(selectedModel, selectedProvider, currentModelInfo, customContextWindow);
   }, [currentModelInfo, selectedModel, selectedProvider, customContextWindow]);
 
+  const needsEstimate = tokenUsage.totalTokens === 0;
   const estimatedMessageTokens = useMemo(() => {
+    if (!needsEstimate) return 0;
     let chars = 0;
     for (const m of messages) {
       chars += (m.content?.length || 0) + (m.thinking?.length || 0);
@@ -142,7 +167,7 @@ const ContextUsageBadge: React.FC<ContextUsageBadgeProps> = memo(({
       }
     }
     return Math.ceil(chars / 4);
-  }, [messages]);
+  }, [messages, needsEstimate]);
 
   const totalContextTokens =
     tokenUsage.totalTokens > 0 ? tokenUsage.totalTokens : estimatedMessageTokens;
@@ -186,10 +211,11 @@ interface ChatHeaderBarProps {
   selectedModel: string;
   selectedMode: AgentMode;
   hasMessages: boolean;
-  hasCheckpoint?: boolean;
-  checkpointId?: string;
+  checkpoints: CheckpointInfo[];
+  isBusy?: boolean;
   isReverting?: boolean;
-  onRollback?: () => void;
+  onRollback: (checkpointId: string) => void;
+  onOpenDiffReview: () => void;
   onClear: () => void;
 }
 
@@ -198,10 +224,11 @@ const ChatHeaderBar: React.FC<ChatHeaderBarProps> = memo(({
   selectedModel,
   selectedMode,
   hasMessages,
-  hasCheckpoint,
-  checkpointId,
+  checkpoints,
+  isBusy,
   isReverting,
   onRollback,
+  onOpenDiffReview,
   onClear,
 }) => {
   return (
@@ -218,17 +245,24 @@ const ChatHeaderBar: React.FC<ChatHeaderBarProps> = memo(({
       </div>
 
       <div className="flex items-center space-x-2.5">
-        {hasCheckpoint && onRollback && (
-          <button
-            type="button"
-            onClick={onRollback}
-            disabled={isReverting}
-            className="flex items-center space-x-1.5 px-2.5 py-1 rounded-lg border border-amber-300/80 bg-amber-500/10 hover:bg-amber-500/20 text-amber-800 dark:text-amber-300 text-[11px] font-medium transition-all cursor-pointer shadow-soft disabled:opacity-50"
-            title={`一鍵還原工作區檔案至執行本次任務前狀態 (${checkpointId || ''})`}
-          >
-            <RotateCcw className={`h-3 w-3 ${isReverting ? 'animate-spin' : ''}`} />
-            <span>{isReverting ? '還原中...' : '還原到本次任務前 (Rollback)'}</span>
-          </button>
+        <button
+          type="button"
+          onClick={onOpenDiffReview}
+          data-testid="diff-review-trigger-btn"
+          className="flex items-center space-x-1.5 px-2.5 py-1 rounded-lg border border-ag-border bg-ag-panel hover:border-ag-primary/50 hover:bg-ag-sidebar text-ag-textSecondary hover:text-ag-textPrimary text-[11px] font-medium transition-all cursor-pointer shadow-soft"
+          title="開啟 Git 工作區變更總覽 (Diff Review)"
+        >
+          <GitCompare className="h-3 w-3 text-ag-primary" />
+          <span>變更總覽</span>
+        </button>
+
+        {checkpoints.length > 0 && (
+          <CheckpointTimelineDropdown
+            checkpoints={checkpoints}
+            isReverting={Boolean(isReverting)}
+            disabled={isBusy}
+            onRollback={onRollback}
+          />
         )}
 
         {hasMessages && (
@@ -270,51 +304,90 @@ export const ChatPanel: React.FC = () => {
   const strictOrchestration = useAgentStore((s) => Boolean(s.strictOrchestration));
   const contextWindow = useAgentStore((s) => s.contextWindow);
   const modelContextWindows = useAgentStore((s) => s.modelContextWindows);
+  const skills = useAgentStore((s) => s.skills);
+  const fileTree = useAgentStore((s) => s.fileTree);
+  const folders = useAgentStore((s) => s.folders);
+  const activeFolderId = useAgentStore((s) => s.activeFolderId);
+  const workspaceInfo = useAgentStore((s) => s.workspaceInfo);
+  const sessions = useAgentStore((s) => s.sessions);
+  const queuedPrompts = useAgentStore((s) => s.queuedPrompts);
 
   const customContextWindow = (selectedModel && modelContextWindows[selectedModel]) || contextWindow;
 
   const {
     setAutoApprove,
     sendPrompt,
+    enqueuePrompt,
+    removeQueuedPrompt,
+    updateQueuedPrompt,
+    clearQueuedPrompts,
     cancelTask,
     approveTool,
     answerQuestion,
     clearMessages,
+    compactSession,
+    setMode,
+    openSettingsTab,
     rollbackCheckpoint,
     mergeWorktree,
     discardWorktree,
     setWorktreeIsolationEnabled,
     setSubagentsEnabled,
     setStrictOrchestration,
+    setDiffReviewOpen,
   } = useAgentStore(
     useShallow((s) => ({
       setAutoApprove: s.setAutoApprove,
       sendPrompt: s.sendPrompt,
+      enqueuePrompt: s.enqueuePrompt,
+      removeQueuedPrompt: s.removeQueuedPrompt,
+      updateQueuedPrompt: s.updateQueuedPrompt,
+      clearQueuedPrompts: s.clearQueuedPrompts,
       cancelTask: s.cancelTask,
       approveTool: s.approveTool,
       answerQuestion: s.answerQuestion,
       clearMessages: s.clearMessages,
+      compactSession: s.compactSession,
+      setMode: s.setMode,
+      openSettingsTab: s.openSettingsTab,
       rollbackCheckpoint: s.rollbackCheckpoint,
       mergeWorktree: s.mergeWorktree,
       discardWorktree: s.discardWorktree,
       setWorktreeIsolationEnabled: s.setWorktreeIsolationEnabled,
       setSubagentsEnabled: s.setSubagentsEnabled,
       setStrictOrchestration: s.setStrictOrchestration,
+      setDiffReviewOpen: s.setDiffReviewOpen,
     }))
   );
 
   const currentWorktree = activeWorktrees[currentSessionId];
   const sessionCheckpoints = checkpoints.filter((c) => c.sessionId === currentSessionId);
-  const latestCheckpoint = sessionCheckpoints[0];
+
+  const activeWorkspaceRoot = useMemo(() => {
+    const currentSession = sessions.find((s) => s.id === currentSessionId);
+    const targetFolderId = currentSession?.folderId || activeFolderId;
+    const currentFolder = folders.find((f) => f.id === targetFolderId);
+    return currentFolder?.path || workspaceInfo?.rootPath;
+  }, [sessions, currentSessionId, activeFolderId, folders, workspaceInfo?.rootPath]);
 
   const [inputPrompt, setInputPrompt] = useState('');
+  const [cursorPos, setCursorPos] = useState(0);
   const [slashDismissed, setSlashDismissed] = useState(false);
+  const [slashActiveIndex, setSlashActiveIndex] = useState(0);
+  const [atDismissed, setAtDismissed] = useState(false);
+  const [atActiveIndex, setAtActiveIndex] = useState(0);
+  const [fetchedMentions, setFetchedMentions] = useState<WorkspaceFileMention[]>([]);
+  const [referencedFiles, setReferencedFiles] = useState<string[]>([]);
   const [attachments, setAttachments] = useState<FileAttachment[]>([]);
   const [isDragging, setIsDragging] = useState(false);
+  const [editingQueueId, setEditingQueueId] = useState<string | null>(null);
+  const [editingQueueText, setEditingQueueText] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+
+  const sessionQueue = queuedPrompts?.[currentSessionId] || [];
 
   const isBusy =
     status === 'thinking' ||
@@ -324,12 +397,171 @@ export const ChatPanel: React.FC = () => {
 
   const trimmedLeadingPrompt = inputPrompt.trimStart();
   const isSwarmPrompt = /^\/swarm(?:\s|$)/i.test(trimmedLeadingPrompt);
+
+  const allSlashItems = useMemo<SlashPaletteItem[]>(() => {
+    const builtins: SlashPaletteItem[] = [
+      {
+        id: 'builtin-swarm',
+        command: '/swarm',
+        description: '啟動多代理人 Swarm 協作團隊',
+        icon: <Users className="h-3.5 w-3.5 text-indigo-500 shrink-0" />,
+        onSelect: () => {
+          setSlashDismissed(true);
+          setInputPrompt('/swarm ');
+          setCursorPos('/swarm '.length);
+          textareaRef.current?.focus();
+        },
+      },
+      {
+        id: 'builtin-compact',
+        command: '/compact',
+        description: '壓縮對話上下文並自動搶救長期記憶',
+        icon: <Minimize2 className="h-3.5 w-3.5 text-amber-500 shrink-0" />,
+        onSelect: () => {
+          compactSession();
+          setInputPrompt('');
+          setCursorPos(0);
+          setSlashDismissed(false);
+        },
+      },
+      {
+        id: 'builtin-clear',
+        command: '/clear',
+        description: '清空當前對話紀錄',
+        icon: <Trash2 className="h-3.5 w-3.5 text-rose-500 shrink-0" />,
+        onSelect: () => {
+          clearMessages();
+          setInputPrompt('');
+          setCursorPos(0);
+          setSlashDismissed(false);
+        },
+      },
+      {
+        id: 'builtin-code',
+        command: '/code',
+        description: '切換至自主開發模式',
+        icon: <Code2 className="h-3.5 w-3.5 text-emerald-500 shrink-0" />,
+        onSelect: () => {
+          setMode('code');
+          setInputPrompt('');
+          setCursorPos(0);
+          setSlashDismissed(false);
+        },
+      },
+      {
+        id: 'builtin-ask',
+        command: '/ask',
+        description: '切換至唯讀諮詢模式',
+        icon: <HelpCircle className="h-3.5 w-3.5 text-sky-500 shrink-0" />,
+        onSelect: () => {
+          setMode('ask');
+          setInputPrompt('');
+          setCursorPos(0);
+          setSlashDismissed(false);
+        },
+      },
+      {
+        id: 'builtin-memory',
+        command: '/memory',
+        description: '開啟長期記憶管理介面',
+        icon: <Brain className="h-3.5 w-3.5 text-purple-500 shrink-0" />,
+        onSelect: () => {
+          openSettingsTab('memory');
+          setInputPrompt('');
+          setCursorPos(0);
+          setSlashDismissed(false);
+        },
+      },
+    ];
+
+    const seenCommands = new Set(builtins.map((b) => b.command.toLowerCase()));
+    const skillItems: SlashPaletteItem[] = [];
+    for (const skill of getAvailableSkills(skills)) {
+      const cmd = `/${skill.name}`;
+      if (seenCommands.has(cmd.toLowerCase())) continue;
+      seenCommands.add(cmd.toLowerCase());
+      skillItems.push({
+        id: `skill-${skill.name}`,
+        command: cmd,
+        description: skill.description || `使用 ${skill.name} 技能`,
+        badge: 'Skill',
+        icon: <span className="text-xs shrink-0 select-none">{getSkillIcon(skill.name, skill.category)}</span>,
+        onSelect: () => {
+          const prompt = getSkillPrompt(skill);
+          setSlashDismissed(true);
+          setInputPrompt(prompt);
+          setCursorPos(prompt.length);
+          textareaRef.current?.focus();
+        },
+      });
+    }
+
+    return [...builtins, ...skillItems];
+  }, [skills, compactSession, clearMessages, setMode, openSettingsTab]);
+
   const matchingSlashCommands = useMemo(() => {
     if (!/^\/\S*$/.test(trimmedLeadingPrompt)) return [];
     const query = trimmedLeadingPrompt.toLowerCase();
-    return SLASH_COMMANDS.filter((item) => item.command.startsWith(query));
-  }, [trimmedLeadingPrompt]);
+    return allSlashItems.filter((item) => item.command.toLowerCase().startsWith(query));
+  }, [trimmedLeadingPrompt, allSlashItems]);
   const isSlashPaletteOpen = !isBusy && !slashDismissed && matchingSlashCommands.length > 0;
+
+  useEffect(() => {
+    setSlashActiveIndex(0);
+  }, [trimmedLeadingPrompt]);
+
+  const atMatch = useMemo(
+    () => (isBusy ? null : detectAtMention(inputPrompt, cursorPos)),
+    [isBusy, inputPrompt, cursorPos],
+  );
+
+  useEffect(() => {
+    setAtActiveIndex(0);
+  }, [atMatch?.query, atMatch?.startIndex]);
+
+  useEffect(() => {
+    if (!atMatch || atDismissed || isBusy) {
+      return;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const params = new URLSearchParams({
+          query: atMatch.query,
+          limit: '30',
+        });
+        if (activeWorkspaceRoot) {
+          params.set('workspaceRoot', activeWorkspaceRoot);
+        }
+        const res = await apiFetch(`/api/workspace/files?${params.toString()}`, {
+          signal: controller.signal,
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as { files?: WorkspaceFileMention[] };
+        if (Array.isArray(data.files) && !controller.signal.aborted) {
+          setFetchedMentions(data.files);
+        }
+      } catch {
+        // Gracefully fall back to fileTree from store
+      }
+    }, 120);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [atMatch, atDismissed, isBusy, activeWorkspaceRoot]);
+
+  const flattenedTreeMentions = useMemo(() => flattenFileTree(fileTree), [fileTree]);
+  const matchingAtMentions = useMemo(() => {
+    if (!atMatch || atDismissed || isBusy) return [];
+    return filterFileMentions(
+      [...fetchedMentions, ...flattenedTreeMentions],
+      atMatch.query,
+      20,
+    );
+  }, [atMatch, atDismissed, isBusy, fetchedMentions, flattenedTreeMentions]);
+  const isAtPaletteOpen = !isBusy && !atDismissed && atMatch !== null && matchingAtMentions.length > 0;
 
   const turns = useMemo(() => groupMessagesIntoTurns(messages, isBusy), [messages, isBusy]);
   const turnAnchors = useMemo(() => {
@@ -398,8 +630,11 @@ export const ChatPanel: React.FC = () => {
     }
   }, [turns.length, clearProgrammaticJump]);
 
-  // Reset navigation & scroll state when switching sessions
+  // Reset navigation, scroll state & file mentions when switching sessions
   useEffect(() => {
+    setReferencedFiles([]);
+    setAtDismissed(false);
+    setSlashDismissed(false);
     isUserAtBottomRef.current = true;
     setIsUserAtBottom(true);
     setHighlightedTurnId(null);
@@ -558,7 +793,7 @@ export const ChatPanel: React.FC = () => {
         scrollRafRef.current = null;
       }
     };
-  }, [messages.length, lastMsgContent, hasThinking, pendingApproval, status, turns.length]);
+  }, [messages.length, lastMsgContent, hasThinking, pendingApproval, pendingQuestion, status, turns.length]);
 
   const processFiles = useCallback((files: FileList | File[]) => {
     const fileArray = Array.from(files);
@@ -664,34 +899,108 @@ export const ChatPanel: React.FC = () => {
     }
   }, [processFiles]);
 
-  const handleSelectSlashCommand = useCallback((insertText: string) => {
-    setSlashDismissed(true);
-    setInputPrompt(insertText);
-    textareaRef.current?.focus();
+  const handleSelectAtMention = useCallback(
+    (item: WorkspaceFileMention) => {
+      if (!atMatch) return;
+      const nextText = removeAtMentionToken(inputPrompt, atMatch);
+      setInputPrompt(nextText);
+      setCursorPos(atMatch.startIndex);
+      setAtDismissed(false);
+      setReferencedFiles((prev) => (prev.includes(item.path) ? prev : [...prev, item.path]));
+      requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (el) {
+          el.focus();
+          el.setSelectionRange(atMatch.startIndex, atMatch.startIndex);
+        }
+      });
+    },
+    [atMatch, inputPrompt],
+  );
+
+  const removeReferencedFile = useCallback((filePath: string) => {
+    setReferencedFiles((prev) => prev.filter((p) => p !== filePath));
   }, []);
 
   const handleSubmit = useCallback((e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if ((!inputPrompt.trim() && attachments.length === 0) || isBusy) return;
+    if (!inputPrompt.trim() && attachments.length === 0 && referencedFiles.length === 0) return;
+
+    const contextFiles = referencedFiles.length > 0 ? referencedFiles : undefined;
+    const isSwarm = /^\/swarm(?:\s|$)/i.test(inputPrompt.trimStart());
+
+    if (isBusy) {
+      enqueuePrompt(currentSessionId, {
+        prompt: inputPrompt,
+        contextFiles,
+        attachments: attachments.length > 0 ? attachments : undefined,
+        options: isSwarm ? { subagentsEnabled: true } : undefined,
+      });
+      setInputPrompt('');
+      setCursorPos(0);
+      setSlashDismissed(false);
+      setAtDismissed(false);
+      setAttachments([]);
+      setReferencedFiles([]);
+      return;
+    }
 
     isUserAtBottomRef.current = true;
     setIsUserAtBottom(true);
-    const isSwarm = /^\/swarm(?:\s|$)/i.test(inputPrompt.trimStart());
     if (isSwarm) {
-      sendPrompt(inputPrompt, undefined, attachments, { subagentsEnabled: true });
+      sendPrompt(inputPrompt, contextFiles, attachments, { subagentsEnabled: true });
     } else {
-      sendPrompt(inputPrompt, undefined, attachments);
+      sendPrompt(inputPrompt, contextFiles, attachments);
     }
     setInputPrompt('');
+    setCursorPos(0);
     setSlashDismissed(false);
+    setAtDismissed(false);
     setAttachments([]);
-  }, [inputPrompt, attachments, isBusy, sendPrompt]);
+    setReferencedFiles([]);
+  }, [inputPrompt, attachments, referencedFiles, isBusy, currentSessionId, enqueuePrompt, sendPrompt]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (isSlashPaletteOpen && matchingSlashCommands.length > 0) {
+    if (isAtPaletteOpen && matchingAtMentions.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setAtActiveIndex((prev) => (prev + 1) % matchingAtMentions.length);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setAtActiveIndex((prev) => (prev - 1 + matchingAtMentions.length) % matchingAtMentions.length);
+        return;
+      }
       if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
         e.preventDefault();
-        handleSelectSlashCommand(matchingSlashCommands[0].insertText);
+        const chosen = matchingAtMentions[atActiveIndex] ?? matchingAtMentions[0];
+        if (chosen) {
+          handleSelectAtMention(chosen);
+        }
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setAtDismissed(true);
+        return;
+      }
+    }
+    if (isSlashPaletteOpen && matchingSlashCommands.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setSlashActiveIndex((prev) => (prev + 1) % matchingSlashCommands.length);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setSlashActiveIndex((prev) => (prev - 1 + matchingSlashCommands.length) % matchingSlashCommands.length);
+        return;
+      }
+      if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+        e.preventDefault();
+        const chosen = matchingSlashCommands[slashActiveIndex] ?? matchingSlashCommands[0];
+        chosen?.onSelect();
         return;
       }
       if (e.key === 'Escape') {
@@ -711,6 +1020,13 @@ export const ChatPanel: React.FC = () => {
     textareaRef.current?.focus();
   }, []);
 
+  const handleRollback = useCallback(
+    (checkpointId: string) => {
+      rollbackCheckpoint(currentSessionId, checkpointId);
+    },
+    [rollbackCheckpoint, currentSessionId],
+  );
+
   return (
     <main className="flex h-full flex-1 flex-col bg-ag-bg relative overflow-hidden">
       {/* Top Banner / Breadcrumb */}
@@ -719,10 +1035,11 @@ export const ChatPanel: React.FC = () => {
         selectedModel={selectedModel}
         selectedMode={selectedMode}
         hasMessages={messages.length > 0}
-        hasCheckpoint={!!latestCheckpoint && !isBusy}
-        checkpointId={latestCheckpoint?.id}
+        checkpoints={sessionCheckpoints}
+        isBusy={isBusy}
         isReverting={isRevertingCheckpoint}
-        onRollback={() => rollbackCheckpoint(currentSessionId, latestCheckpoint?.id)}
+        onRollback={handleRollback}
+        onOpenDiffReview={() => setDiffReviewOpen(true)}
         onClear={clearMessages}
       />
 
@@ -834,6 +1151,7 @@ export const ChatPanel: React.FC = () => {
                 {/* Pending Approval Card */}
                 {pendingApproval && (
                   <ApprovalCard
+                    key={pendingApproval.id}
                     toolCall={pendingApproval}
                     onApprove={(toolCallId, approved, feedback) =>
                       approveTool(toolCallId, approved, feedback)
@@ -844,6 +1162,7 @@ export const ChatPanel: React.FC = () => {
                 {/* Interactive Question Prompt Card */}
                 {pendingQuestion && (
                   <QuestionCard
+                    key={pendingQuestion.toolCallId}
                     prompt={pendingQuestion}
                     onSubmit={(toolCallId, answers, customInput) =>
                       answerQuestion(toolCallId, answers, customInput)
@@ -927,42 +1246,249 @@ export const ChatPanel: React.FC = () => {
                 : 'border-ag-border focus-within:border-ag-primary focus-within:ring-2 focus-within:ring-ag-primaryLight'
             }`}
           >
+            {/* @ File Mention Palette */}
+            {isAtPaletteOpen && (
+              <div
+                role="listbox"
+                aria-label="檔案參照選單"
+                data-testid="at-mention-palette"
+                className="absolute bottom-full left-0 mb-2 w-96 max-w-full rounded-2xl border border-ag-border bg-ag-panel p-1.5 shadow-card z-30 backdrop-blur-md"
+              >
+                <div className="flex items-center justify-between px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-ag-textMuted border-b border-ag-border/60 mb-1">
+                  <span>工作區檔案參照 (@)</span>
+                  <span className="font-mono text-[10px] text-ag-primary">
+                    {matchingAtMentions.length} 項符合
+                  </span>
+                </div>
+                <div className="max-h-60 overflow-y-auto space-y-1 custom-scrollbar">
+                  {matchingAtMentions.map((item, idx) => {
+                    const isSelected = idx === atActiveIndex;
+                    return (
+                      <button
+                        key={item.path}
+                        type="button"
+                        role="option"
+                        aria-selected={isSelected}
+                        onClick={() => handleSelectAtMention(item)}
+                        onMouseEnter={() => setAtActiveIndex(idx)}
+                        className={`w-full flex items-center justify-between gap-2.5 rounded-xl px-2.5 py-1.5 text-left transition-colors cursor-pointer border ${
+                          isSelected
+                            ? 'bg-ag-primaryLight/70 border-ag-primary/30'
+                            : 'border-transparent hover:bg-ag-primaryLight/40'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          {item.type === 'directory' ? (
+                            <Folder className="h-3.5 w-3.5 text-amber-500 shrink-0" />
+                          ) : (
+                            <FileCode className="h-3.5 w-3.5 text-ag-primary shrink-0" />
+                          )}
+                          <div className="min-w-0">
+                            <div className="font-mono text-xs font-semibold text-ag-textPrimary truncate">
+                              {item.name}
+                            </div>
+                            <div className="font-mono text-[10.5px] text-ag-textMuted truncate">
+                              {item.path}
+                            </div>
+                          </div>
+                        </div>
+                        <span className="shrink-0 rounded-md border border-ag-border bg-ag-sidebar px-1.5 py-0.5 font-mono text-[10px] text-ag-textMuted">
+                          {item.type === 'directory' ? 'Dir' : 'File'}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {/* Slash Command Palette */}
             {isSlashPaletteOpen && (
               <div
                 role="listbox"
                 aria-label="Slash 指令選單"
                 data-testid="slash-command-palette"
-                className="absolute bottom-full left-0 mb-2 w-80 max-w-full rounded-2xl border border-ag-border bg-ag-panel p-1.5 shadow-card z-30 backdrop-blur-md"
+                className="absolute bottom-full left-0 mb-2 w-96 max-w-full rounded-2xl border border-ag-border bg-ag-panel p-1.5 shadow-card z-30 backdrop-blur-md"
               >
-                <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-ag-textMuted border-b border-ag-border/60 mb-1">
-                  Slash 指令
+                <div className="flex items-center justify-between px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-ag-textMuted border-b border-ag-border/60 mb-1">
+                  <span>Slash 指令與技能</span>
+                  <span className="font-mono text-[10px] text-ag-textMuted">↑↓ 選擇 • Tab / Enter</span>
                 </div>
-                {matchingSlashCommands.map((cmd) => (
-                  <button
-                    key={cmd.command}
-                    type="button"
-                    role="option"
-                    aria-selected="true"
-                    onClick={() => handleSelectSlashCommand(cmd.insertText)}
-                    className="w-full flex items-center justify-between gap-3 rounded-xl px-2.5 py-2 text-left hover:bg-ag-primaryLight/70 bg-ag-primaryLight/40 border border-ag-primary/25 transition-colors cursor-pointer"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <Users className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
-                      <div className="min-w-0">
-                        <div className="font-mono text-xs font-semibold text-ag-primary">
-                          {cmd.command}
+                <div className="max-h-64 overflow-y-auto space-y-1 custom-scrollbar">
+                  {matchingSlashCommands.map((cmd, idx) => {
+                    const isSelected = idx === slashActiveIndex;
+                    return (
+                      <button
+                        key={cmd.id}
+                        type="button"
+                        role="option"
+                        aria-selected={isSelected}
+                        onClick={cmd.onSelect}
+                        onMouseEnter={() => setSlashActiveIndex(idx)}
+                        className={`w-full flex items-center justify-between gap-3 rounded-xl px-2.5 py-2 text-left transition-colors cursor-pointer border ${
+                          isSelected
+                            ? 'bg-ag-primaryLight/60 border-ag-primary/30'
+                            : 'border-transparent hover:bg-ag-primaryLight/40'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          {cmd.icon}
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-mono text-xs font-semibold text-ag-primary">
+                                {cmd.command}
+                              </span>
+                              {cmd.badge && (
+                                <span className="rounded-md bg-ag-primaryLight px-1.5 py-0.2 text-[9.5px] font-semibold text-ag-primary border border-ag-primary/20">
+                                  {cmd.badge}
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-ag-textSecondary truncate">
+                              {cmd.description}
+                            </div>
+                          </div>
                         </div>
-                        <div className="text-[11px] text-ag-textSecondary truncate">
-                          {cmd.description}
+                        <span className="shrink-0 rounded-md border border-ag-border bg-ag-sidebar px-1.5 py-0.5 font-mono text-[10px] text-ag-textMuted">
+                          Tab / Enter
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Follow-up Message Queue Panel */}
+            {sessionQueue.length > 0 && (
+              <div
+                data-testid="followup-queue-panel"
+                className="mb-2 rounded-xl border border-ag-primary/30 bg-ag-primaryLight/40 p-2 text-xs space-y-1.5"
+              >
+                <div className="flex items-center justify-between px-1">
+                  <span className="inline-flex items-center space-x-1.5 font-semibold text-ag-primary text-[11px]">
+                    <ListOrdered className="h-3.5 w-3.5" />
+                    <span>後續排隊佇列 ({sessionQueue.length})</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => clearQueuedPrompts(currentSessionId)}
+                    className="text-[10.5px] text-ag-textMuted hover:text-rose-600 transition-colors cursor-pointer"
+                  >
+                    清空佇列
+                  </button>
+                </div>
+                <div className="space-y-1 max-h-36 overflow-y-auto custom-scrollbar">
+                  {sessionQueue.map((item, idx) => {
+                    const isEditingItem = editingQueueId === item.id;
+                    return (
+                      <div
+                        key={item.id}
+                        className="flex items-center justify-between gap-2 rounded-lg border border-ag-border bg-ag-panel px-2.5 py-1.5"
+                      >
+                        <span className="font-mono text-[10px] text-ag-textMuted shrink-0">
+                          #{idx + 1}
+                        </span>
+                        {isEditingItem ? (
+                          <div className="flex flex-1 items-center space-x-1.5 min-w-0">
+                            <input
+                              type="text"
+                              autoFocus
+                              value={editingQueueText}
+                              onChange={(e) => setEditingQueueText(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  if (editingQueueText.trim()) {
+                                    updateQueuedPrompt(currentSessionId, item.id, editingQueueText.trim());
+                                  }
+                                  setEditingQueueId(null);
+                                } else if (e.key === 'Escape') {
+                                  e.preventDefault();
+                                  setEditingQueueId(null);
+                                }
+                              }}
+                              className="flex-1 rounded border border-ag-primary bg-ag-bg px-2 py-0.5 text-xs text-ag-textPrimary outline-none"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (editingQueueText.trim()) {
+                                  updateQueuedPrompt(currentSessionId, item.id, editingQueueText.trim());
+                                }
+                                setEditingQueueId(null);
+                              }}
+                              aria-label="儲存排隊訊息"
+                              className="p-0.5 text-emerald-600 hover:text-emerald-500 cursor-pointer"
+                            >
+                              <Check className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="flex-1 truncate text-ag-textPrimary" title={item.prompt}>
+                            {item.prompt || `(附件 ${item.attachments?.length || 0} 個)`}
+                          </span>
+                        )}
+                        <div className="flex items-center space-x-1 shrink-0">
+                          {!isEditingItem && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingQueueId(item.id);
+                                setEditingQueueText(item.prompt);
+                              }}
+                              aria-label="編輯排隊訊息"
+                              title="編輯排隊訊息"
+                              className="p-0.5 text-ag-textMuted hover:text-ag-primary transition-colors cursor-pointer"
+                            >
+                              <Edit2 className="h-3 w-3" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => removeQueuedPrompt(currentSessionId, item.id)}
+                            aria-label="移除排隊項目"
+                            title="移除排隊項目"
+                            className="p-0.5 text-ag-textMuted hover:text-rose-500 transition-colors cursor-pointer"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
                         </div>
                       </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Referenced Context Files Chips */}
+            {referencedFiles.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pb-2 mb-1 border-b border-ag-border/50">
+                {referencedFiles.map((filePath) => {
+                  const fileName = filePath.split('/').pop() || filePath;
+                  return (
+                    <div
+                      key={filePath}
+                      data-testid="referenced-file-chip"
+                      title={filePath}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-ag-primary/30 bg-ag-primaryLight/60 px-2 py-0.5 text-[11px] text-ag-primary font-mono max-w-[240px]"
+                    >
+                      <FileCode className="h-3 w-3 shrink-0" />
+                      <span className="truncate font-medium" title={filePath}>
+                        @{fileName}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => removeReferencedFile(filePath)}
+                        aria-label={`移除參照檔案 ${filePath}`}
+                        title="移除參照檔案"
+                        className="rounded-full p-0.5 hover:bg-ag-primary/20 text-ag-primary/80 hover:text-ag-primary transition-colors cursor-pointer"
+                      >
+                        <X className="h-2.5 w-2.5" />
+                      </button>
                     </div>
-                    <span className="shrink-0 rounded-md border border-ag-border bg-ag-sidebar px-1.5 py-0.5 font-mono text-[10px] text-ag-textMuted">
-                      Tab / Enter
-                    </span>
-                  </button>
-                ))}
+                  );
+                })}
               </div>
             )}
 
@@ -1040,17 +1566,24 @@ export const ChatPanel: React.FC = () => {
               value={inputPrompt}
               onChange={(e) => {
                 setSlashDismissed(false);
+                setAtDismissed(false);
                 setInputPrompt(e.target.value);
+                setCursorPos(e.target.selectionStart ?? e.target.value.length);
+              }}
+              onClick={(e) => {
+                setCursorPos(e.currentTarget.selectionStart ?? e.currentTarget.value.length);
+              }}
+              onKeyUp={(e) => {
+                setCursorPos(e.currentTarget.selectionStart ?? e.currentTarget.value.length);
               }}
               onKeyDown={handleKeyDown}
               onPaste={handlePaste}
               placeholder={
                 isBusy
-                  ? 'Agent 正在推理或執行工具中...'
-                  : '輸入指令、代碼重構要求或問題 (可貼上剪貼簿圖片，Enter 發送，Shift+Enter 換行)...'
+                  ? 'Agent 執行中 — 輸入後續指示可加入排隊佇列 (Enter 加入佇列，Shift+Enter 換行)...'
+                  : '輸入指令、代碼重構要求或問題 (輸入 @ 參照檔案、/ 呼叫指令，Enter 發送，Shift+Enter 換行)...'
               }
-              disabled={isBusy}
-              className="w-full resize-none bg-transparent p-2 text-sm text-ag-textPrimary placeholder-slate-400 outline-none disabled:opacity-40 font-sans leading-relaxed"
+              className="w-full resize-none bg-transparent p-2 text-sm text-ag-textPrimary placeholder-slate-400 outline-none font-sans leading-relaxed"
             />
 
             <div className="flex items-center justify-between pt-2 border-t border-ag-border/60 gap-3">
@@ -1160,18 +1693,28 @@ export const ChatPanel: React.FC = () => {
                 <BranchDropdown disabled={isBusy} />
 
                 {isBusy ? (
-                  <button
-                    type="button"
-                    onClick={cancelTask}
-                    className="flex items-center space-x-1.5 rounded-xl border border-rose-300 bg-rose-50 px-4 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 transition-all shadow-soft cursor-pointer"
-                  >
-                    <Square className="h-3 w-3 fill-rose-500 text-rose-500" />
-                    <span>停止</span>
-                  </button>
+                  <>
+                    <button
+                      type="submit"
+                      disabled={!inputPrompt.trim() && attachments.length === 0 && referencedFiles.length === 0}
+                      className="flex items-center space-x-1.5 rounded-xl bg-ag-primary px-3 py-2 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed shadow-soft transition-all cursor-pointer"
+                    >
+                      <ListOrdered className="h-3.5 w-3.5" />
+                      <span>加入佇列</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={cancelTask}
+                      className="flex items-center space-x-1.5 rounded-xl border border-rose-300 bg-rose-50 px-4 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 transition-all shadow-soft cursor-pointer"
+                    >
+                      <Square className="h-3 w-3 fill-rose-500 text-rose-500" />
+                      <span>停止</span>
+                    </button>
+                  </>
                 ) : (
                   <button
                     type="submit"
-                    disabled={!inputPrompt.trim() && attachments.length === 0}
+                    disabled={!inputPrompt.trim() && attachments.length === 0 && referencedFiles.length === 0}
                     className="flex items-center space-x-2 rounded-xl bg-ag-primary px-5 py-2 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed shadow-soft transition-all duration-150 active:scale-98 cursor-pointer"
                   >
                     <span>發送</span>

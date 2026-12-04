@@ -353,4 +353,315 @@ describe('GitCheckpointService & Worktree Unit Tests', () => {
     // Clean up created branch
     await execFileAsync('git', ['branch', '-D', newBranch], { cwd: gitRepoDir });
   });
+
+  it('preserves worktree and aborts cleanly when mergeWorktree hits add, commit, or merge conflict failures', async () => {
+    // 1. Add failure keeps worktree and branch
+    const sessAddFail = 'session_wt_add_fail';
+    const wtAddFail = await service.createWorktree(gitRepoDir, sessAddFail);
+    await fs.writeFile(path.join(wtAddFail.worktreePath, 'add_fail.txt'), 'change', 'utf-8');
+
+    const origRunGit = service.runGit.bind(service);
+    const spyAddFail = vi.spyOn(service, 'runGit').mockImplementation(async (args, cwd, timeout) => {
+      if (args[0] === 'add' && cwd === wtAddFail.worktreePath) {
+        return { stdout: '', stderr: 'fatal: add failed', exitCode: 128 };
+      }
+      return origRunGit(args, cwd, timeout);
+    });
+
+    const addFailRes = await service.mergeWorktree(gitRepoDir, sessAddFail);
+    spyAddFail.mockRestore();
+    expect(addFailRes.success).toBe(false);
+    expect(addFailRes.message).toContain('暫存 Worktree 變更失敗');
+    expect(service.getActiveWorktree(sessAddFail)).not.toBeNull();
+    await service.discardWorktree(gitRepoDir, sessAddFail);
+
+    // 2. Commit failure (non-"nothing to commit") keeps worktree and branch
+    const sessCommitFail = 'session_wt_commit_fail';
+    const wtCommitFail = await service.createWorktree(gitRepoDir, sessCommitFail);
+    await fs.writeFile(path.join(wtCommitFail.worktreePath, 'commit_fail.txt'), 'change', 'utf-8');
+
+    const spyCommitFail = vi
+      .spyOn(service, 'runGit')
+      .mockImplementation(async (args, cwd, timeout) => {
+        if (args[0] === 'commit' && cwd === wtCommitFail.worktreePath) {
+          return { stdout: '', stderr: 'error: pre-commit hook failed', exitCode: 1 };
+        }
+        return origRunGit(args, cwd, timeout);
+      });
+
+    const commitFailRes = await service.mergeWorktree(gitRepoDir, sessCommitFail);
+    spyCommitFail.mockRestore();
+    expect(commitFailRes.success).toBe(false);
+    expect(commitFailRes.message).toContain('提交 Worktree 變更失敗');
+    expect(service.getActiveWorktree(sessCommitFail)).not.toBeNull();
+    await service.discardWorktree(gitRepoDir, sessCommitFail);
+
+    // 3. Real merge conflict aborts merge in main repo and preserves worktree & branch
+    const sessConflict = 'session_wt_conflict';
+    const wtConflict = await service.createWorktree(gitRepoDir, sessConflict);
+
+    // Modify hello.txt differently in worktree and main workspace
+    await fs.writeFile(path.join(wtConflict.worktreePath, 'hello.txt'), 'worktree change', 'utf-8');
+    await fs.writeFile(path.join(gitRepoDir, 'hello.txt'), 'main branch change', 'utf-8');
+    await execFileAsync('git', ['add', 'hello.txt'], { cwd: gitRepoDir });
+    await execFileAsync('git', ['commit', '-m', 'main conflicting edit'], { cwd: gitRepoDir });
+
+    const conflictRes = await service.mergeWorktree(gitRepoDir, sessConflict);
+    expect(conflictRes.success).toBe(false);
+    expect(conflictRes.message).toContain('合併至主工作區失敗');
+
+    // Main repo must NOT remain in MERGING state (merge --abort ran)
+    const mergeHeadExists = await fs
+      .access(path.join(gitRepoDir, '.git', 'MERGE_HEAD'))
+      .then(() => true)
+      .catch(() => false);
+    expect(mergeHeadExists).toBe(false);
+    const mainStatusAfterConflict = await service.getStatus(gitRepoDir);
+    expect(mainStatusAfterConflict.isDirty).toBe(false);
+
+    // Worktree & branch must be preserved
+    expect(service.getActiveWorktree(sessConflict)).not.toBeNull();
+    const wtExists = await fs
+      .access(wtConflict.worktreePath)
+      .then(() => true)
+      .catch(() => false);
+    expect(wtExists).toBe(true);
+    const branchCheck = await execFileAsync('git', ['branch', '--list', wtConflict.branch], {
+      cwd: gitRepoDir,
+    });
+    expect(branchCheck.stdout).toContain(wtConflict.branch);
+
+    // Cleanup conflict worktree and restore hello.txt
+    await service.discardWorktree(gitRepoDir, sessConflict);
+    await fs.writeFile(path.join(gitRepoDir, 'hello.txt'), 'version 1', 'utf-8');
+    await execFileAsync('git', ['add', 'hello.txt'], { cwd: gitRepoDir });
+    await execFileAsync('git', ['commit', '-m', 'restore hello.txt'], { cwd: gitRepoDir });
+  }, 20000);
+
+  it('serializes concurrent mergeWorktree calls on the same workspaceRoot via mergeLocks', async () => {
+    const sess1 = 'session_wt_concurrent_1';
+    const sess2 = 'session_wt_concurrent_2';
+
+    const wt1 = await service.createWorktree(gitRepoDir, sess1);
+    const wt2 = await service.createWorktree(gitRepoDir, sess2);
+
+    await fs.writeFile(path.join(wt1.worktreePath, 'concurrent_1.txt'), 'from wt 1', 'utf-8');
+    await fs.writeFile(path.join(wt2.worktreePath, 'concurrent_2.txt'), 'from wt 2', 'utf-8');
+
+    const mergeOrder: string[] = [];
+    let activeMerges = 0;
+    let maxConcurrentMerges = 0;
+
+    const origRunGit = service.runGit.bind(service);
+    const spyMergeOrder = vi
+      .spyOn(service, 'runGit')
+      .mockImplementation(async (args, cwd, timeout) => {
+        if (args[0] === 'merge' && args[1] !== '--abort') {
+          activeMerges++;
+          maxConcurrentMerges = Math.max(maxConcurrentMerges, activeMerges);
+          mergeOrder.push(`start:${args[1]}`);
+          await new Promise((r) => setTimeout(r, 40));
+          const res = await origRunGit(args, cwd, timeout);
+          mergeOrder.push(`end:${args[1]}`);
+          activeMerges--;
+          return res;
+        }
+        return origRunGit(args, cwd, timeout);
+      });
+
+    const [res1, res2] = await Promise.all([
+      service.mergeWorktree(gitRepoDir, sess1),
+      service.mergeWorktree(gitRepoDir, sess2),
+    ]);
+    spyMergeOrder.mockRestore();
+
+    expect(res1.success).toBe(true);
+    expect(res2.success).toBe(true);
+    expect(maxConcurrentMerges).toBe(1);
+    expect(mergeOrder).toEqual([
+      `start:${wt1.branch}`,
+      `end:${wt1.branch}`,
+      `start:${wt2.branch}`,
+      `end:${wt2.branch}`,
+    ]);
+
+    expect(await fs.readFile(path.join(gitRepoDir, 'concurrent_1.txt'), 'utf-8')).toBe('from wt 1');
+    expect(await fs.readFile(path.join(gitRepoDir, 'concurrent_2.txt'), 'utf-8')).toBe('from wt 2');
+  }, 20000);
+
+  it('lists working tree changes, reads file diffs, reverts single files, and blocks path traversal', async () => {
+    // 1. Non-git directory returns isGitRepo: false
+    const nonGitChanges = await service.getWorkingTreeChanges(nonGitDir);
+    expect(nonGitChanges).toEqual({
+      isGitRepo: false,
+      files: [],
+      totalAdditions: 0,
+      totalDeletions: 0,
+    });
+
+    // 2. Clean repo returns empty files
+    const cleanChanges = await service.getWorkingTreeChanges(gitRepoDir);
+    expect(cleanChanges.isGitRepo).toBe(true);
+    expect(cleanChanges.files).toEqual([]);
+    expect(cleanChanges.totalAdditions).toBe(0);
+    expect(cleanChanges.totalDeletions).toBe(0);
+
+    // 3. Create modified, staged added, and untracked changes
+    // Note: modifying hello.txt first ensures line 1 of `git status --porcelain=v1` starts with a leading space (` M hello.txt`)
+    await fs.writeFile(path.join(gitRepoDir, 'hello.txt'), 'version 1\nline 2 added\n', 'utf-8');
+    await fs.writeFile(path.join(gitRepoDir, 'staged_new.ts'), 'export const x = 1;\nexport const y = 2;\n', 'utf-8');
+    await execFileAsync('git', ['add', 'staged_new.ts'], { cwd: gitRepoDir });
+    await fs.writeFile(path.join(gitRepoDir, 'untracked_note.txt'), 'note 1\nnote 2\nnote 3\n', 'utf-8');
+
+    const changes = await service.getWorkingTreeChanges(gitRepoDir);
+    expect(changes.isGitRepo).toBe(true);
+    expect(changes.files.length).toBe(3);
+
+    const helloItem = changes.files.find((f) => f.path === 'hello.txt');
+    const stagedItem = changes.files.find((f) => f.path === 'staged_new.ts');
+    const untrackedItem = changes.files.find((f) => f.path === 'untracked_note.txt');
+
+    expect(helloItem).toBeDefined();
+    expect(helloItem?.status).toBe('modified');
+    expect(helloItem?.additions).toBeGreaterThanOrEqual(1);
+
+    expect(stagedItem).toBeDefined();
+    expect(stagedItem?.status).toBe('added');
+    expect(stagedItem?.additions).toBe(2);
+
+    expect(untrackedItem).toBeDefined();
+    expect(untrackedItem?.status).toBe('untracked');
+    expect(untrackedItem?.additions).toBe(3);
+    expect(untrackedItem?.deletions).toBe(0);
+
+    expect(changes.totalAdditions).toBe(
+      (helloItem?.additions ?? 0) + (stagedItem?.additions ?? 0) + (untrackedItem?.additions ?? 0),
+    );
+
+    // 4. getFileDiffContents for modified and untracked files
+    const modifiedDiff = await service.getFileDiffContents(gitRepoDir, 'hello.txt');
+    expect(modifiedDiff.path).toBe('hello.txt');
+    expect(modifiedDiff.originalContent).toBe('version 1');
+    expect(modifiedDiff.newContent).toBe('version 1\nline 2 added\n');
+    expect(modifiedDiff.isNewFile).toBeUndefined();
+
+    const untrackedDiff = await service.getFileDiffContents(gitRepoDir, 'untracked_note.txt');
+    expect(untrackedDiff.path).toBe('untracked_note.txt');
+    expect(untrackedDiff.originalContent).toBe('');
+    expect(untrackedDiff.newContent).toBe('note 1\nnote 2\nnote 3\n');
+    expect(untrackedDiff.isNewFile).toBe(true);
+
+    // 5. Path traversal rejection on getFileDiffContents and revertSingleFile
+    await expect(service.getFileDiffContents(gitRepoDir, '../outside.txt')).rejects.toThrow(
+      /Path traversal denied/i,
+    );
+    await expect(service.revertSingleFile(gitRepoDir, '../../etc/passwd')).rejects.toThrow(
+      /Path traversal denied/i,
+    );
+
+    // 6. Revert tracked modified file
+    const revertHello = await service.revertSingleFile(gitRepoDir, 'hello.txt');
+    expect(revertHello.success).toBe(true);
+    expect(revertHello.path).toBe('hello.txt');
+    expect(await fs.readFile(path.join(gitRepoDir, 'hello.txt'), 'utf-8')).toBe('version 1');
+
+    // 7. Revert staged new file
+    const revertStaged = await service.revertSingleFile(gitRepoDir, 'staged_new.ts');
+    expect(revertStaged.success).toBe(true);
+    await expect(fs.access(path.join(gitRepoDir, 'staged_new.ts'))).rejects.toThrow();
+
+    // 8. Revert untracked file (and idempotent when already deleted)
+    const revertUntracked = await service.revertSingleFile(gitRepoDir, 'untracked_note.txt');
+    expect(revertUntracked.success).toBe(true);
+    await expect(fs.access(path.join(gitRepoDir, 'untracked_note.txt'))).rejects.toThrow();
+    const revertMissing = await service.revertSingleFile(gitRepoDir, 'untracked_note.txt');
+    expect(revertMissing.success).toBe(true);
+
+    // 9. Deleted tracked file diff & revert
+    await fs.unlink(path.join(gitRepoDir, 'concurrent_1.txt'));
+    const deletedDiff = await service.getFileDiffContents(gitRepoDir, 'concurrent_1.txt');
+    expect(deletedDiff.originalContent).toBe('from wt 1');
+    expect(deletedDiff.newContent).toBe('');
+    expect(deletedDiff.isDeleted).toBe(true);
+
+    const revertDeleted = await service.revertSingleFile(gitRepoDir, 'concurrent_1.txt');
+    expect(revertDeleted.success).toBe(true);
+    expect(await fs.readFile(path.join(gitRepoDir, 'concurrent_1.txt'), 'utf-8')).toBe('from wt 1');
+
+    // 10. Verify AgentCoreEngine delegation methods
+    const engine = new AgentCoreEngine({
+      workspaceRoot: gitRepoDir,
+      gitCheckpointEnabled: false,
+    });
+    await fs.writeFile(path.join(gitRepoDir, 'engine_probe.txt'), 'probe', 'utf-8');
+    const engineChanges = await engine.getWorkingTreeChanges();
+    expect(engineChanges.files.some((f) => f.path === 'engine_probe.txt')).toBe(true);
+    const engineDiff = await engine.getFileDiffContents('engine_probe.txt');
+    expect(engineDiff.newContent).toBe('probe');
+    const engineRevert = await engine.revertSingleFile('engine_probe.txt');
+    expect(engineRevert.success).toBe(true);
+    await engine.dispose();
+  });
+
+  it('handles non-ASCII / Chinese filenames cleanly in getWorkingTreeChanges, getFileDiffContents, and revertSingleFile', async () => {
+    const trackedChineseFile = '設計文件.md';
+    const untrackedChineseFile = '未追蹤筆記.md';
+
+    // Commit trackedChineseFile first so both `status` and `diff --numstat HEAD` are exercised
+    await fs.writeFile(path.join(gitRepoDir, trackedChineseFile), '# 初始設計\n第一行\n', 'utf-8');
+    await execFileAsync('git', ['add', trackedChineseFile], { cwd: gitRepoDir });
+    await execFileAsync('git', ['commit', '-m', 'Add Chinese filename'], { cwd: gitRepoDir });
+
+    // Modify tracked file and create untracked Chinese file
+    await fs.writeFile(
+      path.join(gitRepoDir, trackedChineseFile),
+      '# 初始設計\n第一行\n新增第二行\n',
+      'utf-8',
+    );
+    await fs.writeFile(path.join(gitRepoDir, untrackedChineseFile), '筆記一\n筆記二\n', 'utf-8');
+
+    const changes = await service.getWorkingTreeChanges(gitRepoDir);
+    expect(changes.isGitRepo).toBe(true);
+    const trackedEntry = changes.files.find((f) => f.path === trackedChineseFile);
+    const untrackedEntry = changes.files.find((f) => f.path === untrackedChineseFile);
+
+    expect(trackedEntry).toBeDefined();
+    expect(trackedEntry?.status).toBe('modified');
+    expect(trackedEntry?.additions).toBe(1);
+
+    expect(untrackedEntry).toBeDefined();
+    expect(untrackedEntry?.status).toBe('untracked');
+    expect(untrackedEntry?.additions).toBe(2);
+
+    // Readable via getFileDiffContents
+    const trackedDiff = await service.getFileDiffContents(gitRepoDir, trackedChineseFile);
+    expect(trackedDiff.path).toBe(trackedChineseFile);
+    expect(trackedDiff.originalContent).toBe('# 初始設計\n第一行\n');
+    expect(trackedDiff.newContent).toBe('# 初始設計\n第一行\n新增第二行\n');
+
+    const untrackedDiff = await service.getFileDiffContents(gitRepoDir, untrackedChineseFile);
+    expect(untrackedDiff.path).toBe(untrackedChineseFile);
+    expect(untrackedDiff.originalContent).toBe('');
+    expect(untrackedDiff.newContent).toBe('筆記一\n筆記二\n');
+    expect(untrackedDiff.isNewFile).toBe(true);
+
+    // Revertable via revertSingleFile
+    const revertTracked = await service.revertSingleFile(gitRepoDir, trackedChineseFile);
+    expect(revertTracked.success).toBe(true);
+    const revertedTrackedContent = await fs.readFile(
+      path.join(gitRepoDir, trackedChineseFile),
+      'utf-8',
+    );
+    expect(revertedTrackedContent.replace(/\r\n/g, '\n')).toBe('# 初始設計\n第一行\n');
+
+    const revertUntracked = await service.revertSingleFile(gitRepoDir, untrackedChineseFile);
+    expect(revertUntracked.success).toBe(true);
+    await expect(fs.access(path.join(gitRepoDir, untrackedChineseFile))).rejects.toThrow();
+
+    // Clean up committed test file
+    await execFileAsync('git', ['rm', trackedChineseFile], { cwd: gitRepoDir });
+    await execFileAsync('git', ['commit', '-m', 'Cleanup Chinese filename test'], {
+      cwd: gitRepoDir,
+    });
+  });
 });

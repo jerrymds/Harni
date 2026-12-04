@@ -34,10 +34,10 @@ export type LLMProviderProtocol =
  * Built-in LLM Provider identifiers
  */
 export type BuiltinLLMProviderType =
-  | 'cline'
   | 'anthropic'
   | 'openai'
   | 'antigravity'
+  | 'gemini'
   | 'ollama'
   | 'openrouter'
   | 'opencode'
@@ -325,6 +325,7 @@ export interface ChatSession {
   pendingApproval?: ToolCallRequest | null;
   pendingQuestion?: QuestionPrompt | null;
   tokenUsage?: TokenUsage;
+  pinned?: boolean;
 }
 
 export type SubagentModelTier = 'inherit' | 'fast' | 'reasoning';

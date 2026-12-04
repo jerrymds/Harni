@@ -4,23 +4,34 @@ import type { Router } from './router.js';
 import { sendJsonResponse } from '../utils/http.js';
 import { OpenAIAuthPage } from '../services/openaiAuthPage.js';
 
+const LOCAL_KEYLESS_PROVIDERS = new Set(['ollama', 'lmstudio', 'vllm']);
+
 export function registerModelRoutes(router: Router): void {
   router.get('/api/models', async ({ res, url, ctx }) => {
     try {
-      const provider = (url.searchParams.get('provider') || 'cline') as LLMProviderType;
+      const provider = (url.searchParams.get('provider') || 'antigravity') as LLMProviderType;
       const explicitApiKey = url.searchParams.get('apiKey');
+      const trimmedExplicitKey = explicitApiKey?.trim() || '';
       const dbKey = ctx.dbService.getApiKey(provider) || undefined;
+      const usingDbKey =
+        (provider !== 'custom' && Boolean(dbKey)) ||
+        (!trimmedExplicitKey && Boolean(dbKey));
       const apiKey =
         provider !== 'custom' && dbKey
           ? dbKey
-          : (explicitApiKey && explicitApiKey.trim() ? explicitApiKey.trim() : dbKey);
+          : (trimmedExplicitKey || dbKey);
 
       const explicitBaseURL = url.searchParams.get('baseURL');
       const dbBaseURL =
         ctx.dbService.getSetting(`base_url_${provider}`) ||
         (provider === 'custom' ? ctx.dbService.getSetting('custom_base_url') : null);
+      const allowExplicitBaseUrlOverride = !(
+        usingDbKey &&
+        provider !== 'custom' &&
+        !LOCAL_KEYLESS_PROVIDERS.has(provider)
+      );
       const baseURL =
-        explicitBaseURL && explicitBaseURL.trim()
+        allowExplicitBaseUrlOverride && explicitBaseURL && explicitBaseURL.trim()
           ? explicitBaseURL.trim()
           : (dbBaseURL || undefined);
 
@@ -53,8 +64,15 @@ export function registerModelRoutes(router: Router): void {
 
       sendJsonResponse(res, 200, { models });
     } catch (err: unknown) {
+      const statusCode =
+        typeof err === 'object' &&
+        err !== null &&
+        'statusCode' in err &&
+        typeof (err as { statusCode?: unknown }).statusCode === 'number'
+          ? (err as { statusCode: number }).statusCode
+          : 500;
       const errorMsg = err instanceof Error ? err.message : String(err);
-      sendJsonResponse(res, 500, { error: errorMsg, models: [] });
+      sendJsonResponse(res, statusCode, { error: errorMsg, models: [] });
     }
   });
 

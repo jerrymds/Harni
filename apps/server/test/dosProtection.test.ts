@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { EventEmitter } from 'node:events';
+import { WebSocket } from 'ws';
 import {
   createApp,
   readRequestBody,
@@ -87,5 +88,22 @@ describe('Request Body Length Limits & DoS / OOM Protection', () => {
     expect(oversizedRes.status).toBe(413);
     const oversizedJson = (await oversizedRes.json()) as any;
     expect(oversizedJson.code).toBe('PAYLOAD_TOO_LARGE');
+  });
+
+  it('enforces maxPayload limit on WebSocket messages', async () => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+    await new Promise<void>((resolve, reject) => {
+      ws.on('open', () => resolve());
+      ws.on('error', reject);
+    });
+
+    const closedPromise = new Promise<{ code: number }>((resolve) => {
+      ws.on('close', (code) => resolve({ code }));
+    });
+
+    // Server has maxBodySize = 1024; send a 2048-byte message
+    ws.send(JSON.stringify({ type: 'terminal:input', payload: { data: 'x'.repeat(2048) } }));
+    const { code } = await closedPromise;
+    expect(code).toBe(1009); // Message Too Big
   });
 });

@@ -32,6 +32,8 @@ interface InternalScheduleEntry extends ScheduleInfo {
 }
 
 const MAX_TIMEOUT_MS = 2_147_483_647; // 32-bit signed int max for setTimeout
+const MAX_DURATION_SECONDS = 31_536_000; // 365 days
+const STRICT_INT_REGEX = /^\d+$/;
 
 function parseCronField(field: string, min: number, max: number): Set<number> {
   const result = new Set<number>();
@@ -43,13 +45,17 @@ function parseCronField(field: string, min: number, max: number): Set<number> {
       throw new Error(`Invalid cron field: '${field}'`);
     }
 
-    const [rangePart, stepPart] = trimmed.split('/');
-    if (trimmed.split('/').length > 2) {
+    const slashSegments = trimmed.split('/');
+    if (slashSegments.length > 2) {
       throw new Error(`Invalid cron step syntax: '${trimmed}'`);
     }
+    const [rangePart, stepPart] = slashSegments;
 
     let step = 1;
     if (stepPart !== undefined) {
+      if (!STRICT_INT_REGEX.test(stepPart)) {
+        throw new Error(`Invalid cron step value: '${stepPart}'`);
+      }
       step = Number.parseInt(stepPart, 10);
       if (!Number.isInteger(step) || step <= 0) {
         throw new Error(`Invalid cron step value: '${stepPart}'`);
@@ -63,8 +69,12 @@ function parseCronField(field: string, min: number, max: number): Set<number> {
       start = min;
       end = max;
     } else if (rangePart.includes('-')) {
-      const [sStr, eStr] = rangePart.split('-');
-      if (rangePart.split('-').length !== 2) {
+      const rangeSegments = rangePart.split('-');
+      if (rangeSegments.length !== 2) {
+        throw new Error(`Invalid cron range: '${rangePart}'`);
+      }
+      const [sStr, eStr] = rangeSegments;
+      if (!STRICT_INT_REGEX.test(sStr) || !STRICT_INT_REGEX.test(eStr)) {
         throw new Error(`Invalid cron range: '${rangePart}'`);
       }
       start = Number.parseInt(sStr, 10);
@@ -73,6 +83,9 @@ function parseCronField(field: string, min: number, max: number): Set<number> {
         throw new Error(`Cron range out of bounds [${min}-${max}]: '${rangePart}'`);
       }
     } else {
+      if (!STRICT_INT_REGEX.test(rangePart)) {
+        throw new Error(`Invalid cron value: '${rangePart}'`);
+      }
       const single = Number.parseInt(rangePart, 10);
       if (!Number.isInteger(single) || single < min || single > max) {
         throw new Error(`Cron value out of bounds [${min}-${max}]: '${rangePart}'`);
@@ -168,6 +181,11 @@ export class SchedulerService extends EventEmitter {
   public createTimer(params: CreateTimerParams): ScheduleInfo {
     if (!Number.isFinite(params.durationSeconds) || params.durationSeconds <= 0) {
       throw new Error(`durationSeconds must be a positive number, got ${params.durationSeconds}`);
+    }
+    if (params.durationSeconds > MAX_DURATION_SECONDS) {
+      throw new Error(
+        `durationSeconds exceeds maximum allowed duration (${MAX_DURATION_SECONDS}s), got ${params.durationSeconds}`,
+      );
     }
     if (!params.prompt || !params.prompt.trim()) {
       throw new Error('prompt is required for schedule');
@@ -335,6 +353,17 @@ export class SchedulerService extends EventEmitter {
     return count;
   }
 
+  public cancelAllSchedules(includeDaemon = true): number {
+    let count = 0;
+    for (const entry of Array.from(this.entries.values())) {
+      if (!includeDaemon && entry.isDaemon) continue;
+      if (this.cancelSchedule(entry.id, 'All schedules cancelled')) {
+        count++;
+      }
+    }
+    return count;
+  }
+
   public dispose(): void {
     for (const entry of this.entries.values()) {
       if (entry.timerHandle) {
@@ -363,7 +392,8 @@ export class SchedulerService extends EventEmitter {
       if (reachedMax) {
         this.entries.delete(current.id);
       } else {
-        current.nextRunAt = getNextCronRunAt(current.parsedCron, Date.now());
+        const afterMs = Math.max(Date.now(), current.nextRunAt ?? 0);
+        current.nextRunAt = getNextCronRunAt(current.parsedCron, afterMs);
         this.armNextCronTick(current);
       }
 
@@ -392,7 +422,10 @@ export class SchedulerService extends EventEmitter {
     if (remainingMs > MAX_TIMEOUT_MS) {
       entry.timerHandle = setTimeout(() => {
         if (!this.entries.has(entry.id)) return;
-        this.scheduleWait(entry, remainingMs - MAX_TIMEOUT_MS, onReady);
+        const nextRemainingMs = entry.nextRunAt
+          ? Math.max(0, entry.nextRunAt - Date.now())
+          : remainingMs - MAX_TIMEOUT_MS;
+        this.scheduleWait(entry, nextRemainingMs, onReady);
       }, MAX_TIMEOUT_MS);
     } else {
       entry.timerHandle = setTimeout(onReady, Math.max(0, remainingMs));

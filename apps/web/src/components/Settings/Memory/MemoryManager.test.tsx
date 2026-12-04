@@ -66,6 +66,7 @@ const originalActions = {
   fetchMemorySettings: useAgentStore.getState().fetchMemorySettings,
   setMemoryLearningMode: useAgentStore.getState().setMemoryLearningMode,
   updateMemoryEmbeddingConfig: useAgentStore.getState().updateMemoryEmbeddingConfig,
+  updateMemoryReflectionModel: useAgentStore.getState().updateMemoryReflectionModel,
   reindexMemoryEmbeddings: useAgentStore.getState().reindexMemoryEmbeddings,
   checkMemoryStaleness: useAgentStore.getState().checkMemoryStaleness,
   verifyMemory: useAgentStore.getState().verifyMemory,
@@ -74,6 +75,7 @@ const originalActions = {
   dismissRecentLearnedMemories: useAgentStore.getState().dismissRecentLearnedMemories,
   searchMemoryEpisodes: useAgentStore.getState().searchMemoryEpisodes,
   clearMemoryEpisodes: useAgentStore.getState().clearMemoryEpisodes,
+  fetchModels: useAgentStore.getState().fetchModels,
 };
 
 const DEFAULT_EMBEDDING_CONFIG = {
@@ -87,6 +89,10 @@ const DEFAULT_EMBEDDING_CONFIG = {
 const initialFolders = useAgentStore.getState().folders;
 const initialActiveFolderId = useAgentStore.getState().activeFolderId;
 const initialWorkspaceInfo = useAgentStore.getState().workspaceInfo;
+const initialSelectedProvider = useAgentStore.getState().selectedProvider;
+const initialCustomProviders = useAgentStore.getState().customProviders;
+const initialCustomProviderName = useAgentStore.getState().customProviderName;
+const initialAvailableModels = useAgentStore.getState().availableModels;
 
 function getUrlString(input: RequestInfo | URL): string {
   if (typeof input === 'string') return input;
@@ -112,12 +118,17 @@ describe('MemoryManager', () => {
       memoryLearningMode: 'auto',
       isSavingMemorySettings: false,
       memoryEmbeddingConfig: { ...DEFAULT_EMBEDDING_CONFIG },
+      memoryReflectionModel: {},
       isCheckingStaleness: false,
       isReindexingEmbeddings: false,
       lastStalenessReport: null,
       recentLearnedMemories: [],
       memoryEpisodes: [],
       isSearchingEpisodes: false,
+      selectedProvider: 'cline',
+      customProviders: [],
+      customProviderName: '',
+      availableModels: {},
       folders: [
         {
           id: 'folder_repo',
@@ -142,12 +153,17 @@ describe('MemoryManager', () => {
       memoryLearningMode: 'auto',
       isSavingMemorySettings: false,
       memoryEmbeddingConfig: { ...DEFAULT_EMBEDDING_CONFIG },
+      memoryReflectionModel: {},
       isCheckingStaleness: false,
       isReindexingEmbeddings: false,
       lastStalenessReport: null,
       recentLearnedMemories: [],
       memoryEpisodes: [],
       isSearchingEpisodes: false,
+      selectedProvider: initialSelectedProvider,
+      customProviders: initialCustomProviders,
+      customProviderName: initialCustomProviderName,
+      availableModels: initialAvailableModels,
       folders: initialFolders,
       activeFolderId: initialActiveFolderId,
       workspaceInfo: initialWorkspaceInfo,
@@ -966,5 +982,174 @@ describe('MemoryManager', () => {
     );
     expect(episodeCall).toBeDefined();
     expect(getUrlString(episodeCall![0])).toContain('q=busy_timeout');
+  });
+
+  it('configures Auto-Reflection Model, excludes antigravity, and shows Antigravity notice when applicable', async () => {
+    useAgentStore.setState({
+      selectedProvider: 'antigravity',
+      availableModels: {
+        openai: [
+          { id: 'gpt-4o', name: 'GPT-4o' },
+          { id: 'gpt-4o-mini', name: 'GPT-4o mini' },
+        ],
+      },
+    });
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (isMemorySettingsUrl(input)) {
+        if (init?.method === 'POST') {
+          const body = JSON.parse(String(init.body)) as {
+            reflectionModel?: { provider?: string; model?: string };
+          };
+          return new Response(
+            JSON.stringify({
+              success: true,
+              learningMode: 'auto',
+              reflectionModel: body.reflectionModel ?? {},
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            learningMode: 'auto',
+            reflectionModel: {},
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify(MOCK_LIST_RESPONSE), { status: 200 });
+    });
+
+    render(<MemoryManager />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Always use ESM .js extensions')).toBeInTheDocument();
+    });
+
+    expect(
+      screen.getByText(
+        '目前對話使用 Antigravity ACP，無法直接執行 LLM 自動反思；請選擇其他供應商模型以啟用完整自動反思。',
+      ),
+    ).toBeInTheDocument();
+
+    const providerSelect = screen.getByLabelText('自動反思模型供應商') as HTMLSelectElement;
+    const optionValues = Array.from(providerSelect.options).map((o) => o.value);
+    expect(optionValues).not.toContain('antigravity');
+    expect(optionValues).toContain('openai');
+
+    fireEvent.change(providerSelect, { target: { value: 'openai' } });
+
+    const modelTrigger = screen.getByLabelText('自動反思模型');
+    expect(modelTrigger).toHaveTextContent('GPT-4o (gpt-4o)');
+
+    fireEvent.click(modelTrigger);
+    const searchInput = screen.getByLabelText('搜尋模型');
+    fireEvent.change(searchInput, { target: { value: 'mini' } });
+
+    const miniOption = screen.getByRole('option', { name: /GPT-4o mini/ });
+    fireEvent.click(miniOption);
+    expect(modelTrigger).toHaveTextContent('GPT-4o mini (gpt-4o-mini)');
+
+    fireEvent.click(screen.getByRole('button', { name: '儲存反思模型' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('已儲存反思模型設定')).toBeInTheDocument();
+    });
+
+    const postCall = fetchSpy.mock.calls.find(
+      ([input, init]) => isMemorySettingsUrl(input) && init?.method === 'POST',
+    );
+    expect(postCall).toBeDefined();
+    expect(JSON.parse(String(postCall![1]?.body))).toEqual({
+      reflectionModel: { provider: 'openai', model: 'gpt-4o-mini' },
+    });
+
+    expect(
+      screen.queryByText(
+        '目前對話使用 Antigravity ACP，無法直接執行 LLM 自動反思；請選擇其他供應商模型以啟用完整自動反思。',
+      ),
+    ).not.toBeInTheDocument();
+  });
+
+  it('filters Auto-Reflection Model options by search query and supports selecting a custom model ID', async () => {
+    useAgentStore.setState({
+      selectedProvider: 'openai',
+      availableModels: {
+        ollama: [
+          { id: 'llama3.3', name: 'Llama 3.3' },
+          { id: 'qwen2.5:7b-instruct', name: 'Qwen 2.5 7B Instruct' },
+        ],
+      },
+    });
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (isMemorySettingsUrl(input)) {
+        if (init?.method === 'POST') {
+          const body = JSON.parse(String(init.body)) as {
+            reflectionModel?: { provider?: string; model?: string };
+          };
+          return new Response(
+            JSON.stringify({
+              success: true,
+              learningMode: 'auto',
+              reflectionModel: body.reflectionModel ?? {},
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            learningMode: 'auto',
+            reflectionModel: {},
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify(MOCK_LIST_RESPONSE), { status: 200 });
+    });
+
+    render(<MemoryManager />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Always use ESM .js extensions')).toBeInTheDocument();
+    });
+
+    const providerSelect = screen.getByLabelText('自動反思模型供應商') as HTMLSelectElement;
+    fireEvent.change(providerSelect, { target: { value: 'ollama' } });
+
+    const modelTrigger = screen.getByLabelText('自動反思模型');
+    fireEvent.click(modelTrigger);
+
+    const searchInput = screen.getByLabelText('搜尋模型');
+    fireEvent.change(searchInput, { target: { value: 'qwen' } });
+
+    const listbox = screen.getByRole('listbox');
+    expect(within(listbox).getByText('qwen2.5:7b-instruct')).toBeInTheDocument();
+    expect(within(listbox).queryByText('llama3.3')).not.toBeInTheDocument();
+
+    fireEvent.change(searchInput, { target: { value: 'deepseek-r1:8b' } });
+
+    const customOption = within(listbox).getByRole('option', {
+      name: '使用自訂模型 ID：「deepseek-r1:8b」',
+    });
+    expect(customOption).toBeInTheDocument();
+    fireEvent.click(customOption);
+
+    expect(modelTrigger).toHaveTextContent('deepseek-r1:8b');
+
+    fireEvent.click(screen.getByRole('button', { name: '儲存反思模型' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('已儲存反思模型設定')).toBeInTheDocument();
+    });
+
+    const postCall = fetchSpy.mock.calls.find(
+      ([input, init]) => isMemorySettingsUrl(input) && init?.method === 'POST',
+    );
+    expect(postCall).toBeDefined();
+    expect(JSON.parse(String(postCall![1]?.body))).toEqual({
+      reflectionModel: { provider: 'ollama', model: 'deepseek-r1:8b' },
+    });
   });
 });

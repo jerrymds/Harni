@@ -12,6 +12,17 @@ export interface ParsedSubagentRule {
   timeoutMs?: number;
 }
 
+const WRITE_TOOL_NAMES = new Set([
+  'write_file',
+  'edit_file',
+  'write_to_file',
+  'replace_file_content',
+]);
+
+function hasWriteTools(allowedTools: string[]): boolean {
+  return allowedTools.some((tool) => WRITE_TOOL_NAMES.has(tool.trim().toLowerCase()));
+}
+
 export class HarnirulesParser {
   /**
    * Parse markdown content from .harnirules or sub-agent.md to extract subagent roles and models.
@@ -206,6 +217,7 @@ export class HarnirulesParser {
         if (rule.role) existing.role = rule.role;
         if (rule.allowedTools && rule.allowedTools.length > 0) {
           existing.allowedTools = rule.allowedTools;
+          existing.enableWriteTools = hasWriteTools(rule.allowedTools);
         }
         if (rule.systemPrompt && !existing.systemPrompt.includes(rule.systemPrompt)) {
           existing.systemPrompt = `${existing.systemPrompt}\n\n[Project Custom Instructions (.harnirules)]:\n${rule.systemPrompt}`;
@@ -225,7 +237,7 @@ export class HarnirulesParser {
           modelTier: rule.modelTier,
           allowedTools: rule.allowedTools,
           enableWriteTools: rule.allowedTools
-            ? rule.allowedTools.includes('write_to_file') || rule.allowedTools.includes('replace_file_content')
+            ? hasWriteTools(rule.allowedTools)
             : true,
           maxTurns: rule.maxTurns || 15,
           maxTokensBudget: rule.maxTokensBudget,

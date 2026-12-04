@@ -3,6 +3,21 @@ import type { Router } from './router.js';
 import { readJsonBody, sendJsonError, sendJsonResponse } from '../utils/http.js';
 import { assertValidFolderPath } from '../utils/workspaceSecurity.js';
 
+function validateFolderPathInRecord(
+  folder: unknown,
+  ctx: { workspaceRoot: string; configuredAllowedRoots?: string[] },
+): void {
+  if (folder && typeof folder === 'object' && 'path' in folder) {
+    const record = folder as { path?: unknown };
+    if (typeof record.path === 'string' && record.path.trim()) {
+      record.path = assertValidFolderPath(record.path.trim(), {
+        defaultWorkspaceRoot: ctx.workspaceRoot,
+        configuredAllowedRoots: ctx.configuredAllowedRoots,
+      });
+    }
+  }
+}
+
 export function registerDbRoutes(router: Router): void {
   // --- SQLite Database REST Endpoints ---
 
@@ -113,24 +128,13 @@ export function registerDbRoutes(router: Router): void {
   router.post('/api/db/folders', async ({ req, res, ctx }) => {
     try {
       const body = await readJsonBody<WorkspaceFolder | WorkspaceFolder[]>(req, ctx.readBodyOpts);
-      const validateFolder = (folder: unknown) => {
-        if (folder && typeof folder === 'object' && 'path' in folder) {
-          const record = folder as { path?: unknown };
-          if (typeof record.path === 'string' && record.path.trim()) {
-            record.path = assertValidFolderPath(record.path.trim(), {
-              defaultWorkspaceRoot: ctx.workspaceRoot,
-              configuredAllowedRoots: ctx.configuredAllowedRoots,
-            });
-          }
-        }
-      };
       if (Array.isArray(body)) {
         for (const folder of body) {
-          validateFolder(folder);
+          validateFolderPathInRecord(folder, ctx);
         }
         ctx.dbService.saveFolders(body);
       } else if (body && typeof body === 'object' && 'id' in body && body.id) {
-        validateFolder(body);
+        validateFolderPathInRecord(body, ctx);
         ctx.dbService.saveFolder(body);
       }
       sendJsonResponse(res, 200, { success: true });
@@ -215,6 +219,11 @@ export function registerDbRoutes(router: Router): void {
         sessions?: ChatSession[];
         settings?: Record<string, string>;
       }>(req, ctx.readBodyOpts);
+      if (Array.isArray(body?.folders)) {
+        for (const folder of body.folders) {
+          validateFolderPathInRecord(folder, ctx);
+        }
+      }
       const result = ctx.dbService.importLegacyData(body || {});
       sendJsonResponse(res, 200, { success: true, ...result });
     } catch (err: unknown) {

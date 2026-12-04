@@ -107,7 +107,15 @@ export class SwarmWaitTool extends BaseTool<SwarmWaitToolParams> {
 
     const callerName = member?.name || context.agentAlias || 'coordinator';
     const callerSubagentId = member?.subagentId || (context.agentAlias ? context.taskId : undefined);
-    const subscribedList = Array.from(new Set(['main', ...(member?.channels ?? [])]));
+    const coordinatorChannels = !context.agentAlias
+      ? board
+          .listChannels(sessionId)
+          .filter((c) => c.members.some((m) => m.toLowerCase() === 'coordinator'))
+          .map((c) => c.name)
+      : [];
+    const subscribedList = Array.from(
+      new Set(['main', ...(member?.channels ?? coordinatorChannels)]),
+    );
     const subscribedSet = new Set(subscribedList.map((c) => c.toLowerCase()));
 
     const candidates = board.getMessages(sessionId, { sinceSeq: since });
@@ -122,6 +130,8 @@ export class SwarmWaitTool extends BaseTool<SwarmWaitToolParams> {
           waitMentionsOnly: undefined,
           waitReason: undefined,
         });
+      } else if (!context.agentAlias) {
+        board.clearCoordinatorWaitState(sessionId);
       }
       const headSeq = board.getBoardState(sessionId).headSeq;
       return {
@@ -139,6 +149,8 @@ export class SwarmWaitTool extends BaseTool<SwarmWaitToolParams> {
       };
     }
 
+    const headSeq = board.getBoardState(sessionId).headSeq;
+
     if (member) {
       board.updateMemberWaitState(sessionId, member.subagentId, {
         waitingSinceSeq: since,
@@ -151,9 +163,14 @@ export class SwarmWaitTool extends BaseTool<SwarmWaitToolParams> {
         waitMentionsOnly: mentionsOnly,
         waitReason: params.reason,
       });
+    } else if (!context.agentAlias) {
+      board.setCoordinatorWaitState(sessionId, {
+        waitingSinceSeq: headSeq,
+        mentionsOnly: Boolean(mentionsOnly),
+        channels: subscribedList,
+      });
     }
 
-    const headSeq = board.getBoardState(sessionId).headSeq;
     return {
       toolCallId: '',
       output: JSON.stringify(

@@ -9,6 +9,7 @@ import type {
   MemoryListResponse,
   MemoryPromoteResult,
   MemoryPromoteTarget,
+  MemoryReflectionModelConfig,
   MemorySettingsResponse,
   MemoryStalenessReport,
   MemoryStats,
@@ -116,6 +117,7 @@ export const createMemorySlice: StateCreator<AgentStoreState, [], [], MemorySlic
   memoryLearningMode: 'auto',
   isSavingMemorySettings: false,
   memoryEmbeddingConfig: { ...INITIAL_EMBEDDING_CONFIG },
+  memoryReflectionModel: {},
   isCheckingStaleness: false,
   isReindexingEmbeddings: false,
   lastStalenessReport: null,
@@ -220,6 +222,7 @@ export const createMemorySlice: StateCreator<AgentStoreState, [], [], MemorySlic
           : [created, ...state.memories];
         return {
           memories: nextMemories,
+          memoryTotal: existing ? state.memoryTotal : state.memoryTotal + 1,
           memoryStats: adjustStatsForUpsert(state.memoryStats, created, existing),
           memoryError: null,
         };
@@ -290,6 +293,7 @@ export const createMemorySlice: StateCreator<AgentStoreState, [], [], MemorySlic
         const existing = state.memories.find((m) => m.id === id);
         return {
           memories: state.memories.filter((m) => m.id !== id),
+          memoryTotal: Math.max(0, state.memoryTotal - 1),
           memoryStats: adjustStatsForDelete(state.memoryStats, existing),
           memoryError: null,
         };
@@ -321,6 +325,9 @@ export const createMemorySlice: StateCreator<AgentStoreState, [], [], MemorySlic
       }
       if (data.embedding) {
         updates.memoryEmbeddingConfig = data.embedding;
+      }
+      if (data.reflectionModel) {
+        updates.memoryReflectionModel = data.reflectionModel;
       }
       if (Object.keys(updates).length > 0) {
         set(updates);
@@ -355,6 +362,7 @@ export const createMemorySlice: StateCreator<AgentStoreState, [], [], MemorySlic
       set({
         memoryLearningMode: resolvedMode,
         ...(data.embedding ? { memoryEmbeddingConfig: data.embedding } : {}),
+        ...(data.reflectionModel ? { memoryReflectionModel: data.reflectionModel } : {}),
         memoryError: null,
       });
       return true;
@@ -400,11 +408,43 @@ export const createMemorySlice: StateCreator<AgentStoreState, [], [], MemorySlic
               ? config.apiKey !== ''
               : state.memoryEmbeddingConfig.hasApiKey,
         },
+        ...(data.reflectionModel ? { memoryReflectionModel: data.reflectionModel } : {}),
         memoryError: null,
       }));
       return true;
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : '儲存語義向量設定失敗';
+      set({ memoryError: message });
+      return false;
+    } finally {
+      set({ isSavingMemorySettings: false });
+    }
+  },
+
+  updateMemoryReflectionModel: async (config: MemoryReflectionModelConfig) => {
+    set({ isSavingMemorySettings: true, memoryError: null });
+    try {
+      const res = await apiFetch('/api/memories/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reflectionModel: config }),
+      });
+
+      if (!res.ok) {
+        const message = await readApiErrorMessage(res, `儲存自動反思模型設定失敗 (${res.status})`);
+        set({ memoryError: message });
+        return false;
+      }
+
+      const data = (await res.json()) as Partial<MemorySettingsResponse>;
+      set({
+        memoryReflectionModel: data.reflectionModel ?? config,
+        ...(data.embedding ? { memoryEmbeddingConfig: data.embedding } : {}),
+        memoryError: null,
+      });
+      return true;
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : '儲存自動反思模型設定失敗';
       set({ memoryError: message });
       return false;
     } finally {

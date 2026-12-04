@@ -321,7 +321,7 @@ describe('Phase 1 Core Memory System', () => {
   });
 
   describe('3. MemoryService Deduplication, Formatting & Legacy Migration', () => {
-    it('deduplicates by exact title in the same scope and merges tags/files while preserving pinned', () => {
+    it('deduplicates unpinned memories by exact title in the same scope, and never overwrites pinned memories or when skipTitleDedup is true', () => {
       const service = new MemoryService();
       const ws = path.join(tempDir, 'dedupe-ws');
 
@@ -334,7 +334,7 @@ describe('Phase 1 Core Memory System', () => {
           content: 'Use .js extensions on relative imports.',
           tags: ['esm', 'ts'],
           relatedFiles: ['packages/agent-core/src/index.ts'],
-          pinned: true,
+          pinned: false,
         });
         expect(first.outcome).toBe('created');
 
@@ -349,12 +349,47 @@ describe('Phase 1 Core Memory System', () => {
         });
         expect(second.outcome).toBe('updated');
         expect(second.memory.id).toBe(first.memory.id);
-        expect(second.memory.pinned).toBe(true);
         expect(second.memory.tags).toEqual(expect.arrayContaining(['esm', 'ts', 'build']));
         expect(second.memory.relatedFiles).toEqual([
           'packages/agent-core/src/index.ts',
           'packages/agent-core/src/engine.ts',
         ]);
+
+        // skipTitleDedup: true creates an independent memory even with the exact same title
+        const skippedDedup = service.saveMemoryWithOutcome(
+          {
+            scope: 'workspace',
+            workspaceRoot: ws,
+            category: 'fact',
+            title: 'ESM Relative Imports',
+            content: 'Separate note with same title.',
+          },
+          { skipTitleDedup: true },
+        );
+        expect(skippedDedup.outcome).toBe('created');
+        expect(skippedDedup.memory.id).not.toBe(first.memory.id);
+
+        // Same-title save when existing memory is pinned creates a new independent memory instead of overwriting
+        const pinnedFirst = service.saveMemoryWithOutcome({
+          scope: 'workspace',
+          workspaceRoot: ws,
+          category: 'preference',
+          title: 'Strict Pinned Convention',
+          content: 'Original pinned content.',
+          pinned: true,
+        });
+        expect(pinnedFirst.outcome).toBe('created');
+
+        const pinnedCollision = service.saveMemoryWithOutcome({
+          scope: 'workspace',
+          workspaceRoot: ws,
+          category: 'fact',
+          title: 'strict pinned convention',
+          content: 'Attempted overwrite via same title.',
+        });
+        expect(pinnedCollision.outcome).toBe('created');
+        expect(pinnedCollision.memory.id).not.toBe(pinnedFirst.memory.id);
+        expect(service.getMemory(pinnedFirst.memory.id)?.content).toBe('Original pinned content.');
 
         // Same title in global scope creates a distinct memory
         const globalSameTitle = service.saveMemoryWithOutcome({

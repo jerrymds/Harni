@@ -12,6 +12,12 @@ import type {
   SwarmWorkspaceMode,
 } from '@harni/types';
 
+export interface CoordinatorWaitState {
+  waitingSinceSeq: number;
+  mentionsOnly: boolean;
+  channels?: string[];
+}
+
 interface InternalSwarmBoard {
   sessionId: string;
   title: string;
@@ -21,6 +27,7 @@ interface InternalSwarmBoard {
   subagentToMember: Map<string, string>;
   messages: SwarmMessage[];
   plan?: SwarmPlanOverview;
+  coordinatorWaitState?: CoordinatorWaitState;
   stallMonitorEnabled?: boolean;
   lastActivityAt?: number;
   updatedAt: number;
@@ -401,11 +408,25 @@ export class SwarmBoardService extends EventEmitter {
   ): SwarmChannelInfo {
     const board = this.getOrCreateBoard(sessionId);
     const norm = normalizeChannelName(channel);
-    const ch = this.ensureChannelInternal(board, norm, memberName);
-    if (!ch.members.some((m) => m.toLowerCase() === memberName.toLowerCase())) {
-      ch.members.push(memberName);
+    const existingChannel = board.channels.get(norm.toLowerCase());
+    if (existingChannel?.archived) {
+      throw new Error(
+        `Channel #${existingChannel.name} is archived and cannot accept new subscriptions.`,
+      );
     }
-    const member = this.findMemberInternal(board, memberName);
+
+    const trimmedMember = memberName.trim();
+    const isCoordinator = trimmedMember.toLowerCase() === 'coordinator';
+    const member = isCoordinator ? undefined : this.findMemberInternal(board, trimmedMember);
+    if (!isCoordinator && !member) {
+      throw new Error(`Swarm member '${memberName}' is not registered on the board.`);
+    }
+
+    const resolvedName = isCoordinator ? 'coordinator' : member!.name;
+    const ch = this.ensureChannelInternal(board, norm, resolvedName);
+    if (!ch.members.some((m) => m.toLowerCase() === resolvedName.toLowerCase())) {
+      ch.members.push(resolvedName);
+    }
     if (member) {
       const existingChannels = member.channels ?? ['main'];
       if (!existingChannels.some((c) => c.toLowerCase() === norm.toLowerCase())) {
@@ -607,6 +628,33 @@ export class SwarmBoardService extends EventEmitter {
     this.emit('swarm:updated', snapshot);
   }
 
+  public setCoordinatorWaitState(sessionId: string, state: CoordinatorWaitState): void {
+    const board = this.getOrCreateBoard(sessionId);
+    board.coordinatorWaitState = {
+      waitingSinceSeq: state.waitingSinceSeq,
+      mentionsOnly: state.mentionsOnly,
+      ...(state.channels ? { channels: [...state.channels] } : {}),
+    };
+  }
+
+  public getCoordinatorWaitState(sessionId: string): CoordinatorWaitState | undefined {
+    const board = this.loadBoardIfExists(sessionId);
+    if (!board?.coordinatorWaitState) return undefined;
+    return {
+      waitingSinceSeq: board.coordinatorWaitState.waitingSinceSeq,
+      mentionsOnly: board.coordinatorWaitState.mentionsOnly,
+      ...(board.coordinatorWaitState.channels
+        ? { channels: [...board.coordinatorWaitState.channels] }
+        : {}),
+    };
+  }
+
+  public clearCoordinatorWaitState(sessionId: string): void {
+    const board = this.loadBoardIfExists(sessionId);
+    if (!board || !board.coordinatorWaitState) return;
+    board.coordinatorWaitState = undefined;
+  }
+
   public updateMemberWaitState(
     sessionId: string,
     subagentId: string,
@@ -701,6 +749,10 @@ export class SwarmBoardService extends EventEmitter {
     const board = this.getOrCreateBoard(params.sessionId);
     const now = Date.now();
     const channel = normalizeChannelName(params.channel);
+    const existingChannel = board.channels.get(channel.toLowerCase());
+    if (existingChannel?.archived) {
+      throw new Error(`Channel #${existingChannel.name} is archived and cannot accept new messages.`);
+    }
     this.ensureChannelInternal(board, channel, params.sender);
 
     const mentions = extractMentions(params.content);

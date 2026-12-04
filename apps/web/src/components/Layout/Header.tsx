@@ -3,6 +3,7 @@ import {
   Activity,
   Brain,
   Coins,
+  Command,
   Compass,
   Cpu,
   Flame,
@@ -46,6 +47,7 @@ export const Header: React.FC = () => {
     setModel,
     setThinkingDepth,
     setSettingsOpen,
+    setCommandPaletteOpen,
   } = useAgentStore(
     useShallow((s) => ({
       connected: s.connected,
@@ -71,6 +73,7 @@ export const Header: React.FC = () => {
       setModel: s.setModel,
       setThinkingDepth: s.setThinkingDepth,
       setSettingsOpen: s.setSettingsOpen,
+      setCommandPaletteOpen: s.setCommandPaletteOpen,
     }))
   );
 
@@ -80,9 +83,6 @@ export const Header: React.FC = () => {
 
   const rawLiveModels: ModelInfo[] = availableModels[selectedProvider] || [];
   const liveModels = React.useMemo(() => {
-    if (selectedProvider === 'cline') {
-      return rawLiveModels.filter((m) => m.id.startsWith('cline-pass/') || m.id.startsWith('deepseek/'));
-    }
     if (selectedProvider === 'antigravity') {
       const seen = new Set<string>();
       const result: ModelInfo[] = [];
@@ -450,6 +450,18 @@ export const Header: React.FC = () => {
           <Flame className="h-3.5 w-3.5 text-amber-500" />
           <span>{tokenUsage.totalTokens.toLocaleString()}</span>
         </div>
+
+        {/* Command Palette Trigger */}
+        <button
+          type="button"
+          data-testid="command-palette-trigger"
+          onClick={() => setCommandPaletteOpen(true)}
+          className="flex items-center space-x-1 rounded-xl border border-ag-border bg-ag-panel px-2.5 py-1 text-[11px] font-mono text-ag-textMuted hover:border-ag-primary/50 hover:bg-ag-sidebar hover:text-ag-textPrimary transition-all shadow-soft cursor-pointer"
+          title="開啟全域指令面板 (Ctrl+K / ⌘K)"
+        >
+          <Command className="h-3 w-3 text-ag-primary" />
+          <span>⌘K</span>
+        </button>
 
         {/* Settings Button */}
         <button

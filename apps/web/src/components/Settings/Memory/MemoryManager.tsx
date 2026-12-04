@@ -30,6 +30,8 @@ import type {
   MemoryStalenessReport,
 } from '@harni/types';
 import { useAgentStore, useShallow } from '../../../store/useAgentStore.js';
+import { resolveAllProviders } from '../Models/providerRegistry.js';
+import { SearchableModelSelect } from '../Models/SearchableModelSelect.js';
 
 const CATEGORY_LABELS: Record<MemoryCategory, string> = {
   preference: '偏好 preference',
@@ -156,6 +158,7 @@ export const MemoryManager: React.FC = () => {
     memoryLearningMode,
     isSavingMemorySettings,
     memoryEmbeddingConfig,
+    memoryReflectionModel,
     isCheckingStaleness,
     isReindexingEmbeddings,
     lastStalenessReport,
@@ -167,6 +170,7 @@ export const MemoryManager: React.FC = () => {
     fetchMemorySettings,
     setMemoryLearningMode,
     updateMemoryEmbeddingConfig,
+    updateMemoryReflectionModel,
     reindexMemoryEmbeddings,
     checkMemoryStaleness,
     verifyMemory,
@@ -176,6 +180,12 @@ export const MemoryManager: React.FC = () => {
     isSearchingEpisodes,
     searchMemoryEpisodes,
     clearMemoryEpisodes,
+    selectedProvider,
+    customProviders,
+    customProviderName,
+    availableModels,
+    isLoadingModels,
+    fetchModels,
     sessions,
     currentSessionId,
     activeFolderId,
@@ -191,6 +201,7 @@ export const MemoryManager: React.FC = () => {
       memoryLearningMode: s.memoryLearningMode,
       isSavingMemorySettings: s.isSavingMemorySettings,
       memoryEmbeddingConfig: s.memoryEmbeddingConfig,
+      memoryReflectionModel: s.memoryReflectionModel,
       isCheckingStaleness: s.isCheckingStaleness,
       isReindexingEmbeddings: s.isReindexingEmbeddings,
       lastStalenessReport: s.lastStalenessReport,
@@ -202,6 +213,7 @@ export const MemoryManager: React.FC = () => {
       fetchMemorySettings: s.fetchMemorySettings,
       setMemoryLearningMode: s.setMemoryLearningMode,
       updateMemoryEmbeddingConfig: s.updateMemoryEmbeddingConfig,
+      updateMemoryReflectionModel: s.updateMemoryReflectionModel,
       reindexMemoryEmbeddings: s.reindexMemoryEmbeddings,
       checkMemoryStaleness: s.checkMemoryStaleness,
       verifyMemory: s.verifyMemory,
@@ -211,6 +223,12 @@ export const MemoryManager: React.FC = () => {
       isSearchingEpisodes: s.isSearchingEpisodes,
       searchMemoryEpisodes: s.searchMemoryEpisodes,
       clearMemoryEpisodes: s.clearMemoryEpisodes,
+      selectedProvider: s.selectedProvider,
+      customProviders: s.customProviders,
+      customProviderName: s.customProviderName,
+      availableModels: s.availableModels,
+      isLoadingModels: s.isLoadingModels,
+      fetchModels: s.fetchModels,
       sessions: s.sessions,
       currentSessionId: s.currentSessionId,
       activeFolderId: s.activeFolderId,
@@ -248,9 +266,33 @@ export const MemoryManager: React.FC = () => {
   const [embeddingModel, setEmbeddingModel] = useState(memoryEmbeddingConfig.model);
   const [embeddingApiKey, setEmbeddingApiKey] = useState('');
   const [embeddingFeedback, setEmbeddingFeedback] = useState<string | null>(null);
+  const [reflectionProvider, setReflectionProvider] = useState(
+    memoryReflectionModel.provider || '',
+  );
+  const [reflectionModel, setReflectionModel] = useState(memoryReflectionModel.model || '');
+  const [reflectionFeedback, setReflectionFeedback] = useState<string | null>(null);
   const [dismissedReport, setDismissedReport] = useState<MemoryStalenessReport | null>(null);
 
   const hasMountedRef = useRef(false);
+
+  const eligibleReflectionProviders = resolveAllProviders(
+    customProviders,
+    customProviderName,
+  ).filter((p) => p.enabled !== false && p.id !== 'antigravity');
+
+  const selectedReflectionProviderCfg = eligibleReflectionProviders.find(
+    (p) => p.id === reflectionProvider,
+  );
+  const modelsForReflectionProvider = reflectionProvider
+    ? availableModels[reflectionProvider] ?? []
+    : [];
+  const activeReflectionProviderCfg = memoryReflectionModel.provider
+    ? eligibleReflectionProviders.find((p) => p.id === memoryReflectionModel.provider)
+    : undefined;
+  const activeReflectionStatus =
+    memoryReflectionModel.provider && memoryReflectionModel.model
+      ? `${activeReflectionProviderCfg?.name || memoryReflectionModel.provider} / ${memoryReflectionModel.model}`
+      : '跟隨當前對話模型';
 
   useEffect(() => {
     setEmbeddingEnabled(memoryEmbeddingConfig.enabled);
@@ -258,6 +300,11 @@ export const MemoryManager: React.FC = () => {
     setEmbeddingBaseURL(memoryEmbeddingConfig.baseURL);
     setEmbeddingModel(memoryEmbeddingConfig.model);
   }, [memoryEmbeddingConfig]);
+
+  useEffect(() => {
+    setReflectionProvider(memoryReflectionModel.provider || '');
+    setReflectionModel(memoryReflectionModel.model || '');
+  }, [memoryReflectionModel]);
 
   const runFetch = useCallback(() => {
     void fetchMemories({
@@ -412,6 +459,37 @@ export const MemoryManager: React.FC = () => {
     if (ok) {
       setEmbeddingApiKey('');
       setEmbeddingFeedback('已清除 API Key');
+    }
+  };
+
+  const handleReflectionProviderChange = (nextProvider: string) => {
+    setReflectionProvider(nextProvider);
+    setReflectionFeedback(null);
+    if (!nextProvider) {
+      setReflectionModel('');
+      return;
+    }
+    const providerCfg = eligibleReflectionProviders.find((p) => p.id === nextProvider);
+    const cachedModels = availableModels[nextProvider] ?? [];
+    setReflectionModel(cachedModels[0]?.id || providerCfg?.defaultModel || '');
+    if (cachedModels.length === 0) {
+      void fetchModels(nextProvider);
+    }
+  };
+
+  const handleSaveReflectionModel = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setReflectionFeedback(null);
+    const trimmedProvider = reflectionProvider.trim();
+    const trimmedModel = reflectionModel.trim();
+    if (trimmedProvider && !trimmedModel) {
+      return;
+    }
+    const ok = await updateMemoryReflectionModel(
+      trimmedProvider ? { provider: trimmedProvider, model: trimmedModel } : {},
+    );
+    if (ok) {
+      setReflectionFeedback(trimmedProvider ? '已儲存反思模型設定' : '已恢復跟隨當前對話模型');
     }
   };
 
@@ -708,6 +786,86 @@ export const MemoryManager: React.FC = () => {
           })}
         </div>
       </div>
+
+      {/* Auto-Reflection Model Configuration Card */}
+      <form
+        onSubmit={(e) => void handleSaveReflectionModel(e)}
+        className="rounded-2xl border border-ag-border bg-ag-sidebar/30 px-3.5 py-2.5 space-y-2.5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-[11px] font-semibold text-ag-textPrimary shrink-0">
+              自動反思模型
+            </span>
+            <span className="text-[10.5px] text-ag-textMuted truncate">
+              {activeReflectionStatus}
+            </span>
+          </div>
+          {reflectionFeedback && (
+            <span className="text-[11px] text-emerald-600">{reflectionFeedback}</span>
+          )}
+        </div>
+
+        {selectedProvider === 'antigravity' && !memoryReflectionModel.provider && (
+          <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-800">
+            目前對話使用 Antigravity ACP，無法直接執行 LLM 自動反思；請選擇其他供應商模型以啟用完整自動反思。
+          </div>
+        )}
+
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+          <select
+            aria-label="自動反思模型供應商"
+            value={reflectionProvider}
+            onChange={(e) => handleReflectionProviderChange(e.target.value)}
+            disabled={isSavingMemorySettings}
+            className="rounded-xl border border-ag-border bg-ag-panel px-2.5 py-1.5 text-xs text-ag-textPrimary outline-none focus:border-ag-primary sm:min-w-[200px]"
+          >
+            <option value="">跟隨當前對話模型（預設）</option>
+            {eligibleReflectionProviders.map((p) => (
+              <option key={p.id} value={p.id}>
+                {`${p.icon} ${p.name}`}
+              </option>
+            ))}
+          </select>
+
+          {reflectionProvider && (
+            <div className="flex flex-1 items-center gap-1.5 min-w-0">
+              <SearchableModelSelect
+                ariaLabel="自動反思模型"
+                value={reflectionModel}
+                models={modelsForReflectionProvider}
+                onChange={(nextModel) => {
+                  setReflectionModel(nextModel);
+                  setReflectionFeedback(null);
+                }}
+                disabled={isSavingMemorySettings}
+                placeholder={selectedReflectionProviderCfg?.defaultModel || '選擇或搜尋 Model ID'}
+              />
+
+              <button
+                type="button"
+                title="重新整理模型清單"
+                aria-label="重新整理反思模型清單"
+                disabled={isLoadingModels || isSavingMemorySettings}
+                onClick={() => void fetchModels(reflectionProvider)}
+                className="inline-flex items-center justify-center rounded-xl border border-ag-border bg-ag-panel p-1.5 text-ag-textSecondary hover:text-ag-primary hover:border-ag-primary/40 disabled:opacity-50 cursor-pointer shrink-0"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${isLoadingModels ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={
+              isSavingMemorySettings || (Boolean(reflectionProvider) && !reflectionModel.trim())
+            }
+            className="rounded-xl bg-ag-primary px-3.5 py-1.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50 cursor-pointer shrink-0"
+          >
+            儲存反思模型
+          </button>
+        </div>
+      </form>
 
       {/* View Tabs: Long-Term Memories vs Episodic Recall */}
       <div className="inline-flex rounded-xl border border-ag-border bg-ag-sidebar p-0.5">

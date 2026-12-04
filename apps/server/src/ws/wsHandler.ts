@@ -14,12 +14,28 @@ import type { PTYService } from '../services/ptyService.js';
 import type { DBService } from '../services/dbService.js';
 import { AnthropicAuthPage } from '../services/anthropicAuthPage.js';
 import { OpenAIAuthPage } from '../services/openaiAuthPage.js';
+import { assertSafeProviderBaseUrl } from '../services/modelService.js';
 import {
   getAllowedWorkspaceRoots as collectAllowedWorkspaceRoots,
+  isFilesystemRoot,
   resolveAuthorizedWorkspaceRoot,
 } from '../utils/workspaceSecurity.js';
 
 const ALLOWED_SUBAGENT_TIERS: ReadonlyArray<SubagentModelTier> = ['fast', 'reasoning', 'inherit'];
+
+const ALLOWED_SHELL_BASENAMES = new Set<string>([
+  'powershell.exe',
+  'powershell',
+  'pwsh.exe',
+  'pwsh',
+  'cmd.exe',
+  'cmd',
+  'bash',
+  'bash.exe',
+  'zsh',
+  'sh',
+  'fish',
+]);
 
 const SWARM_SLASH_REGEX = /^\/swarm(?:\s+([\s\S]*))?$/i;
 
@@ -58,6 +74,7 @@ export class WebSocketHandler {
   private sessionWorkspaceRoots = new Map<string, string>();
   private sessionSubscribers = new Map<string, Set<WebSocket>>();
   private clientSubscriptions = new Map<WebSocket, Set<string>>();
+  private terminalSubscribers = new Map<string, Set<WebSocket>>();
   private defaultWorkspaceRoot: string;
   private approvedWorkspaceRoots: Set<string>;
   private configuredAllowedRoots: string[];
@@ -127,6 +144,39 @@ export class WebSocketHandler {
     }
   }
 
+  private subscribeTerminal(ws: WebSocket, terminalId: string): void {
+    if (!terminalId) return;
+    let subs = this.terminalSubscribers.get(terminalId);
+    if (!subs) {
+      subs = new Set<WebSocket>();
+      this.terminalSubscribers.set(terminalId, subs);
+    }
+    subs.add(ws);
+  }
+
+  private ensureTerminalAccess(ws: WebSocket, terminalId: string): boolean {
+    const subs = this.terminalSubscribers.get(terminalId);
+    if (subs && subs.size > 0) {
+      if (subs.has(ws)) {
+        return true;
+      }
+      this.send(ws, 'error', {
+        code: 'TERMINAL_ACCESS_DENIED',
+        message: `Not authorized to access terminal '${terminalId}'`,
+      });
+      return false;
+    }
+    if (terminalId === 'default') {
+      this.subscribeTerminal(ws, 'default');
+      return true;
+    }
+    this.send(ws, 'error', {
+      code: 'TERMINAL_ACCESS_DENIED',
+      message: `Terminal '${terminalId}' is not subscribed by this client`,
+    });
+    return false;
+  }
+
   private removeClient(ws: WebSocket): void {
     this.clients.delete(ws);
     this.clientWorkspaceRoots.delete(ws);
@@ -143,6 +193,15 @@ export class WebSocketHandler {
         }
       }
       this.clientSubscriptions.delete(ws);
+    }
+
+    for (const [terminalId, subs] of this.terminalSubscribers.entries()) {
+      if (subs.delete(ws) && subs.size === 0) {
+        this.terminalSubscribers.delete(terminalId);
+        if (terminalId !== 'default') {
+          this.ptyService.closeSession(terminalId);
+        }
+      }
     }
   }
 
@@ -273,6 +332,25 @@ export class WebSocketHandler {
         break;
       }
 
+      case 'session:compact': {
+        const sessionId = msg.payload?.sessionId;
+        const history = msg.payload?.history;
+        if (!sessionId) {
+          this.send(ws, 'error', {
+            code: 'COMPACT_ERROR',
+            message: 'Missing sessionId for session:compact',
+          });
+          break;
+        }
+        this.subscribeSession(ws, sessionId);
+        const stats = this.engine.compactSession(sessionId, history);
+        this.broadcastToSession(sessionId, 'session:compacted', {
+          sessionId,
+          ...stats,
+        });
+        break;
+      }
+
       case 'workspace:set': {
         const targetPath = msg.payload.path;
         const sessionId =
@@ -375,6 +453,11 @@ export class WebSocketHandler {
           ? this.dbService.getApiKey(provider, { oauthFallback: false }) || undefined
           : undefined;
 
+        const trimmedApiKey = typeof apiKey === 'string' ? apiKey.trim() : '';
+        const usingDbApiKey =
+          (provider !== 'custom' && Boolean(dbApiKey)) ||
+          (!trimmedApiKey && Boolean(dbApiKey));
+
         // Built-in providers (cline, anthropic, openai, antigravity, etc.) store encrypted keys in the DB.
         // If a DB key exists for this provider, prioritize it over client-sent payload unless provider is 'custom'.
         let effectiveApiKey = (provider !== 'custom' && dbApiKey)
@@ -384,7 +467,22 @@ export class WebSocketHandler {
         const dbBaseUrl = provider && this.dbService
           ? (this.dbService.getSetting(`base_url_${provider}`) || (provider === 'custom' ? this.dbService.getSetting('custom_base_url') : null) || undefined)
           : undefined;
-        const effectiveBaseURL = (provider === 'custom' ? (baseURL || dbBaseUrl) : (baseURL || dbBaseUrl)) || undefined;
+        const allowClientBaseUrl = !(usingDbApiKey && provider !== 'custom');
+        const effectiveBaseURL = (allowClientBaseUrl ? (baseURL || dbBaseUrl) : dbBaseUrl) || undefined;
+
+        if (effectiveBaseURL && provider) {
+          try {
+            assertSafeProviderBaseUrl(effectiveBaseURL, provider);
+          } catch (err: unknown) {
+            const errorMsg = err instanceof Error ? err.message : String(err);
+            this.send(ws, 'error', {
+              code: 'TASK_EXECUTION_ERROR',
+              message: errorMsg,
+              sessionId,
+            });
+            break;
+          }
+        }
 
         // Anthropic provider with a Claude Pro/Max subscription login.
         let anthropicOAuth = false;
@@ -765,12 +863,18 @@ export class WebSocketHandler {
 
       case 'terminal:input': {
         const terminalId = msg.payload.terminalId || 'default';
+        if (!this.ensureTerminalAccess(ws, terminalId)) {
+          break;
+        }
         this.ptyService.write(msg.payload.data, terminalId);
         break;
       }
 
       case 'terminal:resize': {
         const terminalId = msg.payload.terminalId || 'default';
+        if (!this.ensureTerminalAccess(ws, terminalId)) {
+          break;
+        }
         this.ptyService.resize(msg.payload.cols, msg.payload.rows, terminalId);
         break;
       }
@@ -778,6 +882,29 @@ export class WebSocketHandler {
       case 'terminal:create': {
         try {
           const terminalId = ('terminalId' in msg.payload && msg.payload.terminalId) || `term_${Date.now()}`;
+          const existingSubs = this.terminalSubscribers.get(terminalId);
+          if (existingSubs && existingSubs.size > 0 && !existingSubs.has(ws)) {
+            throw new Error(`Terminal '${terminalId}' is already owned by another client`);
+          }
+
+          let validatedShell: string | undefined;
+          if ('shell' in msg.payload && msg.payload.shell !== undefined) {
+            if (typeof msg.payload.shell !== 'string') {
+              throw new Error('Invalid shell parameter');
+            }
+            const trimmedShell = msg.payload.shell.trim();
+            if (trimmedShell.length > 0) {
+              if (trimmedShell.includes('\0')) {
+                throw new Error(`Invalid shell path: '${trimmedShell}'`);
+              }
+              const shellBase = path.win32.basename(trimmedShell).toLowerCase();
+              if (!ALLOWED_SHELL_BASENAMES.has(shellBase)) {
+                throw new Error(`Shell '${trimmedShell}' is not in the allowed shell allowlist`);
+              }
+              validatedShell = trimmedShell;
+            }
+          }
+
           const requestedRoot =
             'workspaceRoot' in msg.payload && msg.payload.workspaceRoot
               ? msg.payload.workspaceRoot
@@ -787,8 +914,9 @@ export class WebSocketHandler {
             workspaceRoot: root,
             cols: 'cols' in msg.payload ? msg.payload.cols : undefined,
             rows: 'rows' in msg.payload ? msg.payload.rows : undefined,
-            shell: 'shell' in msg.payload ? msg.payload.shell : undefined,
+            shell: validatedShell,
           });
+          this.subscribeTerminal(ws, terminalId);
         } catch (err: unknown) {
           const errorMsg = err instanceof Error ? err.message : String(err);
           this.send(ws, 'error', {
@@ -801,7 +929,12 @@ export class WebSocketHandler {
 
       case 'terminal:close': {
         if ('terminalId' in msg.payload && msg.payload.terminalId) {
-          this.ptyService.closeSession(msg.payload.terminalId);
+          const terminalId = msg.payload.terminalId;
+          if (!this.ensureTerminalAccess(ws, terminalId)) {
+            break;
+          }
+          this.ptyService.closeSession(terminalId);
+          this.terminalSubscribers.delete(terminalId);
         }
         break;
       }
@@ -809,10 +942,16 @@ export class WebSocketHandler {
       case 'file:open': {
         try {
           const primaryRoot = this.resolveValidatedWorkspaceRoot(ws, msg.payload.workspaceRoot);
-          const candidateRoots = [
-            primaryRoot,
-            ...this.getAllowedWorkspaceRoots(ws).filter((r) => r !== primaryRoot),
-          ];
+          const clientRoot = this.getClientWorkspaceRoot(ws);
+          const activeWorktreeRoots = this.engine
+            .getActiveWorktreePaths()
+            .map((wtPath) => path.resolve(wtPath));
+          const candidateRoots = Array.from(
+            new Set([
+              primaryRoot,
+              ...[clientRoot, ...activeWorktreeRoots].filter((r) => !isFilesystemRoot(r)),
+            ]),
+          );
 
           let content: string | undefined;
           let lastErr: unknown;
@@ -1036,6 +1175,21 @@ export class WebSocketHandler {
     });
 
     this.ptyService.onData((data, terminalId) => {
+      const subs = this.terminalSubscribers.get(terminalId);
+      if (subs && subs.size > 0) {
+        const message: ServerMessage = {
+          type: 'terminal:data',
+          payload: { data, terminalId },
+          timestamp: Date.now(),
+        } as ServerMessage;
+        const json = JSON.stringify(message);
+        for (const client of subs) {
+          if (client.readyState === client.OPEN) {
+            client.send(json);
+          }
+        }
+        return;
+      }
       this.broadcast('terminal:data', { data, terminalId });
     });
   }

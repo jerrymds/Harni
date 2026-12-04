@@ -58,6 +58,31 @@ describe('SecurityService, Vault & Authentication', () => {
     expect(() => security.decrypt(parts.join(':'))).toThrow();
   });
 
+  it('rejects ciphertexts with invalid IV or authTag lengths', () => {
+    const security = new SecurityService({ masterKey: 'test-iv-tag-length-key' });
+    const encrypted = security.encrypt('sensitive-api-key');
+    const parts = encrypted.split(':');
+    expect(parts).toHaveLength(5);
+
+    // Short 4-byte authTag (8 hex chars instead of 32)
+    const shortTagCipher = [parts[0], parts[1], parts[2], 'aabbccdd', parts[4]].join(':');
+    expect(() => security.decrypt(shortTagCipher)).toThrow(
+      /Corrupted ciphertext: invalid IV or auth tag length/,
+    );
+
+    // Wrong-length 8-byte IV (16 hex chars instead of 24)
+    const shortIvCipher = [parts[0], parts[1], '0011223344556677', parts[3], parts[4]].join(':');
+    expect(() => security.decrypt(shortIvCipher)).toThrow(
+      /Corrupted ciphertext: invalid IV or auth tag length/,
+    );
+
+    // Non-hex truncated IV with 24 chars
+    const nonHexIvCipher = [parts[0], parts[1], 'zzzzzzzzzzzzzzzzzzzzzzzz', parts[3], parts[4]].join(':');
+    expect(() => security.decrypt(nonHexIvCipher)).toThrow(
+      /Corrupted ciphertext: invalid IV or auth tag length/,
+    );
+  });
+
   it('generates random salt and key file in keyDir with persistence', async () => {
     const testKeyDir = path.join(tempDir, 'sec_test_keys');
     await fs.mkdir(testKeyDir, { recursive: true });

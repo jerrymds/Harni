@@ -62,6 +62,8 @@ export interface AnthropicTokenSet {
 }
 
 export class AnthropicAuthPage {
+  private static refreshInFlight: Promise<{ accessToken: string } | null> | null = null;
+
   public static generatePkce(): AnthropicPkcePair {
     const verifier = crypto.randomBytes(32).toString('base64url');
     const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
@@ -174,20 +176,29 @@ export class AnthropicAuthPage {
     const needsRefresh = typeof expiresAt === 'number' && Date.now() >= expiresAt - 5 * 60 * 1000;
 
     if (needsRefresh && payload.refreshToken) {
-      try {
-        const refreshed = await this.refreshTokens(payload.refreshToken);
-        const merged = {
-          ...payload,
-          accessToken: refreshed.accessToken || accessToken,
-          refreshToken: refreshed.refreshToken || payload.refreshToken,
-          expiresAt: refreshed.expiresAt || payload.expiresAt,
-          authenticatedAt: Date.now(),
-        };
-        db.setApiKey('anthropic-oauth', JSON.stringify(merged));
-        return { accessToken: merged.accessToken };
-      } catch (err) {
-        console.warn('[Anthropic] Claude token refresh failed, using existing token:', err);
+      if (this.refreshInFlight) {
+        return await this.refreshInFlight;
       }
+      this.refreshInFlight = (async () => {
+        try {
+          const refreshed = await this.refreshTokens(payload.refreshToken!);
+          const merged = {
+            ...payload,
+            accessToken: refreshed.accessToken || accessToken,
+            refreshToken: refreshed.refreshToken || payload.refreshToken,
+            expiresAt: refreshed.expiresAt || payload.expiresAt,
+            authenticatedAt: Date.now(),
+          };
+          db.setApiKey('anthropic-oauth', JSON.stringify(merged));
+          return { accessToken: merged.accessToken };
+        } catch (err) {
+          console.warn('[Anthropic] Claude token refresh failed, using existing token:', err);
+          return { accessToken };
+        } finally {
+          this.refreshInFlight = null;
+        }
+      })();
+      return await this.refreshInFlight;
     }
 
     return { accessToken };

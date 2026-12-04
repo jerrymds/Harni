@@ -1,3 +1,4 @@
+import * as fs from 'node:fs/promises';
 import {
   PluginPriority,
   type WorkflowPlugin,
@@ -51,34 +52,69 @@ export class GitWorkspacePlugin implements WorkflowPlugin {
 
     if (shouldEnableWorktree) {
       try {
-        const isGit = await this.options.gitCheckpointService.isGitRepo(mainWorkspaceRoot);
-        if (isGit) {
-          const timeoutMs =
-            typeof options.worktreeTimeoutMs === 'number'
-              ? options.worktreeTimeoutMs
-              : this.options.getWorktreeTimeoutMs();
+        const activeWorktree = this.options.gitCheckpointService.getActiveWorktree(ctx.sessionId);
+        const candidatePath =
+          activeWorktree?.worktreePath ||
+          (ctx.taskState?.isWorktree ? ctx.taskState.worktreePath : undefined);
+        const candidateBranch =
+          activeWorktree?.branch ||
+          (ctx.taskState?.isWorktree ? ctx.taskState.worktreeBranch : undefined);
 
-          const wt = await this.options.gitCheckpointService.createWorktree(
-            mainWorkspaceRoot,
-            ctx.sessionId,
-            undefined,
-            { timeoutMs },
-          );
+        let canReuseWorktree = false;
+        if (candidatePath) {
+          try {
+            const stat = await fs.stat(candidatePath);
+            canReuseWorktree = stat.isDirectory();
+          } catch {
+            canReuseWorktree = false;
+          }
+        }
 
+        if (canReuseWorktree && candidatePath) {
           state.isWorktree = true;
-          state.worktreeBranch = wt.branch;
+          state.worktreeBranch = candidateBranch;
 
-          ctx.setWorkspaceRoot(wt.worktreePath, {
+          ctx.setWorkspaceRoot(candidatePath, {
             isWorktree: true,
-            branch: wt.branch,
+            branch: candidateBranch,
           });
 
           ctx.emitEvent('worktree:status', {
             sessionId: ctx.sessionId,
             isWorktree: true,
-            worktreePath: wt.worktreePath,
-            branch: wt.branch,
+            worktreePath: candidatePath,
+            branch: candidateBranch,
           });
+        } else {
+          const isGit = await this.options.gitCheckpointService.isGitRepo(mainWorkspaceRoot);
+          if (isGit) {
+            const timeoutMs =
+              typeof options.worktreeTimeoutMs === 'number'
+                ? options.worktreeTimeoutMs
+                : this.options.getWorktreeTimeoutMs();
+
+            const wt = await this.options.gitCheckpointService.createWorktree(
+              mainWorkspaceRoot,
+              ctx.sessionId,
+              undefined,
+              { timeoutMs },
+            );
+
+            state.isWorktree = true;
+            state.worktreeBranch = wt.branch;
+
+            ctx.setWorkspaceRoot(wt.worktreePath, {
+              isWorktree: true,
+              branch: wt.branch,
+            });
+
+            ctx.emitEvent('worktree:status', {
+              sessionId: ctx.sessionId,
+              isWorktree: true,
+              worktreePath: wt.worktreePath,
+              branch: wt.branch,
+            });
+          }
         }
       } catch (wtErr) {
         console.warn(

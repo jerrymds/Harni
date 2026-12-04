@@ -1,7 +1,35 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { AgyBinaryResolver } from '@harni/agent-core';
+
+const { execFileMock } = vi.hoisted(() => ({
+  execFileMock: vi.fn(),
+}));
+
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  const { promisify } = await import('node:util');
+  const mockedExecFile = Object.assign(
+    (...args: unknown[]) => execFileMock(...args),
+    {
+      [promisify.custom]: (...args: unknown[]) => execFileMock(...args),
+    },
+  );
+  return {
+    ...actual,
+    execFile: mockedExecFile,
+  };
+});
+
 import { AntigravityQuotaService } from '../src/services/antigravityQuotaService.js';
 
 describe('AntigravityQuotaService', () => {
+  beforeEach(() => {
+    execFileMock.mockReset();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
   it('parses real agy /usage tab-separated output correctly', () => {
     const rawOutput = `
 Gemini Models\tWeekly Limit Remaining\t72%\t2026-10-24T01:15:12Z
@@ -52,5 +80,32 @@ Gemini 4 Argon\tGemini 4 Argon Weekly Limit\t46%\t2026-10-24T01:37:03Z
     expect(fallback).toHaveLength(1);
     expect(fallback[0].id).toBe('gemini-models');
     expect(fallback[0].items[0].remainingPercent).toBe(100);
+  });
+
+  it('deduplicates concurrent getQuota(true) calls to a single underlying CLI query', async () => {
+    vi.spyOn(AgyBinaryResolver, 'resolve').mockResolvedValue('/mock/bin/agy');
+    execFileMock.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      return {
+        stdout: 'Gemini Models\tFive Hour Limit Remaining\t88%\t2026-10-23T06:29:30Z\n',
+        stderr: '',
+      };
+    });
+
+    const service = new AntigravityQuotaService();
+    const [res1, res2, res3] = await Promise.all([
+      service.getQuota(true),
+      service.getQuota(true),
+      service.getQuota(true),
+    ]);
+
+    expect(execFileMock).toHaveBeenCalledTimes(1);
+    expect(res1).toEqual(res2);
+    expect(res2).toEqual(res3);
+    expect(res1.pools[0]?.items[0]?.remainingPercent).toBe(88);
+
+    // Subsequent forceRefresh should trigger a new CLI query after inFlightPromise clears
+    await service.getQuota(true);
+    expect(execFileMock).toHaveBeenCalledTimes(2);
   });
 });

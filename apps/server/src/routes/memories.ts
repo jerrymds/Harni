@@ -5,6 +5,7 @@ import type {
   MemoryEmbeddingProvider,
   MemoryLearningMode,
   MemoryPromoteTarget,
+  MemoryReflectionModelConfig,
   MemoryScope,
   MemorySettingsResponse,
   UpdateMemoryInput,
@@ -12,6 +13,7 @@ import type {
 import type { Router } from './router.js';
 import { readJsonBody, sendJsonError, sendJsonResponse } from '../utils/http.js';
 import { resolveContextWorkspaceRoot } from '../utils/workspaceSecurity.js';
+import { createReflectionLlmCallerFromConfig } from '../services/reflectionLlmService.js';
 
 const VALID_QUERY_SCOPES = new Set<string>(['global', 'workspace', 'all']);
 const VALID_MUTATION_SCOPES = new Set<string>(['global', 'workspace']);
@@ -61,6 +63,7 @@ export function registerMemoriesRoutes(router: Router): void {
       const response: MemorySettingsResponse = {
         learningMode: ctx.engine.getMemoryLearningMode(),
         embedding: ctx.engine.getMemoryEmbeddingConfig(),
+        reflectionModel: ctx.engine.getMemoryReflectionConfig(),
       };
       sendJsonResponse(res, 200, response);
     } catch (err: unknown) {
@@ -89,9 +92,10 @@ export function registerMemoriesRoutes(router: Router): void {
 
       const hasLearningMode = rawBody.learningMode !== undefined;
       const hasEmbedding = rawBody.embedding !== undefined;
-      if (!hasLearningMode && !hasEmbedding) {
+      const hasReflectionModel = rawBody.reflectionModel !== undefined;
+      if (!hasLearningMode && !hasEmbedding && !hasReflectionModel) {
         sendJsonResponse(res, 400, {
-          error: 'At least one of learningMode or embedding must be provided',
+          error: 'At least one of learningMode, embedding, or reflectionModel must be provided',
         });
         return;
       }
@@ -193,6 +197,43 @@ export function registerMemoriesRoutes(router: Router): void {
         };
       }
 
+      let validatedReflectionModel: MemoryReflectionModelConfig | undefined;
+      if (hasReflectionModel) {
+        const rawReflection = rawBody.reflectionModel;
+        if (!isPlainRecord(rawReflection)) {
+          sendJsonResponse(res, 400, { error: 'reflectionModel must be a JSON object' });
+          return;
+        }
+        if (rawReflection.provider !== undefined && typeof rawReflection.provider !== 'string') {
+          sendJsonResponse(res, 400, { error: 'reflectionModel.provider must be a string' });
+          return;
+        }
+        if (rawReflection.model !== undefined && typeof rawReflection.model !== 'string') {
+          sendJsonResponse(res, 400, { error: 'reflectionModel.model must be a string' });
+          return;
+        }
+
+        const provider =
+          typeof rawReflection.provider === 'string' ? rawReflection.provider.trim() : '';
+        const model = typeof rawReflection.model === 'string' ? rawReflection.model.trim() : '';
+
+        if (provider === 'antigravity') {
+          sendJsonResponse(res, 400, {
+            error:
+              'Antigravity ACP provider does not support direct reflection; please choose another provider',
+          });
+          return;
+        }
+        if (provider && !model) {
+          sendJsonResponse(res, 400, {
+            error: 'reflectionModel.model must be non-empty when provider is specified',
+          });
+          return;
+        }
+
+        validatedReflectionModel = provider ? { provider, model } : {};
+      }
+
       if (validatedLearningMode !== undefined) {
         ctx.engine.setMemoryLearningMode(validatedLearningMode);
         ctx.dbService.saveSettings({ memory_learning_mode: validatedLearningMode });
@@ -236,10 +277,25 @@ export function registerMemoriesRoutes(router: Router): void {
         ctx.engine.setMemoryEmbeddingConfig(engineConfig);
       }
 
+      if (validatedReflectionModel !== undefined) {
+        ctx.dbService.saveSettings({
+          memory_reflection_config: JSON.stringify(validatedReflectionModel),
+        });
+        ctx.engine.setMemoryReflectionConfig(validatedReflectionModel);
+        ctx.engine.setReflectionLlmCaller(
+          createReflectionLlmCallerFromConfig(
+            validatedReflectionModel,
+            ctx.dbService,
+            ctx.workspaceRoot,
+          ),
+        );
+      }
+
       sendJsonResponse(res, 200, {
         success: true,
         learningMode: ctx.engine.getMemoryLearningMode(),
         embedding: ctx.engine.getMemoryEmbeddingConfig(),
+        reflectionModel: ctx.engine.getMemoryReflectionConfig(),
       });
     } catch (err: unknown) {
       sendJsonError(res, err);
@@ -765,7 +821,8 @@ export function registerMemoriesRoutes(router: Router): void {
   // POST /api/memories/:id/verify
   router.post('/api/memories/:id/verify', async ({ req, res, params, ctx }) => {
     try {
-      if (!ctx.engine.getMemoryService()) {
+      const memoryService = ctx.engine.getMemoryService();
+      if (!memoryService) {
         sendJsonResponse(res, 503, { error: 'Memory service is not available' });
         return;
       }
@@ -802,6 +859,16 @@ export function registerMemoriesRoutes(router: Router): void {
           ? rawBody.workspaceRoot.trim()
           : undefined;
       const authorizedRoot = resolveContextWorkspaceRoot(ctx, requestedRoot);
+
+      const existing = memoryService.getMemory(id);
+      if (!existing) {
+        sendJsonResponse(res, 404, { error: 'Memory not found' });
+        return;
+      }
+
+      if (existing.scope === 'workspace' && existing.workspaceRoot) {
+        resolveContextWorkspaceRoot(ctx, existing.workspaceRoot);
+      }
 
       const memory = await ctx.engine.verifyMemory(id, authorizedRoot);
       if (!memory) {
@@ -866,9 +933,14 @@ export function registerMemoriesRoutes(router: Router): void {
         return;
       }
 
-      if (!memoryService.getMemory(id)) {
+      const existing = memoryService.getMemory(id);
+      if (!existing) {
         sendJsonResponse(res, 404, { error: 'Memory not found' });
         return;
+      }
+
+      if (existing.scope === 'workspace' && existing.workspaceRoot) {
+        resolveContextWorkspaceRoot(ctx, existing.workspaceRoot);
       }
 
       const result = await ctx.engine.promoteMemory(id, target, authorizedRoot);

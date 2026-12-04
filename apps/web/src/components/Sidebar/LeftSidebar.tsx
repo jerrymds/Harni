@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  Download,
   Edit2,
   Edit3,
   Folder,
@@ -13,7 +14,9 @@ import {
   FolderTree,
   History,
   MessageSquare,
+  Pin,
   Plus,
+  Search,
   Sparkles,
   Trash2,
   X,
@@ -22,6 +25,7 @@ import {
 import type { ChatSession, WorkspaceFolder } from '../../store/useAgentStore.js';
 import { useAgentStore, useShallow } from '../../store/useAgentStore.js';
 import { pickDirectoryFromExplorer } from '../../utils/filePicker.js';
+import { downloadMarkdownFile, exportSessionToMarkdown } from '../../utils/sessionExport.js';
 import { FileTree } from '../Tree/FileTree.js';
 
 export const LeftSidebar: React.FC = () => {
@@ -39,6 +43,8 @@ export const LeftSidebar: React.FC = () => {
     newSession,
     switchSession,
     deleteSession,
+    renameSession,
+    togglePinSession,
   } = useAgentStore(
     useShallow((s) => ({
       folders: s.folders,
@@ -54,10 +60,15 @@ export const LeftSidebar: React.FC = () => {
       newSession: s.newSession,
       switchSession: s.switchSession,
       deleteSession: s.deleteSession,
+      renameSession: s.renameSession,
+      togglePinSession: s.togglePinSession,
     }))
   );
 
   const [activeTab, setActiveTab] = useState<'sessions' | 'files'>('sessions');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
+  const [editSessionTitle, setEditSessionTitle] = useState('');
   const [isCreatingFolder, setIsCreatingFolder] = useState(false);
   const [isPickingDirectory, setIsPickingDirectory] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
@@ -264,17 +275,60 @@ export const LeftSidebar: React.FC = () => {
         </span>
       </div>
 
+      {/* Session Search Input */}
+      <div className="px-2.5 py-2 border-b border-ag-border/70 bg-ag-panel/30">
+        <div className="relative flex items-center">
+          <Search className="h-3.5 w-3.5 text-ag-textMuted absolute left-2.5 pointer-events-none" />
+          <input
+            type="text"
+            data-testid="session-search-input"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="搜尋對話..."
+            className="w-full rounded-lg border border-ag-border bg-ag-panel pl-8 pr-7 py-1.5 text-xs text-ag-textPrimary placeholder-slate-400 outline-none focus:border-ag-primary"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              aria-label="清除搜尋"
+              title="清除搜尋"
+              className="absolute right-2 text-ag-textMuted hover:text-ag-textPrimary cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+      </div>
+
       {/* Workspace Folders & Sessions Hierarchical List */}
       <div className="flex-1 overflow-y-auto p-2 space-y-2 custom-scrollbar">
         {folders.map((folder: WorkspaceFolder) => {
           const allFolderIds = new Set(folders.map((f) => f.id));
           const isPrimary = folder.id === 'folder_default' || folder.id === folders[0]?.id;
-          const folderSessions = sessions.filter(
-            (s) =>
-              s.folderId === folder.id ||
-              (isPrimary && (!s.folderId || !allFolderIds.has(s.folderId))),
-          );
-          const isCollapsed = folder.isCollapsed;
+          const normalizedQuery = searchQuery.trim().toLowerCase();
+          const folderSessions = sessions
+            .filter(
+              (s) =>
+                s.folderId === folder.id ||
+                (isPrimary && (!s.folderId || !allFolderIds.has(s.folderId))),
+            )
+            .filter((s) => {
+              if (!normalizedQuery) return true;
+              if (s.title.toLowerCase().includes(normalizedQuery)) return true;
+              return (s.messages || []).some((m) =>
+                (m.content || '').toLowerCase().includes(normalizedQuery),
+              );
+            })
+            .sort((a, b) => {
+              const pinDiff = (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0);
+              if (pinDiff !== 0) return pinDiff;
+              return (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0);
+            });
+          if (normalizedQuery && folderSessions.length === 0) {
+            return null;
+          }
+          const isCollapsed = normalizedQuery ? false : folder.isCollapsed;
           const isEditing = editingFolderId === folder.id;
           const isEditingPath = editingPathFolderId === folder.id;
           const isFolderActive = folder.id === activeFolderId;
@@ -445,20 +499,31 @@ export const LeftSidebar: React.FC = () => {
               {!isCollapsed && (
                 <div className="p-1.5 space-y-1.5 bg-ag-sidebar/40 border-t border-ag-border/50">
                   {folderSessions.length === 0 ? (
-                    <button
-                      onClick={() => newSession(folder.id)}
-                      className="flex w-full items-center justify-center space-x-1.5 rounded-xl border border-dashed border-ag-border p-2.5 text-[11px] text-ag-textMuted hover:border-ag-primary hover:text-ag-primary hover:bg-ag-panel transition-all cursor-pointer"
-                    >
-                      <Plus className="h-3 w-3" />
-                      <span>此目錄尚無對話，點擊新增</span>
-                    </button>
+                    searchQuery.trim() ? (
+                      <div className="py-2 text-center text-[11px] text-ag-textMuted">
+                        無符合搜尋條件的對話
+                      </div>
+                    ) : (
+                      <button
+                        onClick={() => newSession(folder.id)}
+                        className="flex w-full items-center justify-center space-x-1.5 rounded-xl border border-dashed border-ag-border p-2.5 text-[11px] text-ag-textMuted hover:border-ag-primary hover:text-ag-primary hover:bg-ag-panel transition-all cursor-pointer"
+                      >
+                        <Plus className="h-3 w-3" />
+                        <span>此目錄尚無對話，點擊新增</span>
+                      </button>
+                    )
                   ) : (
                     folderSessions.map((session: ChatSession) => {
                       const isActive = session.id === currentSessionId;
+                      const isEditingSession = editingSessionId === session.id;
                       return (
                         <div
                           key={session.id}
-                          onClick={() => switchSession(session.id)}
+                          onClick={() => {
+                            if (!isEditingSession) {
+                              switchSession(session.id);
+                            }
+                          }}
                           className={`group/item relative flex flex-col rounded-xl border p-2 text-xs cursor-pointer transition-all ${
                             isActive
                               ? 'border-ag-primary bg-ag-primaryLight text-ag-textPrimary shadow-soft font-medium'
@@ -469,15 +534,54 @@ export const LeftSidebar: React.FC = () => {
                             <div className="absolute left-0 top-2 bottom-2 w-1 bg-ag-primary rounded-r-full" />
                           )}
 
-                          <div className="flex items-center justify-between gap-1.5">
-                            <span
-                              className="font-medium truncate max-w-[155px] text-ag-textPrimary"
-                              title={session.title}
-                            >
-                              {session.title}
-                            </span>
+                          <div className="flex items-center justify-between gap-1">
+                            {isEditingSession ? (
+                              <div
+                                className="flex items-center space-x-1 flex-1 min-w-0"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <input
+                                  type="text"
+                                  autoFocus
+                                  data-testid={`rename-session-input-${session.id}`}
+                                  value={editSessionTitle}
+                                  onChange={(e) => setEditSessionTitle(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      if (editSessionTitle.trim()) {
+                                        renameSession(session.id, editSessionTitle.trim());
+                                      }
+                                      setEditingSessionId(null);
+                                    } else if (e.key === 'Escape') {
+                                      setEditingSessionId(null);
+                                    }
+                                  }}
+                                  className="w-full rounded border border-ag-primary bg-ag-panel px-1.5 py-0.5 text-xs text-ag-textPrimary outline-none"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (editSessionTitle.trim()) {
+                                      renameSession(session.id, editSessionTitle.trim());
+                                    }
+                                    setEditingSessionId(null);
+                                  }}
+                                  aria-label="確認重新命名對話"
+                                  className="p-0.5 text-emerald-600 hover:text-emerald-500 cursor-pointer"
+                                >
+                                  <Check className="h-3 w-3" />
+                                </button>
+                              </div>
+                            ) : (
+                              <span
+                                className="font-medium truncate max-w-[125px] text-ag-textPrimary"
+                                title={session.title}
+                              >
+                                {session.title}
+                              </span>
+                            )}
 
-                            <div className="flex items-center space-x-1 shrink-0">
+                            <div className="flex items-center space-x-0.5 shrink-0">
                               {session.status === 'thinking' && (
                                 <span
                                   className="flex items-center space-x-1 rounded bg-amber-500/10 border border-amber-500/30 px-1.5 py-0.5 font-mono text-[9px] text-amber-600 dark:text-amber-400 animate-pulse font-medium"
@@ -522,13 +626,56 @@ export const LeftSidebar: React.FC = () => {
                               <span className="rounded bg-ag-sidebar px-1.5 py-0.5 font-mono text-[9px] uppercase text-ag-primary border border-ag-border">
                                 {session.mode}
                               </span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  togglePinSession(session.id);
+                                }}
+                                aria-label={session.pinned ? '取消釘選對話' : '釘選對話'}
+                                title={session.pinned ? '取消釘選對話' : '釘選對話'}
+                                className={`p-0.5 rounded transition-all cursor-pointer ${
+                                  session.pinned
+                                    ? 'opacity-100 text-amber-500 hover:bg-amber-500/10'
+                                    : 'opacity-0 group-hover/item:opacity-100 text-ag-textMuted hover:text-amber-500 hover:bg-ag-sidebar'
+                                }`}
+                              >
+                                <Pin className={`h-3 w-3 ${session.pinned ? 'fill-amber-500' : ''}`} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setEditingSessionId(session.id);
+                                  setEditSessionTitle(session.title);
+                                }}
+                                aria-label="重新命名對話"
+                                title="重新命名對話"
+                                className="opacity-0 group-hover/item:opacity-100 p-0.5 rounded text-ag-textMuted hover:text-ag-primary hover:bg-ag-sidebar transition-all cursor-pointer"
+                              >
+                                <Edit2 className="h-3 w-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  const md = exportSessionToMarkdown(session);
+                                  downloadMarkdownFile(`${session.title || 'conversation'}.md`, md);
+                                }}
+                                aria-label="匯出對話 Markdown"
+                                title="匯出對話 Markdown"
+                                className="opacity-0 group-hover/item:opacity-100 p-0.5 rounded text-ag-textMuted hover:text-emerald-600 hover:bg-ag-sidebar transition-all cursor-pointer"
+                              >
+                                <Download className="h-3 w-3" />
+                              </button>
                               {sessions.length > 1 && (
                                 <button
-                                   onClick={(e) => {
+                                  type="button"
+                                  onClick={(e) => {
                                     e.stopPropagation();
                                     deleteSession(session.id);
                                   }}
-                                  className="opacity-0 group-hover/item:opacity-100 p-0.5 rounded text-ag-textMuted hover:text-rose-500 hover:bg-rose-50 transition-all ml-0.5 cursor-pointer"
+                                  className="opacity-0 group-hover/item:opacity-100 p-0.5 rounded text-ag-textMuted hover:text-rose-500 hover:bg-rose-50 transition-all cursor-pointer"
                                   title="刪除此對話"
                                 >
                                   <Trash2 className="h-3.5 w-3.5" />

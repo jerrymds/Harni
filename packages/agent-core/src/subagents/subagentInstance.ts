@@ -426,7 +426,7 @@ export class SubagentInstance extends EventEmitter {
 
     if (
       !s ||
-      /[\r\n\[\]]/.test(s) ||
+      /[\r\n[\]]/.test(s) ||
       /^[a-zA-Z][a-zA-Z0-9+.-]{1,}:/i.test(s) ||
       SubagentInstance.NO_MODIFICATION_REGEX.test(s)
     ) {

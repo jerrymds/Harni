@@ -74,6 +74,95 @@ function getErrorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+export class UnsafeBaseUrlError extends Error {
+  public readonly statusCode = 400;
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'UnsafeBaseUrlError';
+  }
+}
+
+/**
+ * Checks whether a hostname targets cloud metadata endpoints or link-local ranges
+ * (`169.254.0.0/16`, `fe80::/10`, `::ffff:169.254.*`, `metadata.google.internal`, `metadata.goog`).
+ */
+export function isUnsafeMetadataHost(rawHost: string): boolean {
+  let host = rawHost.trim().toLowerCase().replace(/\.+$/, '');
+  if (host.startsWith('[') && host.endsWith(']')) {
+    host = host.slice(1, -1);
+  }
+  const zoneIdx = host.indexOf('%');
+  if (zoneIdx !== -1) {
+    host = host.slice(0, zoneIdx);
+  }
+  if (!host) {
+    return true;
+  }
+
+  if (
+    host === 'metadata.google.internal' ||
+    host.endsWith('.metadata.google.internal') ||
+    host === 'metadata.goog' ||
+    host.endsWith('.metadata.goog')
+  ) {
+    return true;
+  }
+
+  // IPv4 link-local / cloud metadata range 169.254.0.0/16
+  if (/^169\.254\.\d{1,3}\.\d{1,3}$/.test(host)) {
+    return true;
+  }
+
+  // IPv4-mapped IPv6 link-local (dotted-quad or WHATWG canonical hex ::ffff:a9fe:xxxx)
+  if (/^(?:::ffff:|(?:0{1,4}:){5}ffff:)(?:169\.254\.\d{1,3}\.\d{1,3}|a9fe:[0-9a-f]{1,4})$/.test(host)) {
+    return true;
+  }
+
+  // IPv6 link-local fe80::/10 (fe80..febf)
+  if (/^fe[89ab][0-9a-f](?::|$)/.test(host)) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Validates that a user-supplied or stored provider baseURL uses http(s) and does
+ * not target cloud metadata / link-local endpoints.
+ */
+export function assertSafeProviderBaseUrl(rawUrl: string, provider: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    throw new UnsafeBaseUrlError('Unsafe baseURL is not allowed: URL must not be empty');
+  }
+
+  if (provider === 'antigravity' && trimmed.toLowerCase() === 'agy://acp') {
+    return trimmed;
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new UnsafeBaseUrlError('Unsafe baseURL is not allowed: invalid URL');
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new UnsafeBaseUrlError(
+      `Unsafe baseURL is not allowed: unsupported protocol '${parsed.protocol}'`,
+    );
+  }
+
+  if (isUnsafeMetadataHost(parsed.hostname)) {
+    throw new UnsafeBaseUrlError(
+      `Unsafe baseURL is not allowed: blocked metadata/link-local host '${parsed.hostname}'`,
+    );
+  }
+
+  return trimmed;
+}
+
 export const ANTIGRAVITY_OFFICIAL_MODELS: ModelInfo[] = [
   {
     id: 'gemini-3.8-flash',
@@ -109,6 +198,37 @@ export const ANTIGRAVITY_OFFICIAL_MODELS: ModelInfo[] = [
     provider: 'antigravity',
     contextWindow: 131072,
     isCustom: false,
+  },
+];
+
+export const GEMINI_OFFICIAL_MODELS: ModelInfo[] = [
+  {
+    id: 'gemini-2.5-pro',
+    name: 'Gemini 2.5 Pro',
+    description: 'Google AI Studio 官方 - 旗艦深度推理、複雜編程與超長上下文模型',
+    contextWindow: 1048576,
+    maxTokens: 65536,
+  },
+  {
+    id: 'gemini-2.5-flash',
+    name: 'Gemini 2.5 Flash',
+    description: 'Google AI Studio 官方 - 高性價比、快速回應與 Agent 主力模型 (推薦預設)',
+    contextWindow: 1048576,
+    maxTokens: 65536,
+  },
+  {
+    id: 'gemini-2.5-flash-lite',
+    name: 'Gemini 2.5 Flash-Lite',
+    description: 'Google AI Studio 官方 - 超低延遲、高吞吐量輕量化模型',
+    contextWindow: 1048576,
+    maxTokens: 65536,
+  },
+  {
+    id: 'gemini-2.0-flash',
+    name: 'Gemini 2.0 Flash',
+    description: 'Google AI Studio 官方 - 穩定高效多模態通用模型',
+    contextWindow: 1048576,
+    maxTokens: 8192,
   },
 ];
 
@@ -314,6 +434,10 @@ export class ModelService {
   public static async fetchModels(options: FetchModelsOptions): Promise<ModelInfo[]> {
     const { provider, apiKey, baseURL } = options;
 
+    if (baseURL && baseURL.trim()) {
+      assertSafeProviderBaseUrl(baseURL, provider);
+    }
+
     try {
       // 0. Antigravity Direct CLI Models (`agy models`)
       if (provider === 'antigravity') {
@@ -359,6 +483,30 @@ export class ModelService {
         return ANTIGRAVITY_OFFICIAL_MODELS;
       }
 
+      // 0.5 Google Gemini API (AI Studio)
+      if (provider === 'gemini') {
+        const effectiveKey = (apiKey || process.env.GEMINI_API_KEY || '').trim();
+        if (effectiveKey) {
+          try {
+            const googleRes = await fetch(
+              `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(effectiveKey)}`,
+              { signal: AbortSignal.timeout(4000) },
+            );
+            if (googleRes.ok) {
+              const googleData = (await googleRes.json()) as RawGoogleGeminiModelsPayload;
+              const liveModels = this.parseGoogleGeminiModelsResponse(googleData);
+              if (liveModels.length > 0) {
+                return this.mergeModelsWithOfficial(liveModels, GEMINI_OFFICIAL_MODELS);
+              }
+            }
+          } catch (err: unknown) {
+            console.info(`[ModelService] Live Google Gemini models discovery: ${getErrorMessage(err)}`);
+          }
+        }
+
+        return GEMINI_OFFICIAL_MODELS;
+      }
+
       // 1. Cline API (Prioritizes the 13 official Cline Pass models)
       if (provider === 'cline') {
         const effectiveKey = apiKey || process.env.CLINE_API_KEY || '';
@@ -382,6 +530,7 @@ export class ModelService {
               'x-api-key': effectiveKey,
               'content-type': 'application/json',
             },
+            signal: AbortSignal.timeout(4000),
           });
 
           if (res.ok) {
@@ -741,7 +890,7 @@ export class ModelService {
     if (officialModels === ANTIGRAVITY_OFFICIAL_MODELS || officialModels.some((m) => m.id === 'gemini-3.8-flash')) {
       return this.mergeAntigravityModels(liveModels, officialModels);
     }
-    const officialMap = new Map(officialModels.map((m) => [m.id, m]));
+    const seenIds = new Set(officialModels.map((m) => m.id));
     const result: ModelInfo[] = [];
 
     // Curated official models first
@@ -751,7 +900,8 @@ export class ModelService {
 
     // Append newly discovered models from live API
     for (const live of liveModels) {
-      if (!officialMap.has(live.id)) {
+      if (!seenIds.has(live.id)) {
+        seenIds.add(live.id);
         result.push(live);
       }
     }

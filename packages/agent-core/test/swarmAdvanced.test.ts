@@ -1240,3 +1240,289 @@ describe('Engine-layer Swarm Wakeup Trimming', () => {
     }
   });
 });
+
+describe('Phase 3 Track A Swarm Deadlock, Channel Permissions & Cleanup', () => {
+  let tempDir: string;
+
+  beforeAll(async () => {
+    tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'harni-swarm-p3-'));
+  });
+
+  afterAll(async () => {
+    await fs.rm(tempDir, { recursive: true, force: true });
+  });
+
+  it('enforces archived channel guards, member registration on subscribe, and SwarmTool channel permissions', async () => {
+    const board = new SwarmBoardService();
+    const tool = new SwarmTool();
+
+    board.registerMember('s_perm', {
+      name: 'worker-a',
+      subagentId: 'sub_wa',
+      role: 'worker-a',
+      typeName: 'coder',
+      status: 'running',
+      addedBy: 'coordinator',
+    });
+    board.registerMember('s_perm', {
+      name: 'worker-b',
+      subagentId: 'sub_wb',
+      role: 'worker-b',
+      typeName: 'coder',
+      status: 'running',
+      addedBy: 'coordinator',
+    });
+
+    const coordCtx = {
+      workspaceRoot: tempDir,
+      sessionId: 's_perm',
+      taskId: 'coord',
+      swarmBoardService: board,
+    };
+    const workerACtx = { ...coordCtx, taskId: 'sub_wa', agentAlias: 'worker-a' };
+    const workerBCtx = { ...coordCtx, taskId: 'sub_wb', agentAlias: 'worker-b' };
+
+    // Unregistered member cannot subscribe
+    expect(() => board.subscribeChannel('s_perm', 'api', 'ghost-member')).toThrow(/not registered/i);
+
+    // Worker-a creates channel 'api'
+    const createRes = await tool.execute(
+      { action: 'channel', op: 'create', channel: 'api', topic: 'API work' },
+      workerACtx,
+    );
+    expect(createRes.isError).toBeFalsy();
+
+    // Worker-b cannot subscribe/unsubscribe worker-a, nor archive worker-a's channel
+    const badSub = await tool.execute(
+      { action: 'channel', op: 'subscribe', channel: 'api', name: 'worker-a' },
+      workerBCtx,
+    );
+    expect(badSub.isError).toBe(true);
+
+    const badUnsub = await tool.execute(
+      { action: 'channel', op: 'unsubscribe', channel: 'api', name: 'worker-a' },
+      workerBCtx,
+    );
+    expect(badUnsub.isError).toBe(true);
+
+    const badArchive = await tool.execute(
+      { action: 'channel', op: 'archive', channel: 'api' },
+      workerBCtx,
+    );
+    expect(badArchive.isError).toBe(true);
+
+    // Coordinator can subscribe worker-b and worker-a (creator) can archive
+    const goodSub = await tool.execute(
+      { action: 'channel', op: 'subscribe', channel: 'api', name: 'worker-b' },
+      coordCtx,
+    );
+    expect(goodSub.isError).toBeFalsy();
+
+    const goodArchive = await tool.execute(
+      { action: 'channel', op: 'archive', channel: 'api' },
+      workerACtx,
+    );
+    expect(goodArchive.isError).toBeFalsy();
+
+    // Posting or subscribing to an archived channel throws on board and returns isError on SwarmTool
+    expect(() =>
+      board.postMessage({
+        sessionId: 's_perm',
+        sender: 'coordinator',
+        channel: 'api',
+        content: 'Should fail',
+      }),
+    ).toThrow(/archived/i);
+    expect(() => board.subscribeChannel('s_perm', 'api', 'coordinator')).toThrow(/archived/i);
+
+    const postArchivedRes = await tool.execute(
+      { action: 'post', channel: 'api', message: 'Should fail via tool' },
+      coordCtx,
+    );
+    expect(postArchivedRes.isError).toBe(true);
+
+    const subArchivedRes = await tool.execute(
+      { action: 'channel', op: 'subscribe', channel: 'api' },
+      coordCtx,
+    );
+    expect(subArchivedRes.isError).toBe(true);
+
+    board.dispose();
+  });
+
+  it('wakes Coordinator parked with swarm_wait(mentions_only=false), scopes @all to channel subscribers, and cleans up StallMonitor & Scheduler on resetSession', async () => {
+    const engine = new AgentCoreEngine({
+      workspaceRoot: tempDir,
+      autoApprove: true,
+      autoTestEnabled: false,
+      gitCheckpointEnabled: false,
+      subagentsEnabled: true,
+    });
+
+    try {
+      const coordProvider = new MockProvider({
+        script: [
+          { text: 'Coordinator parked.' },
+          { text: 'Coordinator woke without @mention.' },
+        ],
+      });
+      await engine.startTask('Start swarm coordination', {
+        sessionId: 'sess_coord_wait',
+        customProvider: coordProvider,
+      });
+
+      const board = engine.getSwarmBoardService();
+      const waitTool = new SwarmWaitTool();
+
+      // Coordinator calls swarm_wait with mentions_only: false
+      const parkRes = await waitTool.execute(
+        { since: 0, mentions_only: false, reason: 'Waiting for any update' },
+        {
+          workspaceRoot: tempDir,
+          sessionId: 'sess_coord_wait',
+          taskId: 'coord_root',
+          swarmBoardService: board,
+        },
+      );
+      expect(JSON.parse(parkRes.output).status).toBe('parked');
+      expect(board.getCoordinatorWaitState('sess_coord_wait')).toEqual({
+        waitingSinceSeq: 0,
+        mentionsOnly: false,
+        channels: ['main'],
+      });
+
+      // Worker posts without @coordinator in #main -> Coordinator wakes and wait state clears
+      board.postMessage({
+        sessionId: 'sess_coord_wait',
+        sender: 'worker-1',
+        channel: 'main',
+        content: 'Finished task A without explicit mention.',
+      });
+
+      await new Promise<void>((resolve, reject) => {
+        const deadline = Date.now() + 3000;
+        const tick = () => {
+          const state = engine.getTaskState('sess_coord_wait');
+          const woke = state?.messages.some(
+            (m) => m.role === 'assistant' && m.content.includes('Coordinator woke without @mention.'),
+          );
+          if (woke && state?.status === 'completed') resolve();
+          else if (Date.now() > deadline) reject(new Error('Coordinator did not wake on mentions_only=false'));
+          else setTimeout(tick, 20);
+        };
+        setTimeout(tick, 20);
+      });
+      expect(board.getCoordinatorWaitState('sess_coord_wait')).toBeUndefined();
+
+      // @all channel scoping: worker-backend is subscribed to #backend, worker-frontend is only on #main/#frontend
+      const subMgr = (engine as unknown as { subagentManager: SubagentManager }).subagentManager;
+      const backendProvider = new MockProvider({
+        script: [{ text: 'backend init' }, { text: 'backend received @all' }],
+      });
+      const frontendProvider = new MockProvider({
+        script: [{ text: 'frontend init' }, { text: 'frontend SHOULD NOT WAKE' }],
+      });
+
+      const spawned = await subMgr.spawnSubagents([
+        {
+          typeName: 'self',
+          role: 'worker-backend',
+          alias: 'worker-backend',
+          prompt: 'Init backend',
+          sessionId: 'sess_coord_wait',
+          parentId: 'root',
+          background: true,
+          swarmEnabled: true,
+          swarmBoardService: board,
+          customProvider: backendProvider,
+        },
+        {
+          typeName: 'self',
+          role: 'worker-frontend',
+          alias: 'worker-frontend',
+          prompt: 'Init frontend',
+          sessionId: 'sess_coord_wait',
+          parentId: 'root',
+          background: true,
+          swarmEnabled: true,
+          swarmBoardService: board,
+          customProvider: frontendProvider,
+        },
+      ]);
+
+      board.createChannel('sess_coord_wait', { name: 'backend', createdBy: 'coordinator' });
+      board.createChannel('sess_coord_wait', { name: 'frontend', createdBy: 'coordinator' });
+      board.registerMember('sess_coord_wait', {
+        name: 'worker-backend',
+        subagentId: spawned[0]!.id,
+        role: 'worker-backend',
+        typeName: 'self',
+        status: spawned[0]!.status,
+        addedBy: 'coordinator',
+        channels: ['backend'],
+      });
+      board.registerMember('sess_coord_wait', {
+        name: 'worker-frontend',
+        subagentId: spawned[1]!.id,
+        role: 'worker-frontend',
+        typeName: 'self',
+        status: spawned[1]!.status,
+        addedBy: 'coordinator',
+        channels: ['frontend'],
+      });
+      await subMgr.waitForSubagents(spawned.map((s) => s.id), 'sess_coord_wait');
+
+      board.postMessage({
+        sessionId: 'sess_coord_wait',
+        sender: 'coordinator',
+        channel: 'backend',
+        content: '@all Please run backend checks.',
+      });
+
+      await new Promise<void>((resolve, reject) => {
+        const deadline = Date.now() + 3000;
+        const tick = () => {
+          const bInst = subMgr.getInstance(spawned[0]!.id);
+          const woke = bInst
+            ?.getMessages()
+            .some((m) => m.content.includes('backend received @all'));
+          if (woke && bInst?.getStatus() === 'completed') resolve();
+          else if (Date.now() > deadline) reject(new Error('worker-backend did not receive @all in #backend'));
+          else setTimeout(tick, 20);
+        };
+        setTimeout(tick, 20);
+      });
+      // Give event loop a brief tick to verify worker-frontend stayed untouched
+      await new Promise((r) => setTimeout(r, 80));
+      const fInst = subMgr.getInstance(spawned[1]!.id);
+      expect(fInst?.getMessages().some((m) => m.content.includes('frontend SHOULD NOT WAKE'))).toBe(false);
+
+      // Verify SwarmStallMonitor clearSession & clearAll via resetSession
+      const stallMonitor = (engine as unknown as { stallMonitor: SwarmStallMonitor }).stallMonitor;
+      stallMonitor.disarm('sess_coord_wait');
+      engine.resetSession('sess_coord_wait');
+      // After clearSession, disarmedSessions entry is cleared so recordActivity arms again without needing rearm()
+      expect(
+        (stallMonitor as unknown as { disarmedSessions: Set<string> }).disarmedSessions.has('sess_coord_wait'),
+      ).toBe(false);
+
+      // Schedule a daemon cron on an orphan session, then call resetSession() with no args
+      engine.getSchedulerService().createCron({
+        sessionId: 'sess_orphan_daemon',
+        cronExpression: '0 * * * *',
+        prompt: 'Orphan daemon',
+        isDaemon: true,
+      });
+      stallMonitor.recordActivity('sess_orphan_daemon');
+      engine.resetSession();
+
+      expect(engine.getSchedulerService().listSchedules()).toHaveLength(0);
+      expect((stallMonitor as unknown as { timers: Map<string, NodeJS.Timeout> }).timers.size).toBe(0);
+      expect(
+        (stallMonitor as unknown as { lastActivityAt: Map<string, number> }).lastActivityAt.size,
+      ).toBe(0);
+    } finally {
+      await engine.dispose();
+    }
+  });
+});

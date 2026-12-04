@@ -4,11 +4,17 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type {
   CheckpointInfo,
+  FileDiff,
   WorktreeStatusInfo,
   GitBranchInfo,
   GitBranchesResponse,
   GitBranchSwitchResult,
+  GitChangedFileItem,
+  GitChangedFileStatus,
+  GitFileRevertResult,
+  GitWorkingTreeChangesResponse,
 } from '@harni/types';
+import { resolveSafePath } from '../utils/pathSecurity.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -30,7 +36,29 @@ export class GitCheckpointService {
   private checkpoints = new Map<string, CheckpointRecord>();
   private activeWorktrees = new Map<string, ActiveWorktreeRecord>();
   private excludedRoots = new Set<string>();
+  private readonly mergeLocks = new Map<string, Promise<void>>();
   public maxRetainedCheckpoints: number = 5;
+
+  private async withMergeLock<T>(workspaceRoot: string, fn: () => Promise<T>): Promise<T> {
+    const key = path.resolve(workspaceRoot);
+    const prev = this.mergeLocks.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = prev.then(() => current, () => current);
+    this.mergeLocks.set(key, tail);
+
+    await prev.catch(() => {});
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (this.mergeLocks.get(key) === tail) {
+        this.mergeLocks.delete(key);
+      }
+    }
+  }
 
   /**
    * Low-level Git command execution, isolated for testability and custom environment overrides
@@ -282,6 +310,375 @@ export class GitCheckpointService {
       isDirty: files.length > 0 || untracked.length > 0,
       files,
       untracked,
+    };
+  }
+
+  private unquoteGitPath(rawPath: string): string {
+    const trimmed = rawPath.trim();
+    if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
+      return trimmed
+        .slice(1, -1)
+        .replace(/\\"/g, '"')
+        .replace(/\\\\/g, '\\')
+        .replace(/\\t/g, '\t')
+        .replace(/\\n/g, '\n');
+    }
+    return trimmed;
+  }
+
+  private normalizePosixPath(relPath: string): string {
+    return relPath.replace(/\\/g, '/');
+  }
+
+  private resolveSafePosixRelPath(
+    workspaceRoot: string,
+    filePath: string,
+  ): { safeAbsPath: string; posixRelPath: string } {
+    if (!filePath || !filePath.trim()) {
+      throw new Error('Invalid file path: path cannot be empty');
+    }
+    const safeAbsPath = resolveSafePath(filePath, workspaceRoot);
+    const relPath = path.relative(path.resolve(workspaceRoot), safeAbsPath);
+    const posixRelPath = relPath.split(path.sep).join('/');
+    if (!posixRelPath || posixRelPath === '.') {
+      throw new Error(`Invalid file path: '${filePath}'`);
+    }
+    return { safeAbsPath, posixRelPath };
+  }
+
+  private resolveNumstatDestPath(rawPath: string): string {
+    const unquoted = this.unquoteGitPath(rawPath);
+    const braceMatch = /^(.*)\{[^}]* => ([^}]*)\}(.*)$/.exec(unquoted);
+    if (braceMatch) {
+      return this.normalizePosixPath(
+        `${braceMatch[1]}${braceMatch[2]}${braceMatch[3]}`.replace(/\/+/g, '/'),
+      );
+    }
+    const arrowIdx = unquoted.indexOf(' => ');
+    if (arrowIdx !== -1) {
+      return this.normalizePosixPath(this.unquoteGitPath(unquoted.slice(arrowIdx + 4)));
+    }
+    return this.normalizePosixPath(unquoted);
+  }
+
+  private async estimateUntrackedLineCount(
+    workspaceRoot: string,
+    posixRelPath: string,
+  ): Promise<number> {
+    try {
+      const safeAbsPath = resolveSafePath(posixRelPath, workspaceRoot);
+      const stat = await fs.stat(safeAbsPath);
+      if (!stat.isFile() || stat.size > 512 * 1024) {
+        return 0;
+      }
+      const buf = await fs.readFile(safeAbsPath);
+      if (buf.includes(0)) {
+        return 0;
+      }
+      const text = buf.toString('utf-8');
+      if (text.length === 0) {
+        return 0;
+      }
+      const lines = text.split(/\r?\n/);
+      return text.endsWith('\n') ? Math.max(1, lines.length - 1) : lines.length;
+    } catch {
+      return 0;
+    }
+  }
+
+  /**
+   * List working tree changed files with status and line diff stats
+   */
+  public async getWorkingTreeChanges(
+    workspaceRoot: string,
+  ): Promise<GitWorkingTreeChangesResponse> {
+    const isGit = await this.isGitRepo(workspaceRoot);
+    if (!isGit) {
+      return {
+        isGitRepo: false,
+        files: [],
+        totalAdditions: 0,
+        totalDeletions: 0,
+      };
+    }
+
+    let statusStdout = '';
+    try {
+      const res = await this.executeGit(['-c', 'core.quotepath=false', 'status', '--porcelain=v1', '-uall'], {
+        cwd: workspaceRoot,
+        timeout: 15000,
+        windowsHide: true,
+        maxBuffer: 20 * 1024 * 1024,
+      });
+      statusStdout = res.stdout;
+    } catch {
+      return {
+        isGitRepo: true,
+        files: [],
+        totalAdditions: 0,
+        totalDeletions: 0,
+      };
+    }
+
+    const statusLines = statusStdout.split(/\r?\n/).filter((line) => line.length >= 4);
+    const parsedEntries: Array<{ path: string; status: GitChangedFileStatus }> = [];
+    const seenPaths = new Set<string>();
+
+    for (const line of statusLines) {
+      const xy = line.slice(0, 2);
+      const x = xy[0] ?? ' ';
+      const y = xy[1] ?? ' ';
+      const rawRest = line.slice(3);
+
+      let status: GitChangedFileStatus = 'modified';
+      let rawFilePath = rawRest;
+
+      if (xy === '??') {
+        status = 'untracked';
+      } else if (x === 'R' || y === 'R') {
+        status = 'renamed';
+        const arrowIdx = rawRest.indexOf(' -> ');
+        if (arrowIdx !== -1) {
+          rawFilePath = rawRest.slice(arrowIdx + 4);
+        }
+      } else if (x === 'A' || y === 'A') {
+        status = 'added';
+      } else if (x === 'D' || y === 'D') {
+        status = 'deleted';
+      } else {
+        status = 'modified';
+      }
+
+      const posixPath = this.normalizePosixPath(this.unquoteGitPath(rawFilePath));
+      if (!posixPath || seenPaths.has(posixPath)) continue;
+      seenPaths.add(posixPath);
+      parsedEntries.push({ path: posixPath, status });
+    }
+
+    // Collect line stats via git diff --numstat HEAD (fallback to git diff --numstat if HEAD doesn't exist yet)
+    const numstatMap = new Map<string, { additions: number; deletions: number }>();
+    const parseNumstat = (stdout: string) => {
+      for (const rawLine of stdout.split(/\r?\n/)) {
+        if (!rawLine) continue;
+        const parts = rawLine.split('\t');
+        if (parts.length < 3) continue;
+        const addVal = parts[0] === '-' ? 0 : parseInt(parts[0] || '0', 10) || 0;
+        const delVal = parts[1] === '-' ? 0 : parseInt(parts[1] || '0', 10) || 0;
+        const destPath = this.resolveNumstatDestPath(parts.slice(2).join('\t'));
+        const prev = numstatMap.get(destPath) || { additions: 0, deletions: 0 };
+        numstatMap.set(destPath, {
+          additions: prev.additions + addVal,
+          deletions: prev.deletions + delVal,
+        });
+      }
+    };
+
+    try {
+      const headDiff = await this.executeGit(['-c', 'core.quotepath=false', 'diff', '--numstat', 'HEAD'], {
+        cwd: workspaceRoot,
+        timeout: 15000,
+        windowsHide: true,
+        maxBuffer: 20 * 1024 * 1024,
+      });
+      parseNumstat(headDiff.stdout);
+    } catch {
+      // HEAD may not exist yet in a newly initialized repository
+      const unstaged = await this.runGit(['-c', 'core.quotepath=false', 'diff', '--numstat'], workspaceRoot, 15000);
+      if (unstaged.exitCode === 0 && unstaged.stdout) {
+        parseNumstat(unstaged.stdout);
+      }
+      const staged = await this.runGit(['-c', 'core.quotepath=false', 'diff', '--numstat', '--cached'], workspaceRoot, 15000);
+      if (staged.exitCode === 0 && staged.stdout) {
+        parseNumstat(staged.stdout);
+      }
+    }
+
+    const files: GitChangedFileItem[] = [];
+    let totalAdditions = 0;
+    let totalDeletions = 0;
+
+    for (const entry of parsedEntries) {
+      const stats = numstatMap.get(entry.path);
+      let additions = stats?.additions ?? 0;
+      const deletions = stats?.deletions ?? 0;
+
+      if (entry.status === 'untracked' && !stats) {
+        additions = await this.estimateUntrackedLineCount(workspaceRoot, entry.path);
+      }
+
+      totalAdditions += additions;
+      totalDeletions += deletions;
+      files.push({
+        path: entry.path,
+        status: entry.status,
+        additions,
+        deletions,
+      });
+    }
+
+    files.sort((a, b) => a.path.localeCompare(b.path));
+
+    return {
+      isGitRepo: true,
+      files,
+      totalAdditions,
+      totalDeletions,
+    };
+  }
+
+  /**
+   * Retrieve HEAD vs working tree file contents for Diff Viewer
+   */
+  public async getFileDiffContents(
+    workspaceRoot: string,
+    filePath: string,
+  ): Promise<FileDiff> {
+    const { safeAbsPath, posixRelPath } = this.resolveSafePosixRelPath(workspaceRoot, filePath);
+
+    let originalContent = '';
+    let originalExists = false;
+    try {
+      const showRes = await this.executeGit(['show', `HEAD:${posixRelPath}`], {
+        cwd: workspaceRoot,
+        timeout: 15000,
+        windowsHide: true,
+        maxBuffer: 20 * 1024 * 1024,
+      });
+      originalContent = showRes.stdout;
+      originalExists = true;
+    } catch {
+      originalContent = '';
+      originalExists = false;
+    }
+
+    let modifiedContent = '';
+    let diskExists = false;
+    try {
+      modifiedContent = await fs.readFile(safeAbsPath, 'utf-8');
+      diskExists = true;
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT') {
+        modifiedContent = '';
+        diskExists = false;
+      } else {
+        throw err;
+      }
+    }
+
+    return {
+      path: posixRelPath,
+      originalContent,
+      newContent: modifiedContent,
+      ...(!originalExists && diskExists ? { isNewFile: true } : {}),
+      ...(originalExists && !diskExists ? { isDeleted: true } : {}),
+    };
+  }
+
+  /**
+   * Revert a single tracked or untracked file back to HEAD (or remove if untracked)
+   */
+  public async revertSingleFile(
+    workspaceRoot: string,
+    filePath: string,
+  ): Promise<GitFileRevertResult> {
+    const { safeAbsPath, posixRelPath } = this.resolveSafePosixRelPath(workspaceRoot, filePath);
+
+    const isGit = await this.isGitRepo(workspaceRoot);
+    if (!isGit) {
+      return {
+        success: false,
+        path: posixRelPath,
+        message: '當前工作目錄不是 Git 儲存庫',
+      };
+    }
+
+    const lsRes = await this.runGit(
+      ['ls-files', '--error-unmatch', '--', posixRelPath],
+      workspaceRoot,
+      10000,
+    );
+
+    if (lsRes.exitCode === 0) {
+      const checkoutRes = await this.runGit(
+        ['checkout', 'HEAD', '--', posixRelPath],
+        workspaceRoot,
+        15000,
+      );
+      if (checkoutRes.exitCode === 0) {
+        return {
+          success: true,
+          path: posixRelPath,
+          message: `已還原檔案 ${posixRelPath}`,
+        };
+      }
+
+      const restoreRes = await this.runGit(
+        ['restore', '--source=HEAD', '--staged', '--worktree', '--', posixRelPath],
+        workspaceRoot,
+        15000,
+      );
+      if (restoreRes.exitCode === 0) {
+        return {
+          success: true,
+          path: posixRelPath,
+          message: `已還原檔案 ${posixRelPath}`,
+        };
+      }
+
+      // If newly staged file does not exist in HEAD yet, unstage and unlink
+      const headExistsRes = await this.runGit(
+        ['cat-file', '-e', `HEAD:${posixRelPath}`],
+        workspaceRoot,
+        10000,
+      );
+      if (headExistsRes.exitCode !== 0) {
+        await this.runGit(['reset', 'HEAD', '--', posixRelPath], workspaceRoot, 10000);
+        try {
+          await fs.unlink(safeAbsPath);
+        } catch (err: unknown) {
+          if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+            return {
+              success: false,
+              path: posixRelPath,
+              message: `移除新增檔案失敗: ${err instanceof Error ? err.message : String(err)}`,
+            };
+          }
+        }
+        return {
+          success: true,
+          path: posixRelPath,
+          message: `已移除新增並暫存的檔案 ${posixRelPath}`,
+        };
+      }
+
+      return {
+        success: false,
+        path: posixRelPath,
+        message:
+          restoreRes.stderr ||
+          checkoutRes.stderr ||
+          `還原檔案 ${posixRelPath} 失敗`,
+      };
+    }
+
+    // Untracked file -> unlink from disk
+    try {
+      await fs.unlink(safeAbsPath);
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        return {
+          success: false,
+          path: posixRelPath,
+          message: `刪除未追蹤檔案失敗: ${err instanceof Error ? err.message : String(err)}`,
+        };
+      }
+    }
+
+    return {
+      success: true,
+      path: posixRelPath,
+      message: `已刪除未追蹤檔案 ${posixRelPath}`,
     };
   }
 
@@ -737,43 +1134,55 @@ export class GitCheckpointService {
     sessionId: string,
     commitMessage?: string,
   ): Promise<{ success: boolean; message: string }> {
-    const record = this.activeWorktrees.get(sessionId);
-    if (!record) {
-      return { success: false, message: `找不到 Session ${sessionId} 的活動 Worktree` };
-    }
-
-    const { worktreePath, branch } = record;
-
-    try {
-      // 1. In worktree: commit any uncommitted changes made by Agent
-      const statusRes = await this.getStatus(worktreePath);
-      if (statusRes.isDirty) {
-        await this.runGit(['add', '-A'], worktreePath, 120000);
-        const msg = commitMessage || `harni: completed task in session ${sessionId}`;
-        await this.runGit(['commit', '-m', msg], worktreePath, 60000);
+    return this.withMergeLock(workspaceRoot, async () => {
+      const record = this.activeWorktrees.get(sessionId);
+      if (!record) {
+        return { success: false, message: `找不到 Session ${sessionId} 的活動 Worktree` };
       }
 
-      // 2. In main workspaceRoot: merge the worktree branch
-      const mergeRes = await this.runGit(['merge', branch, '--no-edit'], workspaceRoot, 120000);
-      if (mergeRes.exitCode !== 0) {
-        throw new Error(`合併至主工作區失敗: ${mergeRes.stderr || mergeRes.stdout}`);
+      const { worktreePath, branch } = record;
+
+      try {
+        // 1. In worktree: commit any uncommitted changes made by Agent
+        const statusRes = await this.getStatus(worktreePath);
+        if (statusRes.isDirty) {
+          const addRes = await this.runGit(['add', '-A'], worktreePath, 120000);
+          if (addRes.exitCode !== 0) {
+            throw new Error(`暫存 Worktree 變更失敗: ${addRes.stderr || addRes.stdout}`);
+          }
+          const msg = commitMessage || `harni: completed task in session ${sessionId}`;
+          const commitRes = await this.runGit(['commit', '-m', msg], worktreePath, 60000);
+          if (
+            commitRes.exitCode !== 0 &&
+            !/nothing to commit/i.test(commitRes.stdout + commitRes.stderr)
+          ) {
+            throw new Error(`提交 Worktree 變更失敗: ${commitRes.stderr || commitRes.stdout}`);
+          }
+        }
+
+        // 2. In main workspaceRoot: merge the worktree branch
+        const mergeRes = await this.runGit(['merge', branch, '--no-edit'], workspaceRoot, 120000);
+        if (mergeRes.exitCode !== 0) {
+          await this.runGit(['merge', '--abort'], workspaceRoot, 30000).catch(() => {});
+          throw new Error(`合併至主工作區失敗: ${mergeRes.stderr || mergeRes.stdout}`);
+        }
+
+        // 3. Clean up worktree and delete the temporary branch
+        await this.cleanupWorktree(record);
+        this.activeWorktrees.delete(sessionId);
+
+        return {
+          success: true,
+          message: `已成功將 Worktree 分支 (${branch}) 合併至主工作區並完成清理！`,
+        };
+      } catch (err: unknown) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        return {
+          success: false,
+          message: `Worktree 合併失敗: ${errMsg}`,
+        };
       }
-
-      // 3. Clean up worktree and delete the temporary branch
-      await this.cleanupWorktree(record);
-      this.activeWorktrees.delete(sessionId);
-
-      return {
-        success: true,
-        message: `已成功將 Worktree 分支 (${branch}) 合併至主工作區並完成清理！`,
-      };
-    } catch (err: unknown) {
-      const errMsg = err instanceof Error ? err.message : String(err);
-      return {
-        success: false,
-        message: `Worktree 合併失敗: ${errMsg}`,
-      };
-    }
+    });
   }
 
   /**

@@ -109,6 +109,14 @@ export interface ServerToClientEvents {
     summary: MemoryReflectionSummary;
     memories: Array<Pick<MemoryItem, 'id' | 'title' | 'category' | 'scope' | 'source'>>;
   };
+  'session:compacted': {
+    sessionId: string;
+    beforeCount: number;
+    afterCount: number;
+    beforeTokens: number;
+    afterTokens: number;
+    prunedCount: number;
+  };
   'error': { code: string; message: string; sessionId?: string; taskId?: string; details?: unknown };
 }
 
@@ -118,6 +126,10 @@ export interface ServerToClientEvents {
 export interface ClientToServerEvents {
   'session:subscribe': { sessionId: string };
   'session:unsubscribe': { sessionId: string };
+  'session:compact': {
+    sessionId: string;
+    history?: import('./agent.js').ChatMessage[];
+  };
   'user:prompt': {
     sessionId?: string;
     prompt: string;

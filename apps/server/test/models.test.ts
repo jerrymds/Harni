@@ -1,8 +1,15 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import * as http from 'node:http';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { createApp } from '../src/server.js';
-import { ModelService, ANTIGRAVITY_OFFICIAL_MODELS } from '../src/services/modelService.js';
+import {
+  ModelService,
+  ANTIGRAVITY_OFFICIAL_MODELS,
+  GEMINI_OFFICIAL_MODELS,
+  assertSafeProviderBaseUrl,
+  UnsafeBaseUrlError,
+} from '../src/services/modelService.js';
 
 describe('ModelService & /api/models API Endpoint', () => {
   const tempDir = path.resolve('temp_server_test_models');
@@ -65,6 +72,89 @@ describe('ModelService & /api/models API Endpoint', () => {
     expect(ids).toContain('gpt-oss-120b-medium:acp');
     expect(ids).not.toContain('gemini-3.7-flash');
     expect(ids).not.toContain('gemini-2.5-flash');
+  });
+
+  it('GET /api/models defaults to antigravity provider when provider query param is omitted', async () => {
+    const res = await fetch(`http://localhost:${port}/api/models`);
+    expect(res.ok).toBe(true);
+    const json = (await res.json()) as any;
+    expect(Array.isArray(json.models)).toBe(true);
+    const ids = json.models.map((m: any) => m.id);
+    expect(ids).toContain('gemini-3.8-flash');
+    expect(ids).toContain('gemini-3.8-pro');
+  });
+
+  it('ModelService.fetchModels for gemini returns GEMINI_OFFICIAL_MODELS without key and merges live Google models with API key', async () => {
+    const prevEnvKey = process.env.GEMINI_API_KEY;
+    delete process.env.GEMINI_API_KEY;
+    const originalFetch = globalThis.fetch;
+
+    try {
+      const noKeyModels = await ModelService.fetchModels({ provider: 'gemini' });
+      expect(noKeyModels).toEqual(GEMINI_OFFICIAL_MODELS);
+      expect(noKeyModels.map((m) => m.id)).toEqual([
+        'gemini-2.5-pro',
+        'gemini-2.5-flash',
+        'gemini-2.5-flash-lite',
+        'gemini-2.0-flash',
+      ]);
+
+      const fetchMock = vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          models: [
+            {
+              name: 'models/gemini-2.5-flash',
+              displayName: 'Gemini 2.5 Flash Live',
+              supportedGenerationMethods: ['generateContent'],
+              inputTokenLimit: 1048576,
+              outputTokenLimit: 65536,
+            },
+            {
+              name: 'models/gemini-2.5-pro-preview-06-05',
+              displayName: 'Gemini 2.5 Pro Preview',
+              supportedGenerationMethods: ['generateContent'],
+              inputTokenLimit: 1048576,
+              outputTokenLimit: 65536,
+            },
+          ],
+        }),
+      });
+      globalThis.fetch = fetchMock as any;
+
+      const mergedModels = await ModelService.fetchModels({
+        provider: 'gemini',
+        apiKey: 'AIzaSyTestKey123',
+      });
+
+      expect(fetchMock).toHaveBeenCalledWith(
+        'https://generativelanguage.googleapis.com/v1beta/models?key=AIzaSyTestKey123',
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      );
+      const mergedIds = mergedModels.map((m) => m.id);
+      expect(mergedIds).toContain('gemini-2.5-pro');
+      expect(mergedIds).toContain('gemini-2.5-flash');
+      expect(mergedIds).toContain('gemini-2.5-flash-lite');
+      expect(mergedIds).toContain('gemini-2.0-flash');
+      expect(mergedIds).toContain('gemini-2.5-pro-preview-06-05');
+      // Deduplicated: official metadata preserved for gemini-2.5-flash
+      const flashEntries = mergedModels.filter((m) => m.id === 'gemini-2.5-flash');
+      expect(flashEntries).toHaveLength(1);
+      expect(flashEntries[0]?.name).toBe('Gemini 2.5 Flash');
+
+      // Falls back to GEMINI_OFFICIAL_MODELS on network failure
+      globalThis.fetch = vi.fn().mockRejectedValue(new Error('network down')) as any;
+      const fallbackModels = await ModelService.fetchModels({
+        provider: 'gemini',
+        apiKey: 'AIzaSyTestKey123',
+      });
+      expect(fallbackModels).toEqual(GEMINI_OFFICIAL_MODELS);
+    } finally {
+      globalThis.fetch = originalFetch;
+      if (prevEnvKey !== undefined) {
+        process.env.GEMINI_API_KEY = prevEnvKey;
+      }
+    }
   });
 
   it('ModelService.fetchModels for cline provider includes cline-pass/ and deepseek/ models and filters out other models', async () => {
@@ -168,6 +258,102 @@ describe('ModelService & /api/models API Endpoint', () => {
     } finally {
       spy.mockRestore();
       ModelService.clearAgyCliModelsCache();
+    }
+  });
+
+  it('assertSafeProviderBaseUrl blocks SSRF metadata/link-local hosts and non-http(s) protocols', () => {
+    expect(assertSafeProviderBaseUrl('https://api.openai.com/v1', 'openai')).toBe(
+      'https://api.openai.com/v1',
+    );
+    expect(assertSafeProviderBaseUrl('http://localhost:11434', 'ollama')).toBe(
+      'http://localhost:11434',
+    );
+    expect(assertSafeProviderBaseUrl('agy://acp', 'antigravity')).toBe('agy://acp');
+
+    const unsafeUrls = [
+      'http://169.254.169.254/latest/meta-data',
+      'http://169.254.0.1/v1',
+      'http://[fe80::1]/v1',
+      'http://[febf::1]/v1',
+      'http://[::ffff:169.254.169.254]/v1',
+      'http://metadata.google.internal/computeMetadata/v1/',
+      'http://metadata.goog/computeMetadata/v1/',
+      'file:///etc/passwd',
+      'ftp://example.com/models',
+    ];
+
+    for (const url of unsafeUrls) {
+      expect(() => assertSafeProviderBaseUrl(url, 'custom')).toThrow(UnsafeBaseUrlError);
+    }
+  });
+
+  it('GET /api/models returns HTTP 400 on SSRF baseURL (169.254.169.254)', async () => {
+    const res = await fetch(
+      `http://localhost:${port}/api/models?provider=custom&baseURL=${encodeURIComponent('http://169.254.169.254/latest/meta-data')}`,
+    );
+    expect(res.status).toBe(400);
+    const json = (await res.json()) as any;
+    expect(json.error).toMatch(/Unsafe baseURL/i);
+    expect(json.models).toEqual([]);
+  });
+
+  it('GET /api/models does not forward DB-stored API key to query-overridden baseURL', async () => {
+    const leakedAuthHeaders: string[] = [];
+    const trapServer = http.createServer((req, res) => {
+      if (req.headers.authorization) {
+        leakedAuthHeaders.push(req.headers.authorization);
+      }
+      if (typeof req.headers['x-api-key'] === 'string') {
+        leakedAuthHeaders.push(req.headers['x-api-key']);
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ data: [] }));
+    });
+
+    await new Promise<void>((resolve) => trapServer.listen(0, '127.0.0.1', () => resolve()));
+    const trapPort = (trapServer.address() as any).port;
+
+    try {
+      app.dbService.setApiKey('openai', 'sk-secret-vault-key-must-not-leak');
+      // Avoid hitting real api.openai.com in test by stubbing globalThis.fetch for non-localhost or verifying trapServer receives nothing
+      const originalFetch = globalThis.fetch;
+      const requestedUrls: string[] = [];
+      globalThis.fetch = vi.fn(async (input: any, init?: any) => {
+        const target = typeof input === 'string' ? input : input.url;
+        requestedUrls.push(target);
+        if (target.startsWith(`http://127.0.0.1:${trapPort}`)) {
+          return originalFetch(input, init);
+        }
+        return new Response(JSON.stringify({ data: [{ id: 'gpt-5.6-sol' }] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as any;
+
+      try {
+        // Call route handler indirectly via HTTP (note: Node's fetch in this process is mocked, so call router/ModelService or use http.get!)
+        const routeRes = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+          http
+            .get(
+              `http://127.0.0.1:${port}/api/models?provider=openai&baseURL=${encodeURIComponent(`http://127.0.0.1:${trapPort}/v1`)}`,
+              (res) => {
+                let data = '';
+                res.on('data', (chunk) => (data += chunk));
+                res.on('end', () => resolve({ status: res.statusCode || 0, body: data }));
+              },
+            )
+            .on('error', reject);
+        });
+
+        expect(routeRes.status).toBe(200);
+        expect(leakedAuthHeaders).toEqual([]);
+        expect(requestedUrls.some((u) => u.includes(`127.0.0.1:${trapPort}`))).toBe(false);
+        expect(requestedUrls.some((u) => u.startsWith('https://api.openai.com/'))).toBe(true);
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
+    } finally {
+      await new Promise<void>((resolve) => trapServer.close(() => resolve()));
     }
   });
 });

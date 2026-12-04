@@ -594,3 +594,258 @@ describe('ChatPanel Component - Internal Reactive Wakeup Filtering', () => {
     expect(screen.queryByTestId('turn-anchor-tick-1')).not.toBeInTheDocument();
   });
 });
+
+describe('ChatPanel Component - @ File Mention & Expanded / Slash Commands', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    useAgentStore.setState({
+      currentSessionId: 'session_mentions_test',
+      messages: [],
+      status: 'idle',
+      selectedMode: 'code',
+      selectedProvider: 'cline',
+      selectedModel: 'test-model',
+      availableModels: { cline: [{ id: 'test-model', name: 'Test Model' }] },
+      tokenUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+      autoApprove: false,
+      checkpoints: [],
+      branches: [],
+      currentBranch: 'main',
+      isLoadingBranches: false,
+      isSwitchingBranch: false,
+      workspaceInfo: { rootPath: '/test', totalFiles: 5, isGitRepo: true, branch: 'main' },
+      activeWorktrees: {},
+      isRevertingCheckpoint: false,
+      worktreeIsolationEnabled: false,
+      subagentsEnabled: true,
+      strictOrchestration: false,
+      contextWindow: 128000,
+      modelContextWindows: {},
+      fileTree: [
+        {
+          name: 'src',
+          path: 'src',
+          type: 'directory',
+          children: [
+            { name: 'app.ts', path: 'src/app.ts', type: 'file' },
+            { name: 'utils.ts', path: 'src/utils.ts', type: 'file' },
+          ],
+        },
+        { name: 'README.md', path: 'README.md', type: 'file' },
+      ],
+      skills: [
+        {
+          name: 'custom-audit',
+          description: '審查指定程式碼模組',
+          instructions: 'audit steps',
+        },
+      ],
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('opens @ mention palette, inserts context chip on selection, passes contextFiles on submit, and supports chip removal', async () => {
+    const sendPromptSpy = vi.fn();
+    useAgentStore.setState({ sendPrompt: sendPromptSpy });
+
+    render(<ChatPanel />);
+    const textarea = screen.getByPlaceholderText(/輸入指令、代碼重構要求或問題/) as HTMLTextAreaElement;
+
+    fireEvent.change(textarea, {
+      target: { value: 'inspect @app', selectionStart: 12 },
+    });
+
+    const palette = screen.getByTestId('at-mention-palette');
+    expect(palette).toBeInTheDocument();
+    expect(palette).toHaveTextContent('src/app.ts');
+
+    fireEvent.keyDown(textarea, { key: 'Enter' });
+
+    expect(screen.queryByTestId('at-mention-palette')).not.toBeInTheDocument();
+    expect(textarea.value).toBe('inspect ');
+    const chips = screen.getAllByTestId('referenced-file-chip');
+    expect(chips).toHaveLength(1);
+    expect(chips[0]).toHaveAttribute('title', 'src/app.ts');
+
+    // Add second file and remove it via X button
+    fireEvent.change(textarea, {
+      target: { value: 'inspect @README', selectionStart: 15 },
+    });
+    expect(screen.getByTestId('at-mention-palette')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('option', { name: /README\.md/i }));
+    expect(screen.getAllByTestId('referenced-file-chip')).toHaveLength(2);
+
+    const removeReadmeBtn = screen.getByRole('button', { name: '移除參照檔案 README.md' });
+    fireEvent.click(removeReadmeBtn);
+    expect(screen.getAllByTestId('referenced-file-chip')).toHaveLength(1);
+
+    fireEvent.keyDown(textarea, { key: 'Enter' });
+    expect(sendPromptSpy).toHaveBeenCalledWith('inspect ', ['src/app.ts'], []);
+    expect(screen.queryAllByTestId('referenced-file-chip')).toHaveLength(0);
+  });
+
+  it('executes /compact, /clear, /code, /ask, /memory and inserts dynamic skill prompts via slash palette', () => {
+    const compactSpy = vi.fn();
+    const clearSpy = vi.fn();
+    const setModeSpy = vi.fn();
+    const openSettingsTabSpy = vi.fn();
+
+    useAgentStore.setState({
+      compactSession: compactSpy,
+      clearMessages: clearSpy,
+      setMode: setModeSpy,
+      openSettingsTab: openSettingsTabSpy,
+    });
+
+    render(<ChatPanel />);
+    const textarea = screen.getByPlaceholderText(/輸入指令、代碼重構要求或問題/) as HTMLTextAreaElement;
+
+    // /compact
+    fireEvent.change(textarea, { target: { value: '/comp' } });
+    expect(screen.getByTestId('slash-command-palette')).toHaveTextContent('/compact');
+    fireEvent.keyDown(textarea, { key: 'Enter' });
+    expect(compactSpy).toHaveBeenCalledTimes(1);
+    expect(textarea.value).toBe('');
+
+    // /clear
+    fireEvent.change(textarea, { target: { value: '/cl' } });
+    fireEvent.keyDown(textarea, { key: 'Tab' });
+    expect(clearSpy).toHaveBeenCalledTimes(1);
+    expect(textarea.value).toBe('');
+
+    // /ask & /code
+    fireEvent.change(textarea, { target: { value: '/ask' } });
+    fireEvent.keyDown(textarea, { key: 'Enter' });
+    expect(setModeSpy).toHaveBeenCalledWith('ask');
+
+    fireEvent.change(textarea, { target: { value: '/co' } });
+    // First match for /co is /compact, ArrowDown moves to /code
+    fireEvent.keyDown(textarea, { key: 'ArrowDown' });
+    fireEvent.keyDown(textarea, { key: 'Enter' });
+    expect(setModeSpy).toHaveBeenCalledWith('code');
+
+    // /memory
+    fireEvent.change(textarea, { target: { value: '/mem' } });
+    fireEvent.keyDown(textarea, { key: 'Enter' });
+    expect(openSettingsTabSpy).toHaveBeenCalledWith('memory');
+
+    // Dynamic skill
+    fireEvent.change(textarea, { target: { value: '/custom' } });
+    const palette = screen.getByTestId('slash-command-palette');
+    expect(palette).toHaveTextContent('/custom-audit');
+    expect(palette).toHaveTextContent('Skill');
+    fireEvent.keyDown(textarea, { key: 'Enter' });
+    expect(textarea.value).toContain('custom-audit');
+  });
+});
+
+describe('ChatPanel Component - Follow-up Queue & Diff Review Trigger', () => {
+  beforeEach(() => {
+    useAgentStore.setState({
+      currentSessionId: 'session_queue_test',
+      messages: [],
+      status: 'thinking',
+      selectedMode: 'code',
+      selectedProvider: 'cline',
+      selectedModel: 'test-model',
+      availableModels: { cline: [{ id: 'test-model', name: 'Test Model' }] },
+      tokenUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+      autoApprove: false,
+      checkpoints: [],
+      branches: [],
+      currentBranch: 'main',
+      isLoadingBranches: false,
+      isSwitchingBranch: false,
+      workspaceInfo: { rootPath: '/test', totalFiles: 5, isGitRepo: true, branch: 'main' },
+      activeWorktrees: {},
+      isRevertingCheckpoint: false,
+      worktreeIsolationEnabled: false,
+      subagentsEnabled: true,
+      strictOrchestration: false,
+      contextWindow: 128000,
+      modelContextWindows: {},
+      queuedPrompts: {},
+      isDiffReviewOpen: false,
+    });
+  });
+
+  it('keeps textarea editable when busy, queues follow-up messages, and supports edit/remove/clear', () => {
+    render(<ChatPanel />);
+    const textarea = screen.getByPlaceholderText(/Agent 執行中 — 輸入後續指示可加入排隊佇列/) as HTMLTextAreaElement;
+    expect(textarea).not.toBeDisabled();
+
+    // Enqueue first message via Enter
+    fireEvent.change(textarea, { target: { value: 'Follow-up step 1' } });
+    fireEvent.keyDown(textarea, { key: 'Enter' });
+    expect(textarea.value).toBe('');
+
+    // Enqueue second message via button click
+    fireEvent.change(textarea, { target: { value: 'Follow-up step 2' } });
+    fireEvent.click(screen.getByRole('button', { name: '加入佇列' }));
+
+    const queuePanel = screen.getByTestId('followup-queue-panel');
+    expect(queuePanel).toHaveTextContent('後續排隊佇列 (2)');
+    expect(queuePanel).toHaveTextContent('Follow-up step 1');
+    expect(queuePanel).toHaveTextContent('Follow-up step 2');
+
+    // Inline edit first item
+    const editButtons = screen.getAllByRole('button', { name: '編輯排隊訊息' });
+    fireEvent.click(editButtons[0]!);
+    const editInput = screen.getByDisplayValue('Follow-up step 1');
+    fireEvent.change(editInput, { target: { value: 'Follow-up step 1 edited' } });
+    fireEvent.keyDown(editInput, { key: 'Enter' });
+    expect(queuePanel).toHaveTextContent('Follow-up step 1 edited');
+
+    // Remove first item
+    const removeButtons = screen.getAllByRole('button', { name: '移除排隊項目' });
+    fireEvent.click(removeButtons[0]!);
+    expect(queuePanel).toHaveTextContent('後續排隊佇列 (1)');
+    expect(queuePanel).not.toHaveTextContent('Follow-up step 1 edited');
+
+    // Clear remaining queue
+    fireEvent.click(screen.getByRole('button', { name: '清空佇列' }));
+    expect(screen.queryByTestId('followup-queue-panel')).not.toBeInTheDocument();
+  });
+
+  it('opens Diff Review panel when clicking 變更總覽 in ChatHeaderBar', () => {
+    render(<ChatPanel />);
+    const btn = screen.getByTestId('diff-review-trigger-btn');
+    fireEvent.click(btn);
+    expect(useAgentStore.getState().isDiffReviewOpen).toBe(true);
+  });
+
+  it('renders CheckpointTimelineDropdown in ChatHeaderBar when session has checkpoints and triggers rollbackCheckpoint', () => {
+    const rollbackMock = vi.fn().mockResolvedValue(true);
+    useAgentStore.setState({
+      status: 'idle',
+      currentSessionId: 'session_test',
+      rollbackCheckpoint: rollbackMock,
+      checkpoints: [
+        {
+          id: 'ckpt_header_1',
+          sessionId: 'session_test',
+          createdAt: 1700000000000,
+          description: 'Header snapshot',
+          commitHash: '1234567890',
+          isWorktree: false,
+          filesCount: 2,
+        },
+      ],
+    });
+
+    render(<ChatPanel />);
+    const trigger = screen.getByTestId('checkpoint-timeline-trigger');
+    expect(trigger).toHaveTextContent('還原快照 (1)');
+
+    fireEvent.click(trigger);
+    expect(screen.getByTestId('checkpoint-timeline-menu')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '還原' }));
+    fireEvent.click(screen.getByRole('button', { name: '確認還原' }));
+
+    expect(rollbackMock).toHaveBeenCalledWith('session_test', 'ckpt_header_1');
+  });
+});

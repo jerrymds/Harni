@@ -38,6 +38,8 @@ import { registerSwarmRoutes } from './routes/swarm.js';
 import type { McpServerConfig } from '@harni/agent-core';
 import { AntigravityQuotaService } from './services/antigravityQuotaService.js';
 import { StaticFileService } from './services/staticFileService.js';
+import { createReflectionLlmCallerFromConfig } from './services/reflectionLlmService.js';
+import { OpenAIAuthPage } from './services/openaiAuthPage.js';
 
 export function createApp(config: ServerConfig = {}): AppInstance {
   const port = config.port ?? parseInt(process.env.PORT || '3001', 10);
@@ -161,6 +163,27 @@ export function createApp(config: ServerConfig = {}): AppInstance {
     }
   }
 
+  const savedReflectionConfigRaw = savedSettings['memory_reflection_config'];
+  if (savedReflectionConfigRaw) {
+    try {
+      const parsed = JSON.parse(savedReflectionConfigRaw) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const rec = parsed as Record<string, unknown>;
+        const provider = typeof rec.provider === 'string' ? rec.provider.trim() : '';
+        const model = typeof rec.model === 'string' ? rec.model.trim() : '';
+        if (provider && model && provider !== 'antigravity') {
+          const reflectionConfig = { provider, model };
+          engine.setMemoryReflectionConfig(reflectionConfig);
+          engine.setReflectionLlmCaller(
+            createReflectionLlmCallerFromConfig(reflectionConfig, dbService, workspaceRoot),
+          );
+        }
+      }
+    } catch (err) {
+      console.warn('[Server] Failed to parse memory_reflection_config from database:', err);
+    }
+  }
+
   for (const [key, val] of Object.entries(savedSettings)) {
     if (key.startsWith('plugin_enabled_')) {
       const pluginId = key.slice('plugin_enabled_'.length);
@@ -243,6 +266,7 @@ export function createApp(config: ServerConfig = {}): AppInstance {
   const wss = new WebSocketServer({
     server,
     path: '/ws',
+    maxPayload: maxBodySize,
     verifyClient: (info, callback) => {
       const req = info.req;
       const origin = req.headers.origin;
@@ -277,24 +301,38 @@ export function createApp(config: ServerConfig = {}): AppInstance {
   });
 
   const start = async (): Promise<number> => {
-    return new Promise((resolve) => {
-      server.listen(port, host, () => {
+    return new Promise((resolve, reject) => {
+      const onError = (err: Error) => {
+        server.off('listening', onListening);
+        reject(err);
+      };
+      const onListening = () => {
+        server.off('error', onError);
         const addr = server.address();
         const actualPort = typeof addr === 'object' && addr !== null ? addr.port : port;
         console.log(`⚡ Harni server listening on http://${host}:${actualPort} (WS path: /ws)`);
         console.log(`📁 Workspace Root: ${workspaceRoot}`);
         console.log(`💾 SQLite Database: ${dbService.getPath()}`);
         resolve(actualPort);
-      });
+      };
+      server.once('error', onError);
+      server.once('listening', onListening);
+      server.listen(port, host);
     });
   };
 
   const stop = async (): Promise<void> => {
+    OpenAIAuthPage.closeCallbackServer();
     await engine.dispose();
     await fsService.close();
     return new Promise((resolve) => {
       ptyService.close();
       dbService.close();
+      for (const client of wss.clients) {
+        try {
+          client.terminate();
+        } catch {}
+      }
       wss.close(() => {
         server.close(() => {
           resolve();

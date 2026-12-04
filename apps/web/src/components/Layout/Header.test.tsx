@@ -172,4 +172,12 @@ describe('Header Component', () => {
     fireEvent.click(screen.getByText('對話'));
     expect(useAgentStore.getState().activeWorkspaceView).toBe('chat');
   });
+
+  it('opens Command Palette when clicking the ⌘K trigger button', () => {
+    useAgentStore.setState({ isCommandPaletteOpen: false });
+    render(<Header />);
+    const trigger = screen.getByTestId('command-palette-trigger');
+    fireEvent.click(trigger);
+    expect(useAgentStore.getState().isCommandPaletteOpen).toBe(true);
+  });
 });

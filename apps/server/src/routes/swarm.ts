@@ -5,7 +5,7 @@ export function registerSwarmRoutes(router: Router): void {
   // GET /api/swarm/:sessionId - Return current swarm board state
   router.get('/api/swarm/:sessionId', ({ res, params, ctx }) => {
     try {
-      const sessionId = decodeURIComponent(params.sessionId || '');
+      const sessionId = params.sessionId || '';
       if (!sessionId) {
         sendJsonResponse(res, 400, { error: 'Missing sessionId' });
         return;
@@ -20,7 +20,7 @@ export function registerSwarmRoutes(router: Router): void {
   // POST /api/swarm/:sessionId/messages - Post a user message to the swarm board
   router.post('/api/swarm/:sessionId/messages', async ({ req, res, params, ctx }) => {
     try {
-      const sessionId = decodeURIComponent(params.sessionId || '');
+      const sessionId = params.sessionId || '';
       if (!sessionId) {
         sendJsonResponse(res, 400, { error: 'Missing sessionId' });
         return;
@@ -54,7 +54,7 @@ export function registerSwarmRoutes(router: Router): void {
   // POST /api/swarm/:sessionId/model - Switch model for a swarm member
   router.post('/api/swarm/:sessionId/model', async ({ req, res, params, ctx }) => {
     try {
-      const sessionId = decodeURIComponent(params.sessionId || '');
+      const sessionId = params.sessionId || '';
       if (!sessionId) {
         sendJsonResponse(res, 400, { success: false, message: 'Missing sessionId' });
         return;
@@ -98,7 +98,7 @@ export function registerSwarmRoutes(router: Router): void {
   // POST /api/swarm/:sessionId/worktree - Merge or discard a swarm member's worktree
   router.post('/api/swarm/:sessionId/worktree', async ({ req, res, params, ctx }) => {
     try {
-      const sessionId = decodeURIComponent(params.sessionId || '');
+      const sessionId = params.sessionId || '';
       if (!sessionId) {
         sendJsonResponse(res, 400, { success: false, message: 'Missing sessionId' });
         return;

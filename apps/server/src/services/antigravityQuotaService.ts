@@ -14,6 +14,7 @@ export class AntigravityQuotaService {
   private static instance: AntigravityQuotaService | null = null;
   private cache: QuotaCache | null = null;
   private readonly cacheTtlMs = 60_000; // 60 seconds TTL
+  private inFlightPromise: Promise<ModelQuotaResponse> | null = null;
 
   public static getInstance(): AntigravityQuotaService {
     if (!AntigravityQuotaService.instance) {
@@ -203,43 +204,54 @@ export class AntigravityQuotaService {
       return this.cache.response;
     }
 
-    try {
-      const binary = await AgyBinaryResolver.resolve();
-      const { stdout } = await execFileAsync(binary, ['-p', '/usage'], {
-        timeout: 15_000,
-        windowsHide: true,
-      });
-
-      const pools = AntigravityQuotaService.parseAgyUsageOutput(stdout);
-
-      const response: ModelQuotaResponse = {
-        provider: 'antigravity',
-        updatedAt: now,
-        pools: pools.length > 0 ? pools : AntigravityQuotaService.getDefaultFallbackPools(),
-      };
-
-      this.cache = { response, cachedAt: now };
-      return response;
-    } catch (err: unknown) {
-      const errorMsg = err instanceof Error ? err.message : String(err);
-      console.warn('[AntigravityQuotaService] Failed to query agy /usage:', errorMsg);
-
-      // If we have previous cache, return it with error note
-      if (this.cache) {
-        return {
-          ...this.cache.response,
-          error: `更新配額逾時或發生錯誤，顯示前次快取紀錄：${errorMsg}`,
-        };
-      }
-
-      const fallbackResponse: ModelQuotaResponse = {
-        provider: 'antigravity',
-        updatedAt: now,
-        pools: AntigravityQuotaService.getDefaultFallbackPools(),
-        error: `無法透過 Antigravity CLI 讀取即時配額 (${errorMsg})，已切換至預估基準狀態。`,
-      };
-
-      return fallbackResponse;
+    if (this.inFlightPromise) {
+      return await this.inFlightPromise;
     }
+
+    const queryPromise = (async (): Promise<ModelQuotaResponse> => {
+      try {
+        const binary = await AgyBinaryResolver.resolve();
+        const { stdout } = await execFileAsync(binary, ['-p', '/usage'], {
+          timeout: 15_000,
+          windowsHide: true,
+        });
+
+        const pools = AntigravityQuotaService.parseAgyUsageOutput(stdout);
+
+        const response: ModelQuotaResponse = {
+          provider: 'antigravity',
+          updatedAt: now,
+          pools: pools.length > 0 ? pools : AntigravityQuotaService.getDefaultFallbackPools(),
+        };
+
+        this.cache = { response, cachedAt: now };
+        return response;
+      } catch (err: unknown) {
+        const errorMsg = err instanceof Error ? err.message : String(err);
+        console.warn('[AntigravityQuotaService] Failed to query agy /usage:', errorMsg);
+
+        // If we have previous cache, return it with error note
+        if (this.cache) {
+          return {
+            ...this.cache.response,
+            error: `更新配額逾時或發生錯誤，顯示前次快取紀錄：${errorMsg}`,
+          };
+        }
+
+        const fallbackResponse: ModelQuotaResponse = {
+          provider: 'antigravity',
+          updatedAt: now,
+          pools: AntigravityQuotaService.getDefaultFallbackPools(),
+          error: `無法透過 Antigravity CLI 讀取即時配額 (${errorMsg})，已切換至預估基準狀態。`,
+        };
+
+        return fallbackResponse;
+      } finally {
+        this.inFlightPromise = null;
+      }
+    })();
+
+    this.inFlightPromise = queryPromise;
+    return await this.inFlightPromise;
   }
 }

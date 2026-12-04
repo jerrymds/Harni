@@ -4,6 +4,8 @@ import { LeftSidebar } from './components/Sidebar/LeftSidebar.js';
 import { ChatPanel } from './components/Chat/ChatPanel.js';
 import { OrchestratorPanel } from './components/Orchestrator/OrchestratorPanel.js';
 import { DocumentViewerDrawer } from './components/Viewer/DocumentViewerDrawer.js';
+import { DiffReviewPanel } from './components/Viewer/DiffReviewPanel.js';
+import { CommandPalette } from './components/Layout/CommandPalette.js';
 import { SettingsModal } from './components/Settings/SettingsModal.js';
 import { useAgentStore } from './store/useAgentStore.js';
 import { useThemeClasses } from './hooks/useThemeClasses.js';
@@ -21,6 +23,12 @@ export function App() {
     <div className={`flex h-screen w-screen flex-col bg-ag-void text-ag-textPrimary font-sans overflow-hidden transition-colors duration-200 ${combinedClasses}`}>
       {/* Settings Dialog */}
       <SettingsModal />
+
+      {/* Global Command Palette (Ctrl/Cmd + K) */}
+      <CommandPalette />
+
+      {/* Git Diff Review Overlay */}
+      <DiffReviewPanel />
 
       {/* Top Application Navigation & Status Beacon */}
       <Header />

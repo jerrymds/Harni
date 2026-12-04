@@ -66,6 +66,22 @@ export class SwarmStallMonitor {
     this.clearTimer(sessionId);
   }
 
+  public clearSession(sessionId: string): void {
+    if (!sessionId) return;
+    this.clearTimer(sessionId);
+    this.lastActivityAt.delete(sessionId);
+    this.disarmedSessions.delete(sessionId);
+  }
+
+  public clearAll(): void {
+    for (const timer of this.timers.values()) {
+      clearTimeout(timer);
+    }
+    this.timers.clear();
+    this.lastActivityAt.clear();
+    this.disarmedSessions.clear();
+  }
+
   private clearTimer(sessionId: string): void {
     const existing = this.timers.get(sessionId);
     if (existing) {

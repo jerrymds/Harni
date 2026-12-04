@@ -8,7 +8,7 @@ import {
   type WorkflowPluginCategory,
   type WorkflowPluginContext,
 } from '@harni/types';
-import { resolveCanonicalToolName } from '../tools/toolAdapter.js';
+import { normalizeToolArguments, resolveCanonicalToolName } from '../tools/toolAdapter.js';
 
 export class ToolGuardPlugin implements WorkflowPlugin {
   public readonly id = 'harni.tool-guard';
@@ -129,35 +129,45 @@ export class ToolGuardPlugin implements WorkflowPlugin {
       }
 
       if (toolCtx.canonicalToolName === 'invoke_subagent') {
-        const subagents = (
-          toolCtx.toolCall.arguments as
-            | { subagents?: Array<{ typeName?: string; isolation?: string }> }
-            | undefined
-        )?.subagents;
+        const normalizedArgs = normalizeToolArguments(
+          'invoke_subagent',
+          (toolCtx.toolCall.arguments ?? {}) as Record<string, unknown>,
+        );
+        const subagents = normalizedArgs.subagents as
+          | Array<{ typeName?: string; isolation?: string }>
+          | undefined;
 
-        if (Array.isArray(subagents)) {
-          for (const sub of subagents) {
-            if (
-              sub?.isolation === 'worktree' ||
-              sub?.isolation === 'share' ||
-              sub?.isolation === 'branch'
-            ) {
-              return {
-                toolCallId: toolCtx.toolCall.id,
-                isError: true,
-                output: `Worktree isolation is not permitted in 'ask' mode (read-only). Switch to 'code' mode to isolate or edit files.`,
-                summary: 'Blocked worktree subagent in ask mode',
-              };
-            }
-            const typeName = typeof sub?.typeName === 'string' ? sub.typeName.trim() : '';
-            if (!typeName || !this.isReadOnlySubagent(ctx, typeName)) {
-              return {
-                toolCallId: toolCtx.toolCall.id,
-                isError: true,
-                output: `Subagent type '${typeName || 'unknown'}' is not permitted in 'ask' mode (read-only). Only read-only subagents (e.g. 'researcher', 'architect') are allowed.`,
-                summary: `Blocked subagent '${typeName || 'unknown'}' in ask mode`,
-              };
-            }
+        if (!Array.isArray(subagents) || subagents.length === 0) {
+          return {
+            toolCallId: toolCtx.toolCall.id,
+            isError: true,
+            output:
+              "Invalid or missing 'subagents' argument for invoke_subagent in 'ask' mode (read-only).",
+            summary: 'Blocked invalid invoke_subagent in ask mode',
+          };
+        }
+
+        for (const sub of subagents) {
+          if (
+            sub?.isolation === 'worktree' ||
+            sub?.isolation === 'share' ||
+            sub?.isolation === 'branch'
+          ) {
+            return {
+              toolCallId: toolCtx.toolCall.id,
+              isError: true,
+              output: `Worktree isolation is not permitted in 'ask' mode (read-only). Switch to 'code' mode to isolate or edit files.`,
+              summary: 'Blocked worktree subagent in ask mode',
+            };
+          }
+          const typeName = typeof sub?.typeName === 'string' ? sub.typeName.trim() : '';
+          if (!typeName || !this.isReadOnlySubagent(ctx, typeName)) {
+            return {
+              toolCallId: toolCtx.toolCall.id,
+              isError: true,
+              output: `Subagent type '${typeName || 'unknown'}' is not permitted in 'ask' mode (read-only). Only read-only subagents (e.g. 'researcher', 'architect') are allowed.`,
+              summary: `Blocked subagent '${typeName || 'unknown'}' in ask mode`,
+            };
           }
         }
       }

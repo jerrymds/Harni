@@ -9,6 +9,7 @@ import {
   resolveCanonicalToolName,
 } from '../src/tools/toolAdapter.js';
 import { ToolRegistry } from '../src/tools/toolRegistry.js';
+import { SkillRegistry } from '../src/skills/skillRegistry.js';
 
 describe('toolAdapter & ToolRegistry agy compatibility', () => {
   let tmpDir: string;
@@ -162,9 +163,19 @@ describe('toolAdapter & ToolRegistry agy compatibility', () => {
     expect(isMutatingNativeTool('replace_file_content')).toBe(true);
     expect(isMutatingNativeTool('run_command')).toBe(true);
     expect(isMutatingNativeTool('execute_command')).toBe(true);
+    expect(isMutatingNativeTool('invoke_subagent')).toBe(true);
+    expect(isMutatingNativeTool('send_message')).toBe(true);
+    expect(isMutatingNativeTool('manage_subagents')).toBe(true);
+    expect(isMutatingNativeTool('create_directory')).toBe(true);
+    expect(isMutatingNativeTool('copy_file')).toBe(true);
+    expect(isMutatingNativeTool('patch_file')).toBe(true);
+    expect(isMutatingNativeTool('send_command_input')).toBe(true);
+    expect(isMutatingNativeTool('mcp_harni_invoke_subagent')).toBe(true);
+    expect(isMutatingNativeTool('mcp_harni_patch_file')).toBe(true);
     expect(isMutatingNativeTool('view_file')).toBe(false);
     expect(isMutatingNativeTool('grep_search')).toBe(false);
     expect(isMutatingNativeTool('list_dir')).toBe(false);
+    expect(isMutatingNativeTool('ask_question')).toBe(false);
   });
 
   it('strips mcp_harni_ prefix without touching mcp__other__tool and normalizes flat/extended invoke_subagent args', () => {
@@ -197,5 +208,43 @@ describe('toolAdapter & ToolRegistry agy compatibility', () => {
         autoMergeWorktree: false,
       },
     ]);
+  });
+
+  it('normalizes use_skill aliases to skillName and rejects empty targetContent in edit_file', async () => {
+    registry.setSkillRegistry(new SkillRegistry());
+
+    const normalizedSkill = normalizeToolArguments('use_skill', {
+      skill_name: 'code_review',
+      input: 'src/app.ts',
+    });
+    expect(normalizedSkill.skillName).toBe('code_review');
+    expect(normalizeToolArguments('use_skill', { Name: 'run_test_suite' }).skillName).toBe(
+      'run_test_suite',
+    );
+
+    const skillRes = await registry.executeTool(
+      'use_skill',
+      { skill_name: 'code_review' },
+      { workspaceRoot: tmpDir },
+    );
+    expect(skillRes.isError).toBe(false);
+    expect(skillRes.output).toContain('code_review');
+
+    const targetFile = path.join(tmpDir, 'guard.ts');
+    await fs.writeFile(targetFile, 'abc', 'utf-8');
+
+    const emptyTargetRes = await registry.executeTool(
+      'replace_file_content',
+      {
+        TargetFile: 'guard.ts',
+        TargetContent: '',
+        ReplacementContent: 'X',
+        AllowMultiple: true,
+      },
+      { workspaceRoot: tmpDir },
+    );
+    expect(emptyTargetRes.isError).toBe(true);
+    expect(emptyTargetRes.output).toBe('targetContent 不能為空字串');
+    expect(await fs.readFile(targetFile, 'utf-8')).toBe('abc');
   });
 });
