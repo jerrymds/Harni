@@ -1,22 +1,23 @@
 import type { Router } from './router.js';
 import { readJsonBody, sendJsonError, sendJsonResponse } from '../utils/http.js';
+import { st } from '../i18n/index.js';
 
 export function registerCredentialsRoutes(router: Router): void {
   // --- Credentials REST Endpoints (Encrypted Vault) ---
-  router.get('/api/credentials', ({ res, ctx }) => {
+  router.get('/api/credentials', ({ res, ctx, locale }) => {
     try {
       const credentials = ctx.dbService.getAllCredentialsStatus();
       sendJsonResponse(res, 200, { credentials });
     } catch (err: unknown) {
-      sendJsonError(res, err);
+      sendJsonError(res, err, 500, undefined, locale);
     }
   });
 
-  router.post('/api/credentials', async ({ req, res, ctx }) => {
+  router.post('/api/credentials', async ({ req, res, ctx, locale }) => {
     try {
       const body = await readJsonBody<{ provider?: string; apiKey?: string }>(req, ctx.readBodyOpts);
       if (!body || !body.provider) {
-        sendJsonResponse(res, 400, { error: 'Provider is required' });
+        sendJsonResponse(res, 400, { error: st(locale, 'credentials.providerRequired') });
         return;
       }
 
@@ -24,11 +25,11 @@ export function registerCredentialsRoutes(router: Router): void {
       const credentials = ctx.dbService.getAllCredentialsStatus();
       sendJsonResponse(res, 200, { success: true, credentials });
     } catch (err: unknown) {
-      sendJsonError(res, err);
+      sendJsonError(res, err, 500, undefined, locale);
     }
   });
 
-  router.delete('/api/credentials/:provider', ({ res, params, ctx }) => {
+  router.delete('/api/credentials/:provider', ({ res, params, ctx, locale }) => {
     try {
       const provider = (params.provider || '').trim();
       if (provider) {
@@ -37,7 +38,7 @@ export function registerCredentialsRoutes(router: Router): void {
       const credentials = ctx.dbService.getAllCredentialsStatus();
       sendJsonResponse(res, 200, { success: true, credentials });
     } catch (err: unknown) {
-      sendJsonError(res, err);
+      sendJsonError(res, err, 500, undefined, locale);
     }
   });
 }

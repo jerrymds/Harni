@@ -3,11 +3,12 @@ import type { LLMProviderType } from '@harni/types';
 import type { Router } from './router.js';
 import { sendJsonResponse } from '../utils/http.js';
 import { OpenAIAuthPage } from '../services/openaiAuthPage.js';
+import { st } from '../i18n/index.js';
 
 const LOCAL_KEYLESS_PROVIDERS = new Set(['ollama', 'lmstudio', 'vllm']);
 
 export function registerModelRoutes(router: Router): void {
-  router.get('/api/models', async ({ res, url, ctx }) => {
+  router.get('/api/models', async ({ res, url, ctx, locale }) => {
     try {
       const provider = (url.searchParams.get('provider') || 'antigravity') as LLMProviderType;
       const explicitApiKey = url.searchParams.get('apiKey');
@@ -41,8 +42,8 @@ export function registerModelRoutes(router: Router): void {
         const explicit = url.searchParams.get('apiKey');
         const oauth = ctx.dbService.getOAuthPayload('anthropic');
         if ((!explicit || !explicit.trim()) && oauth && (oauth.accessToken || oauth.access_token)) {
-          const { CLAUDE_OAUTH_MODELS } = await import('../services/anthropicAuthPage.js');
-          sendJsonResponse(res, 200, { models: CLAUDE_OAUTH_MODELS });
+          const { getClaudeOAuthModels } = await import('../services/anthropicAuthPage.js');
+          sendJsonResponse(res, 200, { models: getClaudeOAuthModels(locale) });
           return;
         }
       }
@@ -51,9 +52,9 @@ export function registerModelRoutes(router: Router): void {
         const explicit = url.searchParams.get('apiKey');
         const oauth = ctx.dbService.getOAuthPayload('openai');
         if ((!explicit || !explicit.trim()) && oauth?.accessToken) {
-          const session = await OpenAIAuthPage.ensureSession(ctx.dbService);
-          if (!session) throw new Error('OpenAI 訂閱登入已失效，請重新登入。');
-          const models = await OpenAIAuthPage.fetchSubscriptionModels(session);
+          const session = await OpenAIAuthPage.ensureSession(ctx.dbService, locale);
+          if (!session) throw new Error(st(locale, 'models.openaiSessionInvalid'));
+          const models = await OpenAIAuthPage.fetchSubscriptionModels(session, locale);
           sendJsonResponse(res, 200, { models });
           return;
         }

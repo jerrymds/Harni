@@ -8,3 +8,4 @@ export * from './probe.js';
 export * from './dynamicHarness.js';
 export * from './plugin.js';
 export * from './memory.js';
+export * from './i18n.js';

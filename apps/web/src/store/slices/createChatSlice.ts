@@ -1,6 +1,7 @@
 import type { StateCreator } from 'zustand';
 import { normalizeAgentMode, type AgentStatus, type ChatMessage, type ChatSession, type ModelInfo } from '@harni/types';
 import type { AgentStoreState, ChatSlice, QueuedPromptItem } from '../types.js';
+import { t } from '../../i18n/index.js';
 import {
   apiFetch,
   cleanChangedFilePath,
@@ -92,7 +93,7 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
       if (s.id === currentSessionId) {
         return {
           ...s,
-          title: s.messageCount === 0 ? (prompt.trim() ? prompt.slice(0, 26) + (prompt.length > 26 ? '...' : '') : (attachments?.[0]?.name || '新對話')) : s.title,
+          title: s.messageCount === 0 ? (prompt.trim() ? prompt.slice(0, 26) + (prompt.length > 26 ? '...' : '') : (attachments?.[0]?.name || t('notifications.defaults.newConversation'))) : s.title,
           messageCount: s.messageCount + 1,
           mode: selectedMode,
           provider: selectedProvider,
@@ -165,6 +166,7 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
         contextFiles,
         workspaceRoot: workspaceRoot || undefined,
         history: messages,
+        locale: get().locale,
       },
     };
     ws.send(JSON.stringify(msg));
@@ -281,7 +283,7 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
               s.messageCount === 0
                 ? nextItem.prompt.trim()
                   ? nextItem.prompt.slice(0, 26) + (nextItem.prompt.length > 26 ? '...' : '')
-                  : nextItem.attachments?.[0]?.name || '新對話'
+                  : nextItem.attachments?.[0]?.name || t('notifications.defaults.newConversation')
                 : s.title,
             messageCount: s.messageCount + 1,
             mode,
@@ -349,6 +351,7 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
           contextFiles: nextItem.contextFiles,
           workspaceRoot: workspaceRoot || undefined,
           history: prevMessages,
+          locale: get().locale,
         },
       }),
     );
@@ -444,7 +447,7 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
     const newSessionItem: ChatSession = {
       id: newId,
       folderId,
-      title: `Task #${sessions.length + 1}`,
+      title: t('notifications.defaults.taskNumbered', { number: sessions.length + 1 }),
       createdAt: Date.now(),
       updatedAt: Date.now(),
       messageCount: 0,
@@ -624,7 +627,7 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
       const defaultSession: ChatSession = {
         id: defaultId,
         folderId,
-        title: 'Current Task',
+        title: t('notifications.defaults.currentTask'),
         createdAt: Date.now(),
         updatedAt: Date.now(),
         messageCount: 0,
@@ -898,7 +901,9 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
     const forkedSession: ChatSession = {
       id: forkedId,
       folderId: forkedFolderId,
-      title: `${(currentSession?.title || '對話').replace(/\s*\(Fork\)$/, '')} (Fork)`,
+      title: t('notifications.defaults.forkTitle', {
+        title: (currentSession?.title || t('notifications.defaults.conversation')).replace(/\s*\(Fork\)$/, ''),
+      }),
       createdAt: now,
       updatedAt: now,
       messageCount: forkedMessages.length,

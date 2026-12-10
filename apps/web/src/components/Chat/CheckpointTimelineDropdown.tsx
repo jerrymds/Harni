@@ -1,6 +1,7 @@
 import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, History, RotateCcw } from 'lucide-react';
 import type { CheckpointInfo } from '@harni/types';
+import { useI18n } from '../../i18n/useI18n.js';
 
 export interface CheckpointTimelineDropdownProps {
   checkpoints: CheckpointInfo[];
@@ -9,9 +10,10 @@ export interface CheckpointTimelineDropdownProps {
   onRollback: (checkpointId: string) => void;
 }
 
-function formatCheckpointTime(timestamp: number): string {
+function formatCheckpointTime(timestamp: number, locale: string): string {
   try {
-    return new Date(timestamp).toLocaleString('zh-TW', {
+    const intlLocale = locale === 'en' ? 'en-US' : locale;
+    return new Date(timestamp).toLocaleString(intlLocale, {
       month: '2-digit',
       day: '2-digit',
       hour: '2-digit',
@@ -29,6 +31,7 @@ export const CheckpointTimelineDropdown: React.FC<CheckpointTimelineDropdownProp
     const [isOpen, setIsOpen] = useState(false);
     const [confirmingId, setConfirmingId] = useState<string | null>(null);
     const dropdownRef = useRef<HTMLDivElement>(null);
+    const { t, locale } = useI18n();
 
     const sortedCheckpoints = useMemo(
       () => [...checkpoints].sort((a, b) => b.createdAt - a.createdAt),
@@ -89,10 +92,14 @@ export const CheckpointTimelineDropdown: React.FC<CheckpointTimelineDropdownProp
           aria-expanded={isOpen}
           aria-haspopup="menu"
           className="flex items-center space-x-1.5 px-2.5 py-1 rounded-lg border border-amber-300/80 bg-amber-500/10 hover:bg-amber-500/20 text-amber-800 dark:text-amber-300 text-[11px] font-medium transition-all cursor-pointer shadow-soft disabled:opacity-50 disabled:cursor-not-allowed"
-          title="檢視並還原工作區任務快照"
+          title={t('chat.checkpoints.triggerTitle')}
         >
           <RotateCcw className={`h-3 w-3 ${isReverting ? 'animate-spin' : ''}`} />
-          <span>{isReverting ? '還原中...' : `還原快照 (${checkpoints.length})`}</span>
+          <span>
+            {isReverting
+              ? t('chat.checkpoints.reverting')
+              : t('chat.checkpoints.triggerLabel', { count: checkpoints.length })}
+          </span>
           <ChevronDown
             className={`h-3 w-3 transition-transform duration-150 ${isOpen ? 'rotate-180' : ''}`}
           />
@@ -107,10 +114,10 @@ export const CheckpointTimelineDropdown: React.FC<CheckpointTimelineDropdownProp
             <div className="flex items-center justify-between px-2 py-1.5 border-b border-ag-border/60 text-xs">
               <div className="flex items-center space-x-1.5 font-semibold text-ag-textPrimary">
                 <History className="h-3.5 w-3.5 text-amber-500" />
-                <span>快照時間軸 (Checkpoints)</span>
+                <span>{t('chat.checkpoints.menuTitle')}</span>
               </div>
               <span className="font-mono text-[10px] text-amber-700 dark:text-amber-300 bg-amber-500/15 px-1.5 py-0.5 rounded-md">
-                {sortedCheckpoints.length} 個快照
+                {t('chat.checkpoints.count', { count: sortedCheckpoints.length })}
               </span>
             </div>
 
@@ -128,18 +135,20 @@ export const CheckpointTimelineDropdown: React.FC<CheckpointTimelineDropdownProp
                     <div className="min-w-0 flex-1 space-y-1">
                       <div
                         className="font-medium text-ag-textPrimary truncate"
-                        title={ckpt.description || '任務快照'}
+                        title={ckpt.description || t('chat.checkpoints.defaultDescription')}
                       >
-                        {ckpt.description?.trim() || '任務快照'}
+                        {ckpt.description?.trim() || t('chat.checkpoints.defaultDescription')}
                       </div>
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] text-ag-textMuted font-mono">
-                        <span>{formatCheckpointTime(ckpt.createdAt)}</span>
+                        <span>{formatCheckpointTime(ckpt.createdAt, locale)}</span>
                         {shortHash && (
                           <span className="px-1 py-0.2 rounded bg-ag-panel border border-ag-border text-ag-textSecondary">
                             {shortHash}
                           </span>
                         )}
-                        {filesCount > 0 && <span>{filesCount} 個檔案</span>}
+                        {filesCount > 0 && (
+                          <span>{t('chat.checkpoints.filesCount', { count: filesCount })}</span>
+                        )}
                       </div>
                     </div>
 
@@ -152,14 +161,14 @@ export const CheckpointTimelineDropdown: React.FC<CheckpointTimelineDropdownProp
                             disabled={isReverting || disabled}
                             className="px-2 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[10.5px] font-medium transition-colors cursor-pointer disabled:opacity-50"
                           >
-                            確認還原
+                            {t('chat.checkpoints.confirmRestore')}
                           </button>
                           <button
                             type="button"
                             onClick={() => setConfirmingId(null)}
                             className="px-2 py-1 rounded-lg border border-ag-border bg-ag-panel text-ag-textSecondary hover:text-ag-textPrimary text-[10.5px] transition-colors cursor-pointer"
                           >
-                            取消
+                            {t('chat.checkpoints.cancel')}
                           </button>
                         </>
                       ) : (
@@ -169,7 +178,7 @@ export const CheckpointTimelineDropdown: React.FC<CheckpointTimelineDropdownProp
                           disabled={isReverting || disabled}
                           className="px-2.5 py-1 rounded-lg border border-amber-300/80 bg-amber-500/10 hover:bg-amber-500/20 text-amber-800 dark:text-amber-300 text-[10.5px] font-medium transition-colors cursor-pointer disabled:opacity-50"
                         >
-                          還原
+                          {t('chat.checkpoints.restore')}
                         </button>
                       )}
                     </div>

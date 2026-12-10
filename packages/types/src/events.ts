@@ -12,6 +12,7 @@ import type {
   ThinkingDepth,
 } from './agent.js';
 import type { CheckpointInfo, FileDiff, FileDiagnosticsResult, FileNode, WorkspaceInfo, WorktreeStatusInfo } from './files.js';
+import type { AppLocale } from './i18n.js';
 import type { MemoryItem, MemoryReflectionSummary } from './memory.js';
 import type { ToolCallRequest, ToolResult } from './tools.js';
 
@@ -154,7 +155,9 @@ export interface ClientToServerEvents {
     history?: import('./agent.js').ChatMessage[];
     maxTurns?: number;
     contextWindow?: number;
+    locale?: AppLocale;
   };
+  'locale:set': { locale: AppLocale };
   'task:new': { sessionId?: string } | Record<string, never>;
   'task:cancel': { taskId?: string; sessionId?: string };
   'subagent:kill': { subagentId: string; sessionId?: string };

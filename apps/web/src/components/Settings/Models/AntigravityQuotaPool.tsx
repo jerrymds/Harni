@@ -10,9 +10,11 @@ import {
   Sparkles,
 } from 'lucide-react';
 import type { ModelQuotaItem, ModelQuotaPool } from '@harni/types';
+import { useI18n } from '../../../i18n/useI18n.js';
 import { useAgentStore, useShallow } from '../../../store/useAgentStore.js';
 
 export const AntigravityQuotaPool: React.FC = () => {
+  const { t } = useI18n();
   const { quotaInfo, isLoadingQuota, fetchModelQuota } = useAgentStore(
     useShallow((s) => ({
       quotaInfo: s.quotaInfo,
@@ -47,7 +49,7 @@ export const AntigravityQuotaPool: React.FC = () => {
       return (
         <span className="inline-flex items-center space-x-1 rounded-full bg-rose-50 border border-rose-200 px-2 py-0.5 text-[10.5px] font-semibold text-rose-700">
           <AlertCircle className="h-3 w-3 text-rose-500" />
-          <span>額度即將耗盡</span>
+          <span>{t('models.quota.statusCritical')}</span>
         </span>
       );
     }
@@ -55,14 +57,14 @@ export const AntigravityQuotaPool: React.FC = () => {
       return (
         <span className="inline-flex items-center space-x-1 rounded-full bg-amber-50 border border-amber-200 px-2 py-0.5 text-[10.5px] font-semibold text-amber-700">
           <AlertTriangle className="h-3 w-3 text-amber-500" />
-          <span>配額注意 ({minPercent}%)</span>
+          <span>{t('models.quota.statusWarning', { percent: minPercent })}</span>
         </span>
       );
     }
     return (
       <span className="inline-flex items-center space-x-1 rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-700">
         <CheckCircle2 className="h-3 w-3 text-emerald-500" />
-        <span>額度充足 ({minPercent}%)</span>
+        <span>{t('models.quota.statusHealthy', { percent: minPercent })}</span>
       </span>
     );
   };
@@ -96,7 +98,7 @@ export const AntigravityQuotaPool: React.FC = () => {
               item.remainingPercent,
             )}`}
           >
-            {item.remainingPercent}% 剩餘
+            {t('models.quota.remaining', { percent: item.remainingPercent })}
           </span>
         </div>
 
@@ -114,7 +116,7 @@ export const AntigravityQuotaPool: React.FC = () => {
         {item.resetTimeFormatted && (
           <div className="flex items-center space-x-1 text-[10.5px] text-slate-500 pl-0.5">
             <Clock className="h-3 w-3 text-slate-400 shrink-0" />
-            <span>重置時間：{item.resetTimeFormatted}</span>
+            <span>{t('models.quota.resetTime', { time: item.resetTimeFormatted })}</span>
           </div>
         )}
       </div>
@@ -131,13 +133,13 @@ export const AntigravityQuotaPool: React.FC = () => {
           </div>
           <div>
             <div className="flex items-center space-x-2">
-              <span className="text-xs font-bold text-slate-900">模型額度池 (Model Quota Pool)</span>
+              <span className="text-xs font-bold text-slate-900">{t('models.quota.headerTitle')}</span>
               <span className="rounded-full bg-blue-100/70 border border-blue-200 px-2 py-0.2 font-mono text-[9.5px] font-medium text-blue-700">
-                Antigravity 官方同步
+                {t('models.quota.badgeOfficial')}
               </span>
             </div>
             <p className="text-[10.5px] text-slate-500">
-              即時追蹤 Google Antigravity 帳號的 5 小時動態滾動額度與每週累計配額
+              {t('models.quota.headerDesc')}
             </p>
           </div>
         </div>
@@ -148,11 +150,11 @@ export const AntigravityQuotaPool: React.FC = () => {
             type="button"
             onClick={handleRefresh}
             disabled={isLoadingQuota}
-            title="重新查詢 Antigravity 即時額度"
+            title={t('models.quota.refreshTitle')}
             className="flex items-center space-x-1 rounded-xl border border-ag-border bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 hover:text-blue-600 cursor-pointer shadow-xs transition-colors disabled:opacity-50"
           >
             <RefreshCw className={`h-3 w-3 ${isLoadingQuota ? 'animate-spin text-ag-blue' : ''}`} />
-            <span>{isLoadingQuota ? '查詢中...' : '重新整理'}</span>
+            <span>{isLoadingQuota ? t('models.quota.refreshing') : t('models.quota.refreshButton')}</span>
           </button>
         </div>
       </div>
@@ -168,13 +170,12 @@ export const AntigravityQuotaPool: React.FC = () => {
               </span>
             </div>
             <span className="shrink-0 inline-flex items-center space-x-1 rounded-full bg-blue-50 border border-blue-200 px-2 py-0.5 text-[9.5px] font-semibold text-blue-700">
-              <span>⚡ Flash & Pro 共享運算</span>
+              <span>{t('models.quota.sharedComputeBadge')}</span>
             </span>
           </div>
 
           <p className="text-[11px] text-slate-500 leading-relaxed">
-            {geminiPool.description ||
-              'Gemini 3.8 / 3.7 / 2.5 系列模型統一依計算複雜度折算，共用滑動重置額度。'}
+            {geminiPool.description || t('models.quota.defaultPoolDesc')}
           </p>
 
           <div className="space-y-3 pt-1">
@@ -197,7 +198,7 @@ export const AntigravityQuotaPool: React.FC = () => {
                 </span>
                 {pool.isShared && (
                   <span className="rounded bg-slate-100 px-1.5 py-0.2 text-[9px] text-slate-600 font-medium">
-                    共享
+                    {t('models.quota.sharedBadge')}
                   </span>
                 )}
               </div>
@@ -224,13 +225,11 @@ export const AntigravityQuotaPool: React.FC = () => {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 pt-1 text-[10.5px] text-slate-400">
         <div className="flex items-center space-x-1.5">
           <Info className="h-3 w-3 text-blue-500 shrink-0" />
-          <span>
-            提示：高上下文與深度思考會加速額度消耗；5 小時滾動窗口將隨時間自然向前滑動補充。
-          </span>
+          <span>{t('models.quota.tip')}</span>
         </div>
         {quotaInfo?.updatedAt && (
           <span className="shrink-0 font-mono text-[10px] text-slate-400">
-            最後同步: {new Date(quotaInfo.updatedAt).toLocaleTimeString()}
+            {t('models.quota.lastSync', { time: new Date(quotaInfo.updatedAt).toLocaleTimeString() })}
           </span>
         )}
       </div>

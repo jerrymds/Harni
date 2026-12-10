@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import type { ChatSession, WorkspaceFolder } from '@harni/types';
+import { useI18n } from '../../i18n/useI18n.js';
 
 interface ActionQueueSectionProps {
   sessions: ChatSession[];
@@ -36,6 +37,7 @@ export const ActionQueueSection: React.FC<ActionQueueSectionProps> = ({
   const [rejectOpenMap, setRejectOpenMap] = useState<Record<string, boolean>>({});
   const [selectedOptionsMap, setSelectedOptionsMap] = useState<Record<string, string[]>>({});
   const [customInputMap, setCustomInputMap] = useState<Record<string, string>>({});
+  const { t } = useI18n();
 
   const actionSessions = sessions.filter((s) => s.pendingApproval || s.pendingQuestion);
 
@@ -44,7 +46,7 @@ export const ActionQueueSection: React.FC<ActionQueueSectionProps> = ({
   }
 
   const getFolderName = (folderId?: string) =>
-    folders.find((f) => f.id === folderId)?.name || '未分類工作區';
+    folders.find((f) => f.id === folderId)?.name || t('orchestrator.actionQueue.uncategorizedWorkspace');
 
   const toggleOption = (questionKey: string, option: string, isMulti: boolean) => {
     setSelectedOptionsMap((prev) => {
@@ -106,21 +108,21 @@ export const ActionQueueSection: React.FC<ActionQueueSectionProps> = ({
 
   return (
     <section
-      aria-label="待處理審批與提問佇列"
+      aria-label={t('orchestrator.actionQueue.sectionAria')}
       className="rounded-2xl border border-amber-400/40 bg-amber-500/5 p-4 shadow-soft"
     >
       <div className="flex items-center justify-between mb-3">
         <div className="flex items-center gap-2">
           <ShieldAlert className="h-4 w-4 text-amber-500" />
           <h2 className="text-sm font-bold text-ag-textPrimary">
-            待處理審批與提問佇列 (Action Queue)
+            {t('orchestrator.actionQueue.title')}
           </h2>
           <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[11px] font-mono font-semibold text-amber-700 dark:text-amber-300">
             {actionSessions.length}
           </span>
         </div>
         <span className="text-[11px] text-ag-textMuted">
-          可直接原地審批或回覆，無須離開調度中心
+          {t('orchestrator.actionQueue.subtitle')}
         </span>
       </div>
 
@@ -155,7 +157,7 @@ export const ActionQueueSection: React.FC<ActionQueueSectionProps> = ({
                       <div className="flex items-center gap-2 min-w-0">
                         <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-700 dark:text-amber-300 shrink-0">
                           <ShieldAlert className="h-3 w-3" />
-                          工具審批
+                          {t('orchestrator.actionQueue.toolApprovalBadge')}
                         </span>
                         <span className="text-xs font-semibold text-ag-textPrimary truncate">
                           {session.title}
@@ -169,7 +171,7 @@ export const ActionQueueSection: React.FC<ActionQueueSectionProps> = ({
                         onClick={() => onSwitchSession(session.id)}
                         className="inline-flex items-center gap-1 text-[11px] text-ag-primary hover:underline shrink-0 cursor-pointer"
                       >
-                        <span>前往對話</span>
+                        <span>{t('orchestrator.actionQueue.goToChat')}</span>
                         <ArrowUpRight className="h-3 w-3" />
                       </button>
                     </div>
@@ -180,7 +182,7 @@ export const ActionQueueSection: React.FC<ActionQueueSectionProps> = ({
                       </span>
                       {approval.subagentRole && (
                         <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-400 border border-indigo-500/20">
-                          Subagent: {approval.subagentRole}
+                          {t('orchestrator.actionQueue.subagentTag', { role: approval.subagentRole })}
                         </span>
                       )}
                     </div>
@@ -205,7 +207,7 @@ export const ActionQueueSection: React.FC<ActionQueueSectionProps> = ({
                         onChange={(e) =>
                           setFeedbackMap((prev) => ({ ...prev, [approvalKey]: e.target.value }))
                         }
-                        placeholder="輸入拒絕原因或修改指示..."
+                        placeholder={t('orchestrator.actionQueue.rejectPlaceholder')}
                         className="mt-2 w-full rounded-lg border border-ag-border bg-ag-void px-2.5 py-1.5 text-xs text-ag-textPrimary outline-none focus:border-ag-primary"
                       />
                     )}
@@ -220,7 +222,7 @@ export const ActionQueueSection: React.FC<ActionQueueSectionProps> = ({
                         }
                         className="rounded-lg border border-ag-border bg-ag-sidebar px-2.5 py-1 text-xs font-medium text-ag-textSecondary hover:text-ag-textPrimary cursor-pointer"
                       >
-                        拒絕並反饋
+                        {t('orchestrator.actionQueue.rejectWithFeedback')}
                       </button>
                     ) : (
                       <button
@@ -231,7 +233,7 @@ export const ActionQueueSection: React.FC<ActionQueueSectionProps> = ({
                         className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-3 py-1 text-xs font-medium text-white hover:bg-rose-500 cursor-pointer"
                       >
                         <X className="h-3.5 w-3.5" />
-                        <span>確認拒絕</span>
+                        <span>{t('orchestrator.actionQueue.confirmReject')}</span>
                       </button>
                     )}
                     <button
@@ -240,7 +242,7 @@ export const ActionQueueSection: React.FC<ActionQueueSectionProps> = ({
                       className="inline-flex items-center gap-1 rounded-lg bg-ag-primary px-3 py-1 text-xs font-semibold text-white hover:opacity-90 cursor-pointer"
                     >
                       <Check className="h-3.5 w-3.5" />
-                      <span>允許執行</span>
+                      <span>{t('orchestrator.actionQueue.approveAction')}</span>
                     </button>
                   </div>
                 </div>
@@ -257,7 +259,7 @@ export const ActionQueueSection: React.FC<ActionQueueSectionProps> = ({
                       <div className="flex items-center gap-2 min-w-0">
                         <span className="inline-flex items-center gap-1 rounded-md bg-ag-primaryLight px-2 py-0.5 text-[11px] font-semibold text-ag-primary shrink-0">
                           <HelpCircle className="h-3 w-3" />
-                          等待提問回覆
+                          {t('orchestrator.actionQueue.waitingReplyBadge')}
                         </span>
                         <span className="text-xs font-semibold text-ag-textPrimary truncate">
                           {session.title}
@@ -271,7 +273,7 @@ export const ActionQueueSection: React.FC<ActionQueueSectionProps> = ({
                         onClick={() => onSwitchSession(session.id)}
                         className="inline-flex items-center gap-1 text-[11px] text-ag-primary hover:underline shrink-0 cursor-pointer"
                       >
-                        <span>前往對話</span>
+                        <span>{t('orchestrator.actionQueue.goToChat')}</span>
                         <ArrowUpRight className="h-3 w-3" />
                       </button>
                     </div>
@@ -327,7 +329,7 @@ export const ActionQueueSection: React.FC<ActionQueueSectionProps> = ({
                             [questionKey]: e.target.value,
                           }))
                         }
-                        placeholder="補充說明或自訂回答..."
+                        placeholder={t('orchestrator.actionQueue.customInputPlaceholder')}
                         className="w-full rounded-lg border border-ag-border bg-ag-void px-2.5 py-1.5 text-xs text-ag-textPrimary outline-none focus:border-ag-primary"
                       />
                     )}
@@ -348,7 +350,7 @@ export const ActionQueueSection: React.FC<ActionQueueSectionProps> = ({
                       className="inline-flex items-center gap-1 rounded-lg bg-ag-primary px-3 py-1 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                     >
                       <Send className="h-3.5 w-3.5" />
-                      <span>送出回答</span>
+                      <span>{t('orchestrator.actionQueue.submitAnswer')}</span>
                     </button>
                   </div>
                 </div>

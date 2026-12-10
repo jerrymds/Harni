@@ -29,17 +29,10 @@ import type {
   MemorySource,
   MemoryStalenessReport,
 } from '@harni/types';
+import { useI18n } from '../../../i18n/useI18n.js';
 import { useAgentStore, useShallow } from '../../../store/useAgentStore.js';
 import { resolveAllProviders } from '../Models/providerRegistry.js';
 import { SearchableModelSelect } from '../Models/SearchableModelSelect.js';
-
-const CATEGORY_LABELS: Record<MemoryCategory, string> = {
-  preference: '偏好 preference',
-  fact: '事實 fact',
-  procedural: '程序 procedural',
-  pitfall: '避坑 pitfall',
-  decision: '決策 decision',
-};
 
 const CATEGORY_BADGE_STYLES: Record<MemoryCategory, string> = {
   preference: 'bg-purple-50 text-purple-700 border-purple-200',
@@ -47,16 +40,6 @@ const CATEGORY_BADGE_STYLES: Record<MemoryCategory, string> = {
   procedural: 'bg-emerald-50 text-emerald-700 border-emerald-200',
   pitfall: 'bg-rose-50 text-rose-700 border-rose-200',
   decision: 'bg-amber-50 text-amber-700 border-amber-200',
-};
-
-const SOURCE_LABELS: Record<MemorySource, string> = {
-  explicit_tool: 'Agent 記住',
-  user_ui: '手動建立',
-  auto_experience: '自動學習',
-  migrated: '已遷移',
-  reflection: 'AI 反思',
-  user_feedback: '回饋學習',
-  compaction_flush: '壓縮搶救',
 };
 
 const SOURCE_BADGE_STYLES: Record<MemorySource, string> = {
@@ -68,29 +51,6 @@ const SOURCE_BADGE_STYLES: Record<MemorySource, string> = {
   user_feedback: 'border-teal-200 bg-teal-50 text-teal-700',
   compaction_flush: 'border-orange-200 bg-orange-50 text-orange-700',
 };
-
-const LEARNING_MODE_OPTIONS: ReadonlyArray<{
-  id: MemoryLearningMode;
-  label: string;
-  title: string;
-}> = [
-  {
-    id: 'manual',
-    label: '手動',
-    title: '僅透過明確指令或 memory_save 寫入，不自動反思',
-  },
-  {
-    id: 'light',
-    label: '輕量',
-    title: '以低成本規則記錄回饋與經驗，不額外呼叫 Fast 模型',
-  },
-  {
-    id: 'auto',
-    label: '自動反思',
-    title:
-      '使用 Fast 模型進行背景反思、衝突整合與壓縮前搶救（Google Antigravity 會自動降級為本機規則萃取，不啟動背景 agy 呼叫）',
-  },
-];
 
 interface MemoryFormState {
   title: string;
@@ -149,6 +109,44 @@ const KNOWN_PRESET_MODELS = new Set(
 );
 
 export const MemoryManager: React.FC = () => {
+  const { t } = useI18n();
+  const CATEGORY_LABELS: Record<MemoryCategory, string> = {
+    preference: t('memory.categories.preference'),
+    fact: t('memory.categories.fact'),
+    procedural: t('memory.categories.procedural'),
+    pitfall: t('memory.categories.pitfall'),
+    decision: t('memory.categories.decision'),
+  };
+  const SOURCE_LABELS: Record<MemorySource, string> = {
+    explicit_tool: t('memory.sources.explicit_tool'),
+    user_ui: t('memory.sources.user_ui'),
+    auto_experience: t('memory.sources.auto_experience'),
+    migrated: t('memory.sources.migrated'),
+    reflection: t('memory.sources.reflection'),
+    user_feedback: t('memory.sources.user_feedback'),
+    compaction_flush: t('memory.sources.compaction_flush'),
+  };
+  const LEARNING_MODE_OPTIONS: ReadonlyArray<{
+    id: MemoryLearningMode;
+    label: string;
+    title: string;
+  }> = [
+    {
+      id: 'manual',
+      label: t('memory.learningMode.manual'),
+      title: t('memory.learningMode.manualTitle'),
+    },
+    {
+      id: 'light',
+      label: t('memory.learningMode.light'),
+      title: t('memory.learningMode.lightTitle'),
+    },
+    {
+      id: 'auto',
+      label: t('memory.learningMode.auto'),
+      title: t('memory.learningMode.autoTitle'),
+    },
+  ];
   const {
     memories,
     memoryTotal,
@@ -292,7 +290,7 @@ export const MemoryManager: React.FC = () => {
   const activeReflectionStatus =
     memoryReflectionModel.provider && memoryReflectionModel.model
       ? `${activeReflectionProviderCfg?.name || memoryReflectionModel.provider} / ${memoryReflectionModel.model}`
-      : '跟隨當前對話模型';
+      : t('memory.reflection.followActive');
 
   useEffect(() => {
     setEmbeddingEnabled(memoryEmbeddingConfig.enabled);
@@ -458,7 +456,7 @@ export const MemoryManager: React.FC = () => {
     });
     if (ok) {
       setEmbeddingApiKey('');
-      setEmbeddingFeedback('已清除 API Key');
+      setEmbeddingFeedback(t('memory.embeddings.keyCleared'));
     }
   };
 
@@ -489,7 +487,9 @@ export const MemoryManager: React.FC = () => {
       trimmedProvider ? { provider: trimmedProvider, model: trimmedModel } : {},
     );
     if (ok) {
-      setReflectionFeedback(trimmedProvider ? '已儲存反思模型設定' : '已恢復跟隨當前對話模型');
+      setReflectionFeedback(
+        trimmedProvider ? t('memory.reflection.savedFeedback') : t('memory.reflection.resetFeedback'),
+      );
     }
   };
 
@@ -518,7 +518,7 @@ export const MemoryManager: React.FC = () => {
     });
     if (ok) {
       setEmbeddingApiKey('');
-      setEmbeddingFeedback('已儲存語義向量設定');
+      setEmbeddingFeedback(t('memory.embeddings.settingsSaved'));
     }
   };
 
@@ -526,7 +526,12 @@ export const MemoryManager: React.FC = () => {
     setEmbeddingFeedback(null);
     const res = await reindexMemoryEmbeddings();
     if (res) {
-      setEmbeddingFeedback(`索引完成：成功 ${res.indexedCount} 筆，失敗 ${res.failedCount} 筆`);
+      setEmbeddingFeedback(
+        t('memory.embeddings.reindexDone', {
+          indexed: res.indexedCount,
+          failed: res.failedCount,
+        }),
+      );
     }
   };
 
@@ -540,23 +545,23 @@ export const MemoryManager: React.FC = () => {
           </div>
           <div>
             <h3 className="text-xs font-semibold text-ag-textPrimary">
-              長期記憶管理 (Long-Term Memory)
+              {t('memory.header.title')}
             </h3>
             <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[10.5px]">
               <span className="rounded-full border border-ag-border bg-ag-panel px-2 py-0.5 text-ag-textSecondary font-medium">
-                總計 {memoryStats.total}
+                {t('memory.header.total', { count: memoryStats.total })}
               </span>
               <span className="inline-flex items-center space-x-1 rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-indigo-700 font-medium">
                 <Globe className="h-2.5 w-2.5" />
-                <span>全域 {memoryStats.globalCount}</span>
+                <span>{t('memory.header.global', { count: memoryStats.globalCount })}</span>
               </span>
               <span className="inline-flex items-center space-x-1 rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-sky-700 font-medium">
                 <Folder className="h-2.5 w-2.5" />
-                <span>工作區 {memoryStats.workspaceCount}</span>
+                <span>{t('memory.header.workspace', { count: memoryStats.workspaceCount })}</span>
               </span>
               <span className="inline-flex items-center space-x-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-amber-700 font-medium">
                 <Pin className="h-2.5 w-2.5" />
-                <span>已釘選 {memoryStats.pinnedCount}</span>
+                <span>{t('memory.header.pinned', { count: memoryStats.pinnedCount })}</span>
               </span>
             </div>
           </div>
@@ -570,7 +575,7 @@ export const MemoryManager: React.FC = () => {
             className="flex items-center space-x-1.5 rounded-xl border border-ag-border bg-ag-panel px-3 py-1.5 text-xs text-ag-textSecondary hover:text-ag-primary hover:border-ag-primary/40 transition-colors cursor-pointer disabled:opacity-50"
           >
             <AlertTriangle className={`h-3.5 w-3.5 ${isCheckingStaleness ? 'animate-pulse' : ''}`} />
-            <span>檢測過期</span>
+            <span>{t('memory.header.checkStaleness')}</span>
           </button>
           <button
             type="button"
@@ -583,7 +588,7 @@ export const MemoryManager: React.FC = () => {
             }`}
           >
             <Database className="h-3.5 w-3.5" />
-            <span>語義向量</span>
+            <span>{t('memory.header.embeddings')}</span>
           </button>
           <button
             type="button"
@@ -592,7 +597,7 @@ export const MemoryManager: React.FC = () => {
             className="flex items-center space-x-1.5 rounded-xl border border-ag-border bg-ag-panel px-3 py-1.5 text-xs text-ag-textSecondary hover:text-ag-primary hover:border-ag-primary/40 transition-colors cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${isLoadingMemories ? 'animate-spin' : ''}`} />
-            <span>重新整理</span>
+            <span>{t('memory.header.refresh')}</span>
           </button>
           <button
             type="button"
@@ -600,7 +605,7 @@ export const MemoryManager: React.FC = () => {
             className="flex items-center space-x-1.5 rounded-xl bg-ag-primary px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90 transition-opacity cursor-pointer shadow-soft"
           >
             <Plus className="h-3.5 w-3.5" />
-            <span>+ 新增記憶</span>
+            <span>{t('memory.header.addMemory')}</span>
           </button>
         </div>
       </div>
@@ -609,11 +614,14 @@ export const MemoryManager: React.FC = () => {
       {lastStalenessReport && dismissedReport !== lastStalenessReport && (
         <div className="flex items-center justify-between gap-2 rounded-2xl border border-amber-200 bg-amber-50/80 px-3.5 py-2 text-xs text-amber-800">
           <span>
-            已檢查 {lastStalenessReport.checkedCount} 筆，發現 {lastStalenessReport.staleCount} 筆可能過期
+            {t('memory.staleness.report', {
+              checked: lastStalenessReport.checkedCount,
+              stale: lastStalenessReport.staleCount,
+            })}
           </span>
           <button
             type="button"
-            aria-label="關閉過期檢查報告"
+            aria-label={t('memory.staleness.dismissAriaLabel')}
             onClick={() => setDismissedReport(lastStalenessReport)}
             className="rounded-lg p-1 text-amber-700 hover:bg-amber-100 cursor-pointer"
           >
@@ -636,7 +644,7 @@ export const MemoryManager: React.FC = () => {
                 onChange={(e) => setEmbeddingEnabled(e.target.checked)}
                 className="rounded border-ag-border text-ag-primary focus:ring-ag-primary"
               />
-              <span>啟用語義向量混合檢索 (Embedding + RRF)</span>
+              <span>{t('memory.embeddings.enableLabel')}</span>
             </label>
             {embeddingFeedback && (
               <span className="text-[11px] font-medium text-emerald-700">{embeddingFeedback}</span>
@@ -649,7 +657,7 @@ export const MemoryManager: React.FC = () => {
                 htmlFor="memory-embedding-provider"
                 className="block text-[11px] font-medium text-ag-textSecondary"
               >
-                Provider
+                {t('memory.embeddings.providerLabel')}
               </label>
               <select
                 id="memory-embedding-provider"
@@ -668,7 +676,7 @@ export const MemoryManager: React.FC = () => {
                 htmlFor="memory-embedding-baseurl"
                 className="block text-[11px] font-medium text-ag-textSecondary"
               >
-                Base URL
+                {t('memory.embeddings.baseUrlLabel')}
               </label>
               <input
                 id="memory-embedding-baseurl"
@@ -685,7 +693,7 @@ export const MemoryManager: React.FC = () => {
                 htmlFor="memory-embedding-model"
                 className="block text-[11px] font-medium text-ag-textSecondary"
               >
-                Model
+                {t('memory.embeddings.modelLabel')}
               </label>
               <input
                 id="memory-embedding-model"
@@ -702,7 +710,7 @@ export const MemoryManager: React.FC = () => {
                 htmlFor="memory-embedding-apikey"
                 className="block text-[11px] font-medium text-ag-textSecondary"
               >
-                API Key
+                {t('memory.embeddings.apiKeyLabel')}
               </label>
               <input
                 id="memory-embedding-apikey"
@@ -711,8 +719,8 @@ export const MemoryManager: React.FC = () => {
                 onChange={(e) => setEmbeddingApiKey(e.target.value)}
                 placeholder={
                   memoryEmbeddingConfig.hasApiKey
-                    ? '已設定金鑰（留空保持不變）'
-                    : '輸入 API Key（本機可留空）'
+                    ? t('memory.embeddings.apiKeyPlaceholderSaved')
+                    : t('memory.embeddings.apiKeyPlaceholderEmpty')
                 }
                 className="w-full rounded-xl border border-ag-border bg-ag-panel px-2.5 py-1.5 text-xs text-ag-textPrimary outline-none focus:border-ag-primary"
               />
@@ -727,7 +735,7 @@ export const MemoryManager: React.FC = () => {
                 disabled={isSavingMemorySettings}
                 className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-50 cursor-pointer"
               >
-                清除金鑰
+                {t('memory.embeddings.clearKey')}
               </button>
             )}
             <button
@@ -736,14 +744,14 @@ export const MemoryManager: React.FC = () => {
               disabled={isReindexingEmbeddings || isSavingMemorySettings}
               className="rounded-xl border border-ag-border bg-ag-panel px-3 py-1.5 text-xs font-medium text-ag-textSecondary hover:text-ag-primary hover:border-ag-primary/40 disabled:opacity-50 cursor-pointer"
             >
-              {isReindexingEmbeddings ? '重建索引中...' : '重建向量索引'}
+              {isReindexingEmbeddings ? t('memory.embeddings.reindexing') : t('memory.embeddings.reindex')}
             </button>
             <button
               type="submit"
               disabled={isSavingMemorySettings}
               className="rounded-xl bg-ag-primary px-3.5 py-1.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50 cursor-pointer"
             >
-              儲存向量設定
+              {t('memory.embeddings.saveSettings')}
             </button>
           </div>
         </form>
@@ -753,7 +761,7 @@ export const MemoryManager: React.FC = () => {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-2xl border border-ag-border bg-ag-sidebar/30 px-3.5 py-2.5">
         <div className="flex items-center gap-2 min-w-0">
           <span className="text-[11px] font-semibold text-ag-textPrimary shrink-0">
-            學習模式
+            {t('memory.learningMode.label')}
           </span>
           <span className="text-[10.5px] text-ag-textMuted truncate">
             {LEARNING_MODE_OPTIONS.find((opt) => opt.id === memoryLearningMode)?.title}
@@ -761,7 +769,7 @@ export const MemoryManager: React.FC = () => {
         </div>
         <div
           role="group"
-          aria-label="學習模式"
+          aria-label={t('memory.learningMode.label')}
           className="inline-flex rounded-xl border border-ag-border bg-ag-sidebar p-0.5 shrink-0"
         >
           {LEARNING_MODE_OPTIONS.map((opt) => {
@@ -795,7 +803,7 @@ export const MemoryManager: React.FC = () => {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <span className="text-[11px] font-semibold text-ag-textPrimary shrink-0">
-              自動反思模型
+              {t('memory.reflection.label')}
             </span>
             <span className="text-[10.5px] text-ag-textMuted truncate">
               {activeReflectionStatus}
@@ -808,19 +816,19 @@ export const MemoryManager: React.FC = () => {
 
         {selectedProvider === 'antigravity' && !memoryReflectionModel.provider && (
           <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-800">
-            目前對話使用 Antigravity ACP，無法直接執行 LLM 自動反思；請選擇其他供應商模型以啟用完整自動反思。
+            {t('memory.reflection.antigravityNotice')}
           </div>
         )}
 
         <div className="flex flex-col sm:flex-row sm:items-center gap-2">
           <select
-            aria-label="自動反思模型供應商"
+            aria-label={t('memory.reflection.providerAriaLabel')}
             value={reflectionProvider}
             onChange={(e) => handleReflectionProviderChange(e.target.value)}
             disabled={isSavingMemorySettings}
             className="rounded-xl border border-ag-border bg-ag-panel px-2.5 py-1.5 text-xs text-ag-textPrimary outline-none focus:border-ag-primary sm:min-w-[200px]"
           >
-            <option value="">跟隨當前對話模型（預設）</option>
+            <option value="">{t('memory.reflection.followActiveDefault')}</option>
             {eligibleReflectionProviders.map((p) => (
               <option key={p.id} value={p.id}>
                 {`${p.icon} ${p.name}`}
@@ -831,7 +839,7 @@ export const MemoryManager: React.FC = () => {
           {reflectionProvider && (
             <div className="flex flex-1 items-center gap-1.5 min-w-0">
               <SearchableModelSelect
-                ariaLabel="自動反思模型"
+                ariaLabel={t('memory.reflection.modelAriaLabel')}
                 value={reflectionModel}
                 models={modelsForReflectionProvider}
                 onChange={(nextModel) => {
@@ -839,13 +847,13 @@ export const MemoryManager: React.FC = () => {
                   setReflectionFeedback(null);
                 }}
                 disabled={isSavingMemorySettings}
-                placeholder={selectedReflectionProviderCfg?.defaultModel || '選擇或搜尋 Model ID'}
+                placeholder={selectedReflectionProviderCfg?.defaultModel || t('memory.reflection.modelPlaceholder')}
               />
 
               <button
                 type="button"
-                title="重新整理模型清單"
-                aria-label="重新整理反思模型清單"
+                title={t('memory.reflection.refreshModelsTitle')}
+                aria-label={t('memory.reflection.refreshModelsAriaLabel')}
                 disabled={isLoadingModels || isSavingMemorySettings}
                 onClick={() => void fetchModels(reflectionProvider)}
                 className="inline-flex items-center justify-center rounded-xl border border-ag-border bg-ag-panel p-1.5 text-ag-textSecondary hover:text-ag-primary hover:border-ag-primary/40 disabled:opacity-50 cursor-pointer shrink-0"
@@ -862,7 +870,7 @@ export const MemoryManager: React.FC = () => {
             }
             className="rounded-xl bg-ag-primary px-3.5 py-1.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50 cursor-pointer shrink-0"
           >
-            儲存反思模型
+            {t('memory.reflection.saveButton')}
           </button>
         </div>
       </form>
@@ -878,7 +886,7 @@ export const MemoryManager: React.FC = () => {
               : 'text-ag-textMuted hover:text-ag-textPrimary'
           }`}
         >
-          長期記憶
+          {t('memory.views.memories')}
         </button>
         <button
           type="button"
@@ -889,7 +897,7 @@ export const MemoryManager: React.FC = () => {
               : 'text-ag-textMuted hover:text-ag-textPrimary'
           }`}
         >
-          歷史對話回溯
+          {t('memory.views.episodes')}
         </button>
       </div>
 
@@ -908,7 +916,7 @@ export const MemoryManager: React.FC = () => {
                 type="text"
                 value={episodeQuery}
                 onChange={(e) => setEpisodeQuery(e.target.value)}
-                placeholder="搜尋過去的對話內容..."
+                placeholder={t('memory.episodes.searchPlaceholder')}
                 className="w-full rounded-xl border border-ag-border bg-ag-panel pl-9 pr-3 py-1.5 text-xs text-ag-textPrimary placeholder-ag-textMuted outline-none focus:border-ag-primary"
               />
             </div>
@@ -918,7 +926,7 @@ export const MemoryManager: React.FC = () => {
                 disabled={isSearchingEpisodes || !episodeQuery.trim()}
                 className="rounded-xl bg-ag-primary px-3.5 py-1.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50 cursor-pointer"
               >
-                {isSearchingEpisodes ? '搜尋中...' : '搜尋對話'}
+                {isSearchingEpisodes ? t('memory.episodes.searchingButton') : t('memory.episodes.searchButton')}
               </button>
               {memoryEpisodes.length > 0 && (
                 <button
@@ -929,7 +937,7 @@ export const MemoryManager: React.FC = () => {
                   }}
                   className="rounded-xl border border-ag-border bg-ag-panel px-3 py-1.5 text-xs text-ag-textSecondary hover:text-ag-textPrimary cursor-pointer"
                 >
-                  清除
+                  {t('memory.episodes.clearButton')}
                 </button>
               )}
             </div>
@@ -946,8 +954,8 @@ export const MemoryManager: React.FC = () => {
               <Search className="h-6 w-6 mx-auto text-ag-textMuted" />
               <p className="text-xs">
                 {isSearchingEpisodes
-                  ? '正在檢索歷史對話...'
-                  : '輸入關鍵字即可從過去工作區對話中回溯上下文片段'}
+                  ? t('memory.episodes.searchingEmpty')
+                  : t('memory.episodes.idleEmpty')}
               </p>
             </div>
           ) : (
@@ -966,7 +974,7 @@ export const MemoryManager: React.FC = () => {
                             : 'border-indigo-200 bg-indigo-50 text-indigo-700'
                         }`}
                       >
-                        {ep.role === 'user' ? '使用者' : '助手'}
+                        {ep.role === 'user' ? t('memory.episodes.roleUser') : t('memory.episodes.roleAssistant')}
                       </span>
                       <span className="font-semibold text-xs text-ag-textPrimary truncate">
                         {ep.sessionTitle}
@@ -990,9 +998,9 @@ export const MemoryManager: React.FC = () => {
         <div className="inline-flex rounded-xl border border-ag-border bg-ag-sidebar p-0.5 shrink-0">
           {(
             [
-              { id: 'all', label: '全部' },
-              { id: 'workspace', label: '工作區' },
-              { id: 'global', label: '全域' },
+              { id: 'all', label: t('memory.filters.all') },
+              { id: 'workspace', label: t('memory.filters.workspace') },
+              { id: 'global', label: t('memory.filters.global') },
             ] as const
           ).map((pill) => {
             const active = scopeFilter === pill.id;
@@ -1015,12 +1023,12 @@ export const MemoryManager: React.FC = () => {
 
         {/* Category Select */}
         <select
-          aria-label="分類篩選"
+          aria-label={t('memory.filters.categoryAriaLabel')}
           value={categoryFilter}
           onChange={(e) => setCategoryFilter(e.target.value as MemoryCategory | '')}
           className="rounded-xl border border-ag-border bg-ag-panel px-3 py-1.5 text-xs text-ag-textPrimary outline-none focus:border-ag-primary cursor-pointer"
         >
-          <option value="">全部分類</option>
+          <option value="">{t('memory.filters.allCategories')}</option>
           {(Object.keys(CATEGORY_LABELS) as MemoryCategory[]).map((cat) => (
             <option key={cat} value={cat}>
               {CATEGORY_LABELS[cat]}
@@ -1035,7 +1043,7 @@ export const MemoryManager: React.FC = () => {
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="搜尋記憶標題、內容、標籤或關聯檔案..."
+            placeholder={t('memory.filters.searchPlaceholder')}
             className="w-full rounded-xl border border-ag-border bg-ag-panel pl-9 pr-3 py-1.5 text-xs text-ag-textPrimary placeholder-ag-textMuted outline-none focus:border-ag-primary"
           />
         </div>
@@ -1052,7 +1060,7 @@ export const MemoryManager: React.FC = () => {
           }`}
         >
           <Pin className="h-3.5 w-3.5" />
-          <span>僅釘選</span>
+          <span>{t('memory.filters.pinnedOnly')}</span>
         </button>
       </div>
 
@@ -1071,12 +1079,12 @@ export const MemoryManager: React.FC = () => {
         >
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-ag-textPrimary">
-              {editingId ? '編輯記憶' : '新增記憶'}
+              {editingId ? t('memory.form.editTitle') : t('memory.form.createTitle')}
             </span>
             <button
               type="button"
               onClick={closeForm}
-              aria-label="關閉表單"
+              aria-label={t('memory.form.closeAriaLabel')}
               className="rounded-lg p-1 text-ag-textMuted hover:bg-ag-panel hover:text-ag-textPrimary cursor-pointer"
             >
               <X className="h-3.5 w-3.5" />
@@ -1086,7 +1094,7 @@ export const MemoryManager: React.FC = () => {
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="sm:col-span-1 space-y-1">
               <label htmlFor="memory-form-title" className="block text-[11px] font-medium text-ag-textSecondary">
-                標題 *
+                {t('memory.form.titleLabel')}
               </label>
               <input
                 id="memory-form-title"
@@ -1094,14 +1102,14 @@ export const MemoryManager: React.FC = () => {
                 required
                 value={formState.title}
                 onChange={(e) => setFormState((prev) => ({ ...prev, title: e.target.value }))}
-                placeholder="例如：TypeScript ESM 規範"
+                placeholder={t('memory.form.titlePlaceholder')}
                 className="w-full rounded-xl border border-ag-border bg-ag-panel px-3 py-1.5 text-xs text-ag-textPrimary outline-none focus:border-ag-primary"
               />
             </div>
 
             <div className="space-y-1">
               <label htmlFor="memory-form-scope" className="block text-[11px] font-medium text-ag-textSecondary">
-                範圍 (Scope)
+                {t('memory.form.scopeLabel')}
               </label>
               <select
                 id="memory-form-scope"
@@ -1111,14 +1119,14 @@ export const MemoryManager: React.FC = () => {
                 }
                 className="w-full rounded-xl border border-ag-border bg-ag-panel px-3 py-1.5 text-xs text-ag-textPrimary outline-none focus:border-ag-primary"
               >
-                <option value="workspace">工作區 (workspace)</option>
-                <option value="global">全域 (global)</option>
+                <option value="workspace">{t('memory.form.scopeWorkspace')}</option>
+                <option value="global">{t('memory.form.scopeGlobal')}</option>
               </select>
             </div>
 
             <div className="space-y-1">
               <label htmlFor="memory-form-category" className="block text-[11px] font-medium text-ag-textSecondary">
-                分類 (Category)
+                {t('memory.form.categoryLabel')}
               </label>
               <select
                 id="memory-form-category"
@@ -1142,7 +1150,7 @@ export const MemoryManager: React.FC = () => {
 
           <div className="space-y-1">
             <label htmlFor="memory-form-content" className="block text-[11px] font-medium text-ag-textSecondary">
-              記憶內容 *
+              {t('memory.form.contentLabel')}
             </label>
             <textarea
               id="memory-form-content"
@@ -1150,7 +1158,7 @@ export const MemoryManager: React.FC = () => {
               rows={3}
               value={formState.content}
               onChange={(e) => setFormState((prev) => ({ ...prev, content: e.target.value }))}
-              placeholder="輸入具體偏好、專案知識、步驟或避坑經驗..."
+              placeholder={t('memory.form.contentPlaceholder')}
               className="w-full rounded-xl border border-ag-border bg-ag-panel px-3 py-2 text-xs text-ag-textPrimary outline-none focus:border-ag-primary resize-y"
             />
           </div>
@@ -1158,7 +1166,7 @@ export const MemoryManager: React.FC = () => {
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="space-y-1">
               <label htmlFor="memory-form-trigger" className="block text-[11px] font-medium text-ag-textSecondary">
-                觸發條件 (選填)
+                {t('memory.form.triggerLabel')}
               </label>
               <input
                 id="memory-form-trigger"
@@ -1167,28 +1175,28 @@ export const MemoryManager: React.FC = () => {
                 onChange={(e) =>
                   setFormState((prev) => ({ ...prev, triggerCondition: e.target.value }))
                 }
-                placeholder="例如：編輯資料庫設定時"
+                placeholder={t('memory.form.triggerPlaceholder')}
                 className="w-full rounded-xl border border-ag-border bg-ag-panel px-3 py-1.5 text-xs text-ag-textPrimary outline-none focus:border-ag-primary"
               />
             </div>
 
             <div className="space-y-1">
               <label htmlFor="memory-form-tags" className="block text-[11px] font-medium text-ag-textSecondary">
-                標籤 (逗號分隔)
+                {t('memory.form.tagsLabel')}
               </label>
               <input
                 id="memory-form-tags"
                 type="text"
                 value={formState.tagsText}
                 onChange={(e) => setFormState((prev) => ({ ...prev, tagsText: e.target.value }))}
-                placeholder="例如：sqlite, vitest, ui"
+                placeholder={t('memory.form.tagsPlaceholder')}
                 className="w-full rounded-xl border border-ag-border bg-ag-panel px-3 py-1.5 text-xs text-ag-textPrimary outline-none focus:border-ag-primary"
               />
             </div>
 
             <div className="space-y-1">
               <label htmlFor="memory-form-files" className="block text-[11px] font-medium text-ag-textSecondary">
-                關聯檔案 (逗號分隔)
+                {t('memory.form.filesLabel')}
               </label>
               <input
                 id="memory-form-files"
@@ -1197,7 +1205,7 @@ export const MemoryManager: React.FC = () => {
                 onChange={(e) =>
                   setFormState((prev) => ({ ...prev, relatedFilesText: e.target.value }))
                 }
-                placeholder="例如：apps/server/src/server.ts"
+                placeholder={t('memory.form.filesPlaceholder')}
                 className="w-full rounded-xl border border-ag-border bg-ag-panel px-3 py-1.5 text-xs text-ag-textPrimary outline-none focus:border-ag-primary"
               />
             </div>
@@ -1211,7 +1219,7 @@ export const MemoryManager: React.FC = () => {
                 onChange={(e) => setFormState((prev) => ({ ...prev, pinned: e.target.checked }))}
                 className="rounded border-ag-border text-ag-primary focus:ring-ag-primary"
               />
-              <span>釘選此記憶（總是優先注入於 System Prompt）</span>
+              <span>{t('memory.form.pinCheckbox')}</span>
             </label>
 
             <div className="flex items-center space-x-2 justify-end">
@@ -1220,7 +1228,7 @@ export const MemoryManager: React.FC = () => {
                 onClick={closeForm}
                 className="rounded-xl border border-ag-border bg-ag-panel px-3.5 py-1.5 text-xs font-medium text-ag-textSecondary hover:text-ag-textPrimary cursor-pointer"
               >
-                取消
+                {t('memory.form.cancel')}
               </button>
               <button
                 type="submit"
@@ -1228,7 +1236,7 @@ export const MemoryManager: React.FC = () => {
                 className="inline-flex items-center space-x-1.5 rounded-xl bg-ag-primary px-4 py-1.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50 cursor-pointer"
               >
                 <Check className="h-3.5 w-3.5" />
-                <span>{editingId ? '儲存變更' : '建立記憶'}</span>
+                <span>{editingId ? t('memory.form.saveChanges') : t('memory.form.createMemory')}</span>
               </button>
             </div>
           </div>
@@ -1240,7 +1248,7 @@ export const MemoryManager: React.FC = () => {
         <div className="rounded-2xl border border-dashed border-ag-border bg-ag-sidebar/20 p-8 text-center text-ag-textMuted space-y-2">
           <Brain className="h-6 w-6 mx-auto text-ag-textMuted" />
           <p className="text-xs">
-            {isLoadingMemories ? '正在載入長期記憶...' : '目前沒有符合條件的長期記憶'}
+            {isLoadingMemories ? t('memory.list.loading') : t('memory.list.empty')}
           </p>
         </div>
       ) : (
@@ -1274,7 +1282,7 @@ export const MemoryManager: React.FC = () => {
                         ) : (
                           <Folder className="h-2.5 w-2.5" />
                         )}
-                        <span>{item.scope === 'global' ? '全域' : '工作區'}</span>
+                        <span>{item.scope === 'global' ? t('memory.card.scopeGlobal') : t('memory.card.scopeWorkspace')}</span>
                       </span>
 
                       {/* Category Badge */}
@@ -1296,7 +1304,7 @@ export const MemoryManager: React.FC = () => {
                       {item.pinned && (
                         <span className="inline-flex items-center space-x-0.5 rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700">
                           <Pin className="h-2.5 w-2.5" />
-                          <span>已釘選</span>
+                          <span>{t('memory.card.pinnedBadge')}</span>
                         </span>
                       )}
                     </div>
@@ -1310,8 +1318,8 @@ export const MemoryManager: React.FC = () => {
                   <div className="flex items-center space-x-1 shrink-0">
                     <button
                       type="button"
-                      aria-label={item.pinned ? '取消釘選' : '釘選記憶'}
-                      title={item.pinned ? '取消釘選' : '釘選記憶'}
+                      aria-label={item.pinned ? t('memory.card.unpinAriaLabel') : t('memory.card.pinAriaLabel')}
+                      title={item.pinned ? t('memory.card.unpinAriaLabel') : t('memory.card.pinAriaLabel')}
                       disabled={isBusy}
                       onClick={() =>
                         void runCardAction(item.id, async () => {
@@ -1329,8 +1337,8 @@ export const MemoryManager: React.FC = () => {
 
                     <button
                       type="button"
-                      aria-label="編輯記憶"
-                      title="編輯記憶"
+                      aria-label={t('memory.card.editAriaLabel')}
+                      title={t('memory.card.editAriaLabel')}
                       disabled={isBusy}
                       onClick={() => openEditForm(item)}
                       className="rounded-lg border border-ag-border bg-ag-sidebar p-1.5 text-ag-textMuted hover:text-ag-primary hover:bg-ag-panel transition-colors cursor-pointer disabled:opacity-50"
@@ -1346,7 +1354,7 @@ export const MemoryManager: React.FC = () => {
                           onClick={() => void handleConfirmDelete(item.id)}
                           className="rounded-lg border border-rose-300 bg-rose-600 px-2 py-1 text-[10.5px] font-semibold text-white hover:bg-rose-700 cursor-pointer disabled:opacity-50"
                         >
-                          確認刪除
+                          {t('memory.card.confirmDelete')}
                         </button>
                         <button
                           type="button"
@@ -1354,14 +1362,14 @@ export const MemoryManager: React.FC = () => {
                           onClick={() => setConfirmDeleteId(null)}
                           className="rounded-lg border border-ag-border bg-ag-panel px-2 py-1 text-[10.5px] text-ag-textSecondary hover:text-ag-textPrimary cursor-pointer disabled:opacity-50"
                         >
-                          取消
+                          {t('memory.card.cancelDelete')}
                         </button>
                       </div>
                     ) : (
                       <button
                         type="button"
-                        aria-label="刪除記憶"
-                        title="刪除記憶"
+                        aria-label={t('memory.card.deleteAriaLabel')}
+                        title={t('memory.card.deleteAriaLabel')}
                         disabled={isBusy}
                         onClick={() => setConfirmDeleteId(item.id)}
                         className="rounded-lg border border-ag-border bg-ag-sidebar p-1.5 text-ag-textMuted hover:text-rose-600 hover:border-rose-200 hover:bg-rose-50 transition-colors cursor-pointer disabled:opacity-50"
@@ -1383,7 +1391,7 @@ export const MemoryManager: React.FC = () => {
                     <div className="flex items-center space-x-1.5 min-w-0">
                       <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
                       <span className="break-words">
-                        {item.staleReason || '關聯檔案已變動，建議核對'}
+                        {item.staleReason || t('memory.staleness.defaultReason')}
                       </span>
                     </div>
                     <button
@@ -1397,7 +1405,7 @@ export const MemoryManager: React.FC = () => {
                       className="inline-flex items-center space-x-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[10.5px] font-semibold text-amber-800 hover:bg-amber-100 shrink-0 cursor-pointer disabled:opacity-50"
                     >
                       <CheckCircle2 className="h-3 w-3" />
-                      <span>確認仍有效</span>
+                      <span>{t('memory.staleness.verifyButton')}</span>
                     </button>
                   </div>
                 )}
@@ -1405,7 +1413,7 @@ export const MemoryManager: React.FC = () => {
                 {/* Trigger Condition */}
                 {item.triggerCondition && (
                   <div className="rounded-xl border border-ag-border bg-ag-sidebar/40 px-2.5 py-1.5 text-[11px] text-ag-textSecondary">
-                    <span className="font-semibold text-ag-textPrimary">觸發條件：</span>
+                    <span className="font-semibold text-ag-textPrimary">{t('memory.card.triggerPrefix')}</span>
                     {item.triggerCondition}
                   </div>
                 )}
@@ -1437,22 +1445,22 @@ export const MemoryManager: React.FC = () => {
                 {/* Footer Metadata & Promotion Controls */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1.5 border-t border-ag-border/50 text-[10.5px] text-ag-textMuted">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span>命中 {item.accessCount} 次</span>
-                    <span>更新於 {formatTimestamp(item.updatedAt)}</span>
+                    <span>{t('memory.card.accessCount', { count: item.accessCount })}</span>
+                    <span>{t('memory.card.updatedAt', { time: formatTimestamp(item.updatedAt) })}</span>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
                     {item.promotedTo ? (
                       <span className="inline-flex items-center space-x-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700">
                         <CheckCircle2 className="h-2.5 w-2.5" />
-                        <span>已晉升: {item.promotedTo}</span>
+                        <span>{t('memory.card.promotedBadge', { path: item.promotedTo })}</span>
                       </span>
                     ) : (
                       <>
                         {item.accessCount >= 3 && (
                           <span className="inline-flex items-center space-x-1 rounded-md border border-violet-200 bg-violet-50 px-1.5 py-0.5 text-[10px] font-semibold text-violet-700">
                             <Sparkles className="h-2.5 w-2.5" />
-                            <span>建議晉升</span>
+                            <span>{t('memory.card.suggestPromote')}</span>
                           </span>
                         )}
                         <button
@@ -1466,7 +1474,7 @@ export const MemoryManager: React.FC = () => {
                           className="inline-flex items-center space-x-1 rounded-lg border border-ag-border bg-ag-sidebar px-2 py-0.5 text-[10px] font-medium text-ag-textSecondary hover:text-ag-primary hover:border-ag-primary/40 cursor-pointer disabled:opacity-50"
                         >
                           <ArrowUpRight className="h-2.5 w-2.5" />
-                          <span>晉升規則</span>
+                          <span>{t('memory.card.promoteRule')}</span>
                         </button>
                         <button
                           type="button"
@@ -1482,7 +1490,7 @@ export const MemoryManager: React.FC = () => {
                           className="inline-flex items-center space-x-1 rounded-lg border border-ag-border bg-ag-sidebar px-2 py-0.5 text-[10px] font-medium text-ag-textSecondary hover:text-ag-primary hover:border-ag-primary/40 cursor-pointer disabled:opacity-50"
                         >
                           <ArrowUpRight className="h-2.5 w-2.5" />
-                          <span>晉升技能</span>
+                          <span>{t('memory.card.promoteSkill')}</span>
                         </button>
                       </>
                     )}
@@ -1494,7 +1502,7 @@ export const MemoryManager: React.FC = () => {
           {memories.length < memoryTotal && (
             <div className="flex items-center justify-between gap-2 rounded-2xl border border-ag-border bg-ag-sidebar/30 px-3.5 py-2 text-xs text-ag-textSecondary">
               <span>
-                顯示 {memories.length} / {memoryTotal} 筆
+                {t('memory.list.showing', { shown: memories.length, total: memoryTotal })}
               </span>
               <button
                 type="button"
@@ -1502,7 +1510,7 @@ export const MemoryManager: React.FC = () => {
                 disabled={isLoadingMemories}
                 className="rounded-xl border border-ag-border bg-ag-panel px-3 py-1 text-xs font-medium text-ag-textPrimary hover:border-ag-primary/40 hover:text-ag-primary disabled:opacity-50 cursor-pointer"
               >
-                {isLoadingMemories ? '載入中...' : '載入更多'}
+                {isLoadingMemories ? t('memory.list.loadingMore') : t('memory.list.loadMore')}
               </button>
             </div>
           )}

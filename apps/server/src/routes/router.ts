@@ -2,6 +2,7 @@ import type * as http from 'node:http';
 import type { RequestContext, RouteHandler, ServerContext } from '../types/server.js';
 import { extractAuthTokenFromRequest, timingSafeCompare } from '../utils/security.js';
 import { sendJsonResponse, setCorsHeaders } from '../utils/http.js';
+import { resolveRequestLocale, st } from '../i18n/index.js';
 
 interface RouteDefinition {
   method: string;
@@ -70,9 +71,11 @@ export class Router {
     try {
       url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
     } catch {
-      sendJsonResponse(res, 400, { error: 'Invalid request URL' });
+      const fallbackLocale = resolveRequestLocale(req, null, ctx.dbService);
+      sendJsonResponse(res, 400, { error: st(fallbackLocale, 'http.invalidRequestUrl') });
       return true;
     }
+    const locale = resolveRequestLocale(req, url, ctx.dbService);
     const method = (req.method || 'GET').toUpperCase();
 
     // 2. Public OAuth redirect callbacks from 3rd-party auth providers (Google OAuth callback browser redirect)
@@ -87,7 +90,7 @@ export class Router {
         const providedToken = extractAuthTokenFromRequest(req, url);
         if (!providedToken || !timingSafeCompare(providedToken, ctx.authToken)) {
           sendJsonResponse(res, 401, {
-            error: 'Unauthorized: Missing or invalid authentication token',
+            error: st(locale, 'http.unauthorized'),
             code: 'UNAUTHORIZED',
           });
           return true;
@@ -108,7 +111,7 @@ export class Router {
             params[name] = decodeURIComponent(match[index + 1] || '');
           });
         } catch {
-          sendJsonResponse(res, 400, { error: 'Invalid URL-encoded route parameter' });
+          sendJsonResponse(res, 400, { error: st(locale, 'http.invalidRouteParam') });
           return true;
         }
 
@@ -118,6 +121,7 @@ export class Router {
           url,
           params,
           ctx,
+          locale,
         };
 
         try {
@@ -137,7 +141,7 @@ export class Router {
       return onNotFound();
     }
     if (!res.headersSent && !res.writableEnded) {
-      sendJsonResponse(res, 404, { error: 'Not Found' });
+      sendJsonResponse(res, 404, { error: st(locale, 'http.notFound') });
     }
     return false;
   }

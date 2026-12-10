@@ -1,13 +1,25 @@
 import type { StateCreator } from 'zustand';
-import type { ChatSession, LLMProviderType, SubagentModelTier, WorkspaceFolder } from '@harni/types';
+import {
+  isSupportedLocale,
+  type ChatSession,
+  type LLMProviderType,
+  type SubagentModelTier,
+  type WorkspaceFolder,
+} from '@harni/types';
 import type { AgentStoreState, AuthSlice } from '../types.js';
 import {
   apiFetch,
   getApiBase,
   loadGoogleAuthMetadata,
   persistGoogleAuthMetadata,
+  safeStorageSet,
   sanitizeSubagentModelTierMaps,
 } from '../utils.js';
+import {
+  applyDocumentLocale,
+  LOCALE_STORAGE_KEY,
+  setCurrentLocale,
+} from '../../i18n/index.js';
 
 export const createAuthSlice: StateCreator<AgentStoreState, [], [], AuthSlice> = (set, get) => ({
   credentials: {},
@@ -59,7 +71,7 @@ export const createAuthSlice: StateCreator<AgentStoreState, [], [], AuthSlice> =
       let authWindow: Window | null = null;
       try {
         authWindow = window.open(
-          `${getApiBase()}/auth/google/login`,
+          `${getApiBase()}/auth/google/login?lang=${encodeURIComponent(get().locale)}`,
           'GoogleAuthPopup',
           `width=${width},height=${height},left=${left},top=${top},status=no,menubar=no,toolbar=no,location=no`,
         );
@@ -162,7 +174,7 @@ export const createAuthSlice: StateCreator<AgentStoreState, [], [], AuthSlice> =
 
   startAnthropicLogin: async (): Promise<boolean> => {
     try {
-      const res = await apiFetch('/auth/anthropic/login?format=json');
+      const res = await apiFetch(`/auth/anthropic/login?format=json&lang=${encodeURIComponent(get().locale)}`);
       if (!res.ok) return false;
       const data = await res.json();
       if (!data.url) return false;
@@ -228,7 +240,7 @@ export const createAuthSlice: StateCreator<AgentStoreState, [], [], AuthSlice> =
   loginWithOpenAI: async (): Promise<boolean> => {
     try {
       const previousAuthenticatedAt = get().openaiAuthInfo?.authenticatedAt || 0;
-      const res = await apiFetch('/api/auth/openai/login');
+      const res = await apiFetch(`/api/auth/openai/login?lang=${encodeURIComponent(get().locale)}`);
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.url) return false;
       const popup = window.open(data.url, 'OpenAIAuthPopup', 'width=520,height=720,status=no,menubar=no,toolbar=no');
@@ -349,6 +361,8 @@ export const createAuthSlice: StateCreator<AgentStoreState, [], [], AuthSlice> =
         > = { ...(get().subagentModelTierMaps || {}) };
         let loadedStrictOrchestration: boolean = Boolean(get().strictOrchestration);
         let loadedSubagentsEnabled: boolean = get().subagentsEnabled ?? true;
+        let loadedLocale = get().locale;
+        let hasLoadedLocale = false;
 
         if (settings && typeof settings === 'object') {
           for (const [k, v] of Object.entries(settings)) {
@@ -398,6 +412,12 @@ export const createAuthSlice: StateCreator<AgentStoreState, [], [], AuthSlice> =
                 'harni_web_subagents_enabled',
                 String(loadedSubagentsEnabled),
               );
+            } else if (k === 'locale' && isSupportedLocale(v)) {
+              loadedLocale = v;
+              hasLoadedLocale = true;
+              safeStorageSet(LOCALE_STORAGE_KEY, v);
+              setCurrentLocale(v);
+              applyDocumentLocale(v);
             }
           }
         }
@@ -412,6 +432,7 @@ export const createAuthSlice: StateCreator<AgentStoreState, [], [], AuthSlice> =
             subagentModelTierMaps: loadedSubagentModelTierMaps,
             strictOrchestration: loadedStrictOrchestration,
             subagentsEnabled: loadedSubagentsEnabled,
+            ...(hasLoadedLocale ? { locale: loadedLocale } : {}),
           });
         } else {
           set({
@@ -422,6 +443,7 @@ export const createAuthSlice: StateCreator<AgentStoreState, [], [], AuthSlice> =
             subagentModelTierMaps: loadedSubagentModelTierMaps,
             strictOrchestration: loadedStrictOrchestration,
             subagentsEnabled: loadedSubagentsEnabled,
+            ...(hasLoadedLocale ? { locale: loadedLocale } : {}),
           });
         }
 

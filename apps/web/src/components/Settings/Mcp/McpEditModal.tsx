@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { validateAndBuildMcpServer } from './mcpValidation.js';
+import { useI18n } from '../../../i18n/useI18n.js';
 
 export interface McpServerEntry {
   command?: string;
@@ -42,6 +43,7 @@ export const McpEditModal: React.FC<McpEditModalProps> = ({
   initialData,
   existingIds,
 }) => {
+  const { t } = useI18n();
   const isEditing = Boolean(initialData?.id);
   const oldId = initialData?.id;
 
@@ -149,7 +151,7 @@ export const McpEditModal: React.FC<McpEditModalProps> = ({
     });
 
     if (!result.isValid || !result.cleanId || !result.config) {
-      setError(result.error || '伺服器設定不合法');
+      setError(result.error || t('mcp.validation.invalidConfigFallback'));
       return;
     }
 
@@ -168,10 +170,10 @@ export const McpEditModal: React.FC<McpEditModalProps> = ({
             </div>
             <div>
               <h3 className="text-sm font-semibold text-ag-textPrimary">
-                {isEditing ? `編輯 MCP 伺服器 (${id || oldId})` : '新增 MCP 伺服器'}
+                {isEditing ? t('mcp.editModal.editTitle', { id: id || oldId || '' }) : t('mcp.editModal.addTitle')}
               </h3>
               <p className="text-[11px] text-ag-textMuted mt-0.5">
-                設定 Agent 透過 Model Context Protocol 連線的自訂伺服器
+                {t('mcp.editModal.subtitle')}
               </p>
             </div>
           </div>
@@ -197,7 +199,7 @@ export const McpEditModal: React.FC<McpEditModalProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="space-y-1.5">
               <label className="font-semibold text-ag-textPrimary flex items-center space-x-1.5">
-                <span>伺服器唯一識別碼 (ID)</span>
+                <span>{t('mcp.editModal.idLabel')}</span>
                 <span className="text-rose-500">*</span>
               </label>
               <input
@@ -208,13 +210,13 @@ export const McpEditModal: React.FC<McpEditModalProps> = ({
                   setId(e.target.value);
                   setError(null);
                 }}
-                placeholder="例如: github, postgres, my-tool"
+                placeholder={t('mcp.editModal.idPlaceholder')}
                 className="w-full px-3.5 py-2.5 rounded-2xl border border-ag-border bg-ag-panel text-ag-textPrimary font-mono outline-none focus:border-ag-primary shadow-soft"
               />
             </div>
 
             <div className="space-y-1.5">
-              <label className="font-semibold text-ag-textPrimary">傳輸通訊協定 (Transport)</label>
+              <label className="font-semibold text-ag-textPrimary">{t('mcp.editModal.transportLabel')}</label>
               <div className="flex rounded-2xl border border-ag-border p-1 bg-ag-panel shadow-soft">
                 <button
                   type="button"
@@ -225,7 +227,7 @@ export const McpEditModal: React.FC<McpEditModalProps> = ({
                       : 'text-ag-textSecondary hover:text-ag-textPrimary'
                   }`}
                 >
-                  Stdio (本機指令)
+                  {t('mcp.editModal.transportStdio')}
                 </button>
                 <button
                   type="button"
@@ -236,7 +238,7 @@ export const McpEditModal: React.FC<McpEditModalProps> = ({
                       : 'text-ag-textSecondary hover:text-ag-textPrimary'
                   }`}
                 >
-                  SSE (遠端 URL)
+                  {t('mcp.editModal.transportSse')}
                 </button>
               </div>
             </div>
@@ -250,11 +252,11 @@ export const McpEditModal: React.FC<McpEditModalProps> = ({
                 <div className="flex items-center justify-between">
                   <label className="font-semibold text-ag-textPrimary flex items-center space-x-1.5">
                     <Terminal className="h-3.5 w-3.5 text-ag-primary" />
-                    <span>執行指令 (Command)</span>
+                    <span>{t('mcp.editModal.commandLabel')}</span>
                     <span className="text-rose-500">*</span>
                   </label>
                   <div className="flex items-center space-x-1 text-[10px]">
-                    <span className="text-ag-textMuted">快捷選擇:</span>
+                    <span className="text-ag-textMuted">{t('mcp.editModal.quickPick')}</span>
                     {['npx', 'uvx', 'python', 'node', 'docker'].map((cmd) => (
                       <button
                         key={cmd}
@@ -276,7 +278,7 @@ export const McpEditModal: React.FC<McpEditModalProps> = ({
                   required
                   value={command}
                   onChange={(e) => setCommand(e.target.value)}
-                  placeholder="例如: npx, python, node"
+                  placeholder={t('mcp.editModal.commandPlaceholder')}
                   className="w-full px-3.5 py-2.5 rounded-2xl border border-ag-border bg-ag-panel text-ag-textPrimary font-mono outline-none focus:border-ag-primary shadow-soft"
                 />
               </div>
@@ -284,7 +286,7 @@ export const McpEditModal: React.FC<McpEditModalProps> = ({
               {/* Arguments */}
               <div className="space-y-2">
                 <label className="font-semibold text-ag-textPrimary flex items-center space-x-1.5">
-                  <span>執行參數清單 (Arguments)</span>
+                  <span>{t('mcp.editModal.argsLabel')}</span>
                 </label>
 
                 {args.length > 0 && (
@@ -318,7 +320,7 @@ export const McpEditModal: React.FC<McpEditModalProps> = ({
                         handleAddArg();
                       }
                     }}
-                    placeholder="輸入單一參數 (如 -y 或 @org/server) 按 Enter 加入"
+                    placeholder={t('mcp.editModal.argPlaceholder')}
                     className="flex-1 px-3.5 py-2 rounded-2xl border border-ag-border bg-ag-panel text-ag-textPrimary font-mono outline-none focus:border-ag-primary shadow-soft"
                   />
                   <button
@@ -327,7 +329,7 @@ export const McpEditModal: React.FC<McpEditModalProps> = ({
                     className="px-3.5 py-2 rounded-2xl border border-ag-border bg-ag-surface hover:bg-ag-panel text-ag-textPrimary font-medium flex items-center space-x-1 cursor-pointer transition-colors shadow-soft"
                   >
                     <Plus className="h-3.5 w-3.5" />
-                    <span>加入</span>
+                    <span>{t('mcp.editModal.addArg')}</span>
                   </button>
                 </div>
               </div>
@@ -336,13 +338,13 @@ export const McpEditModal: React.FC<McpEditModalProps> = ({
               <div className="space-y-1.5">
                 <label className="font-semibold text-ag-textPrimary flex items-center space-x-1.5">
                   <Folder className="h-3.5 w-3.5 text-ag-primary" />
-                  <span>指定工作目錄 (Working Directory - 選填)</span>
+                  <span>{t('mcp.editModal.cwdLabel')}</span>
                 </label>
                 <input
                   type="text"
                   value={cwd}
                   onChange={(e) => setCwd(e.target.value)}
-                  placeholder="留空則預設為目前工作區根目錄"
+                  placeholder={t('mcp.editModal.cwdPlaceholder')}
                   className="w-full px-3.5 py-2.5 rounded-2xl border border-ag-border bg-ag-panel text-ag-textPrimary font-mono outline-none focus:border-ag-primary shadow-soft"
                 />
               </div>
@@ -352,7 +354,7 @@ export const McpEditModal: React.FC<McpEditModalProps> = ({
                 <div className="flex items-center justify-between">
                   <label className="font-semibold text-ag-textPrimary flex items-center space-x-1.5">
                     <Key className="h-3.5 w-3.5 text-ag-primary" />
-                    <span>環境變數 (Environment Variables / API Tokens)</span>
+                    <span>{t('mcp.editModal.envLabel')}</span>
                   </label>
                   <button
                     type="button"
@@ -360,12 +362,12 @@ export const McpEditModal: React.FC<McpEditModalProps> = ({
                     className="text-[11px] font-medium text-ag-primary hover:underline flex items-center space-x-1 cursor-pointer"
                   >
                     <Plus className="h-3.5 w-3.5" />
-                    <span>新增變數</span>
+                    <span>{t('mcp.editModal.addEnv')}</span>
                   </button>
                 </div>
 
                 {envList.length === 0 ? (
-                  <p className="text-[11px] text-ag-textMuted py-1">無額外環境變數，將自動繼承系統環境。</p>
+                  <p className="text-[11px] text-ag-textMuted py-1">{t('mcp.editModal.noEnvHint')}</p>
                 ) : (
                   <div className="space-y-2">
                     {envList.map((item, idx) => (
@@ -374,7 +376,7 @@ export const McpEditModal: React.FC<McpEditModalProps> = ({
                           type="text"
                           value={item.key}
                           onChange={(e) => handleUpdateEnv(idx, 'key', e.target.value)}
-                          placeholder="KEY (例如 GITHUB_TOKEN)"
+                          placeholder={t('mcp.editModal.envKeyPlaceholder')}
                           className="w-1/3 px-3 py-2 rounded-2xl border border-ag-border bg-ag-panel text-ag-textPrimary font-mono outline-none focus:border-ag-primary shadow-soft"
                         />
                         <div className="relative flex-1">
@@ -382,14 +384,14 @@ export const McpEditModal: React.FC<McpEditModalProps> = ({
                             type={item.isSecret ? 'password' : 'text'}
                             value={item.value}
                             onChange={(e) => handleUpdateEnv(idx, 'value', e.target.value)}
-                            placeholder="變數值或密鑰"
+                            placeholder={t('mcp.editModal.envValuePlaceholder')}
                             className="w-full pl-3 pr-8 py-2 rounded-2xl border border-ag-border bg-ag-panel text-ag-textPrimary font-mono outline-none focus:border-ag-primary shadow-soft"
                           />
                           <button
                             type="button"
                             onClick={() => handleUpdateEnv(idx, 'isSecret', !item.isSecret)}
                             className="absolute right-2.5 top-1/2 -translate-y-1/2 text-ag-textMuted hover:text-ag-textPrimary cursor-pointer"
-                            title={item.isSecret ? '顯示明文' : '隱藏密碼'}
+                            title={item.isSecret ? t('mcp.editModal.showSecret') : t('mcp.editModal.hideSecret')}
                           >
                             {item.isSecret ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                           </button>
@@ -398,7 +400,7 @@ export const McpEditModal: React.FC<McpEditModalProps> = ({
                           type="button"
                           onClick={() => handleRemoveEnv(idx)}
                           className="p-2 text-ag-textMuted hover:text-rose-500 rounded-xl hover:bg-rose-50 transition-colors cursor-pointer"
-                          title="刪除此變數"
+                          title={t('mcp.editModal.deleteEnvTitle')}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -415,7 +417,7 @@ export const McpEditModal: React.FC<McpEditModalProps> = ({
             <div className="space-y-1.5">
               <label className="font-semibold text-ag-textPrimary flex items-center space-x-1.5">
                 <Globe className="h-3.5 w-3.5 text-ag-primary" />
-                <span>SSE 伺服器端點 URL (Server URL)</span>
+                <span>{t('mcp.editModal.serverUrlLabel')}</span>
                 <span className="text-rose-500">*</span>
               </label>
               <input
@@ -423,7 +425,7 @@ export const McpEditModal: React.FC<McpEditModalProps> = ({
                 required
                 value={serverUrl}
                 onChange={(e) => setServerUrl(e.target.value)}
-                placeholder="https://mcp.example.com/sse 或 http://localhost:8000/sse"
+                placeholder={t('mcp.editModal.serverUrlPlaceholder')}
                 className="w-full px-3.5 py-2.5 rounded-2xl border border-ag-border bg-ag-panel text-ag-textPrimary font-mono outline-none focus:border-ag-primary shadow-soft"
               />
             </div>
@@ -441,10 +443,10 @@ export const McpEditModal: React.FC<McpEditModalProps> = ({
               <div className="flex-1">
                 <div className="flex items-center space-x-1.5 font-medium text-ag-textPrimary">
                   <Shield className="h-3.5 w-3.5 text-ag-primary" />
-                  <span>工具調用審批 (Requires Manual Approval)</span>
+                  <span>{t('mcp.editModal.approvalTitle')}</span>
                 </div>
                 <p className="text-[10.5px] text-ag-textMuted mt-0.5">
-                  開啟後，Agent 每次呼叫此伺服器的 Tool 皆需使用者點擊批准方可執行。
+                  {t('mcp.editModal.approvalDesc')}
                 </p>
               </div>
             </label>
@@ -457,13 +459,13 @@ export const McpEditModal: React.FC<McpEditModalProps> = ({
               onClick={onClose}
               className="px-4 py-2 rounded-2xl border border-ag-border text-ag-textSecondary hover:bg-ag-panel font-medium transition-colors cursor-pointer"
             >
-              取消
+              {t('mcp.editModal.cancel')}
             </button>
             <button
               type="submit"
               className="px-5 py-2 rounded-2xl bg-ag-primary text-white font-medium hover:opacity-90 shadow-soft transition-all cursor-pointer"
             >
-              {isEditing ? '儲存變更' : '新增伺服器'}
+              {isEditing ? t('mcp.editModal.saveChanges') : t('mcp.editModal.createServer')}
             </button>
           </div>
         </form>

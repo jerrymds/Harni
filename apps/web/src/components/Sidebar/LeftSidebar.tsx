@@ -22,6 +22,7 @@ import {
   X,
 } from 'lucide-react';
 
+import { useI18n } from '../../i18n/useI18n.js';
 import type { ChatSession, WorkspaceFolder } from '../../store/useAgentStore.js';
 import { useAgentStore, useShallow } from '../../store/useAgentStore.js';
 import { pickDirectoryFromExplorer } from '../../utils/filePicker.js';
@@ -65,6 +66,7 @@ export const LeftSidebar: React.FC = () => {
     }))
   );
 
+  const { locale, t } = useI18n();
   const [activeTab, setActiveTab] = useState<'sessions' | 'files'>('sessions');
   const [searchQuery, setSearchQuery] = useState('');
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
@@ -94,7 +96,7 @@ export const LeftSidebar: React.FC = () => {
 
   const handleStartCreateFolder = () => {
     setIsCreatingFolder(true);
-    setNewFolderName(`專案目錄 #${folders.length + 1}`);
+    setNewFolderName(t('sidebar.folders.defaultFolderName', { index: folders.length + 1 }));
     setNewFolderPath('');
   };
 
@@ -163,7 +165,7 @@ export const LeftSidebar: React.FC = () => {
             }`}
           >
             <MessageSquare className="h-3.5 w-3.5" />
-            <span>對話歷史</span>
+            <span>{t('sidebar.tabs.sessions')}</span>
           </button>
           <button
             type="button"
@@ -175,7 +177,7 @@ export const LeftSidebar: React.FC = () => {
             }`}
           >
             <FolderTree className="h-3.5 w-3.5" />
-            <span>專案檔案</span>
+            <span>{t('sidebar.tabs.files')}</span>
           </button>
         </div>
       </div>
@@ -195,10 +197,12 @@ export const LeftSidebar: React.FC = () => {
             onClick={handlePickDirectory}
             disabled={isPickingDirectory}
             className="flex w-full items-center justify-center space-x-2 rounded-xl bg-ag-primary py-2.5 px-3 text-xs font-semibold text-white shadow-soft hover:opacity-90 transition-all duration-150 active:scale-98 cursor-pointer disabled:opacity-50"
-            title="開啟檔案總管選擇專案目錄"
+            title={t('sidebar.folders.pickDirectoryTitle')}
           >
             <FolderPlus className={`h-4 w-4 ${isPickingDirectory ? 'animate-pulse' : ''}`} />
-            <span>{isPickingDirectory ? '開啟中...' : '新增專案目錄'}</span>
+            <span>
+              {isPickingDirectory ? t('sidebar.folders.openingPicker') : t('sidebar.folders.addFolder')}
+            </span>
           </button>
         </div>
 
@@ -211,7 +215,7 @@ export const LeftSidebar: React.FC = () => {
               className="text-[10px] text-ag-textMuted hover:text-ag-primary transition-colors cursor-pointer flex items-center space-x-1"
             >
               <Edit3 className="h-2.5 w-2.5" />
-              <span>手動命名目錄</span>
+              <span>{t('sidebar.folders.manualAdd')}</span>
             </button>
           </div>
         )}
@@ -221,7 +225,7 @@ export const LeftSidebar: React.FC = () => {
           <div className="rounded-xl border border-ag-primary/40 bg-ag-primaryLight p-2.5 space-y-2 animate-in fade-in zoom-in-95 duration-150 shadow-soft">
             <div className="flex items-center space-x-1.5 text-[11px] font-medium text-ag-textPrimary">
               <FolderPlus className="h-3.5 w-3.5 text-ag-primary" />
-              <span>新增專案工作目錄</span>
+              <span>{t('sidebar.folders.createFormTitle')}</span>
             </div>
             <input
               type="text"
@@ -232,7 +236,7 @@ export const LeftSidebar: React.FC = () => {
                 if (e.key === 'Enter') handleConfirmCreateFolder();
                 if (e.key === 'Escape') setIsCreatingFolder(false);
               }}
-              placeholder="專案目錄名稱 (例如: my-project)..."
+              placeholder={t('sidebar.folders.folderNamePlaceholder')}
               className="w-full rounded-lg border border-ag-border bg-ag-panel px-2.5 py-1.5 font-sans text-xs text-ag-textPrimary placeholder-slate-400 outline-none focus:border-ag-primary shadow-soft"
             />
             <input
@@ -243,7 +247,7 @@ export const LeftSidebar: React.FC = () => {
                 if (e.key === 'Enter') handleConfirmCreateFolder();
                 if (e.key === 'Escape') setIsCreatingFolder(false);
               }}
-              placeholder="本機目錄絕對路徑 (例如: /path/to/my-project)..."
+              placeholder={t('sidebar.folders.folderPathPlaceholder')}
               className="w-full rounded-lg border border-ag-border bg-ag-panel px-2.5 py-1.5 font-mono text-[11px] text-ag-textPrimary placeholder-slate-400 outline-none focus:border-ag-primary shadow-soft"
             />
             <div className="flex items-center justify-end space-x-1.5 pt-1">
@@ -251,13 +255,13 @@ export const LeftSidebar: React.FC = () => {
                 onClick={() => setIsCreatingFolder(false)}
                 className="rounded-md px-2 py-1 text-[11px] text-ag-textMuted hover:text-ag-textPrimary hover:bg-ag-sidebar transition-colors cursor-pointer"
               >
-                取消
+                {t('sidebar.folders.cancel')}
               </button>
               <button
                 onClick={handleConfirmCreateFolder}
                 className="rounded-md bg-ag-primary px-3 py-1 text-[11px] font-semibold text-white hover:opacity-90 transition-colors cursor-pointer"
               >
-                建立
+                {t('sidebar.folders.create')}
               </button>
             </div>
           </div>
@@ -268,10 +272,10 @@ export const LeftSidebar: React.FC = () => {
       <div className="flex items-center justify-between px-3.5 py-2 border-b border-ag-border bg-ag-panel/40">
         <div className="flex items-center space-x-1.5 text-ag-textSecondary font-medium text-xs">
           <History className="h-3.5 w-3.5 text-ag-primary" />
-          <span>專案工作目錄與對話</span>
+          <span>{t('sidebar.folders.sectionTitle')}</span>
         </div>
         <span className="rounded-full bg-ag-panel border border-ag-border px-2 py-0.5 text-[10px] font-mono text-ag-textMuted font-medium shadow-soft">
-          {folders.length} 個目錄 · {sessions.length} 則對話
+          {t('sidebar.folders.countsSummary', { folderCount: folders.length, sessionCount: sessions.length })}
         </span>
       </div>
 
@@ -284,15 +288,15 @@ export const LeftSidebar: React.FC = () => {
             data-testid="session-search-input"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="搜尋對話..."
+            placeholder={t('sidebar.sessions.searchPlaceholder')}
             className="w-full rounded-lg border border-ag-border bg-ag-panel pl-8 pr-7 py-1.5 text-xs text-ag-textPrimary placeholder-slate-400 outline-none focus:border-ag-primary"
           />
           {searchQuery && (
             <button
               type="button"
               onClick={() => setSearchQuery('')}
-              aria-label="清除搜尋"
-              title="清除搜尋"
+              aria-label={t('sidebar.sessions.clearSearch')}
+              title={t('sidebar.sessions.clearSearch')}
               className="absolute right-2 text-ag-textMuted hover:text-ag-textPrimary cursor-pointer"
             >
               <X className="h-3.5 w-3.5" />
@@ -411,7 +415,7 @@ export const LeftSidebar: React.FC = () => {
                           if (e.key === 'Enter') handleConfirmEditPath(folder.id);
                           if (e.key === 'Escape') setEditingPathFolderId(null);
                         }}
-                        placeholder="輸入目錄路徑..."
+                        placeholder={t('sidebar.folders.editPathPlaceholder')}
                         className="w-full rounded border border-ag-primary bg-ag-panel px-1.5 py-0.5 font-mono text-[11px] text-ag-textPrimary outline-none"
                       />
                       <button
@@ -432,7 +436,7 @@ export const LeftSidebar: React.FC = () => {
                       {folder.path && (
                         <span
                           className="font-mono text-[9.5px] text-ag-textMuted truncate"
-                          title={`工作目錄路徑: ${folder.path}`}
+                          title={t('sidebar.folders.pathTitle', { path: folder.path })}
                         >
                           {folder.path}
                         </span>
@@ -455,7 +459,7 @@ export const LeftSidebar: React.FC = () => {
                         newSession(folder.id);
                       }}
                       className="hidden group-hover:flex p-1 rounded text-ag-textMuted hover:text-ag-primary hover:bg-ag-primaryLight transition-colors cursor-pointer"
-                      title="在此目錄下建立新對話"
+                      title={t('sidebar.folders.newSessionInFolder')}
                     >
                       <Plus className="h-3.5 w-3.5" />
                     </button>
@@ -464,7 +468,7 @@ export const LeftSidebar: React.FC = () => {
                     <button
                       onClick={(e) => handleStartEditPath(folder, e)}
                       className="hidden group-hover:flex p-1 rounded text-ag-textMuted hover:text-ag-primary hover:bg-ag-sidebar transition-colors cursor-pointer"
-                      title="設定/修改本機目錄路徑"
+                      title={t('sidebar.folders.editPathTitle')}
                     >
                       <Edit3 className="h-3 w-3" />
                     </button>
@@ -473,7 +477,7 @@ export const LeftSidebar: React.FC = () => {
                     <button
                       onClick={(e) => handleStartRename(folder, e)}
                       className="hidden group-hover:flex p-1 rounded text-ag-textMuted hover:text-ag-textPrimary hover:bg-ag-sidebar transition-colors cursor-pointer"
-                      title="重新命名目錄"
+                      title={t('sidebar.folders.renameTitle')}
                     >
                       <Edit2 className="h-3 w-3" />
                     </button>
@@ -486,7 +490,7 @@ export const LeftSidebar: React.FC = () => {
                           deleteFolder(folder.id);
                         }}
                         className="hidden group-hover:flex p-1 rounded text-ag-textMuted hover:text-rose-500 hover:bg-rose-50 transition-colors cursor-pointer"
-                        title="刪除此目錄 (底下的對話將移至預設目錄)"
+                        title={t('sidebar.folders.deleteTitle')}
                       >
                         <Trash2 className="h-3 w-3" />
                       </button>
@@ -501,7 +505,7 @@ export const LeftSidebar: React.FC = () => {
                   {folderSessions.length === 0 ? (
                     searchQuery.trim() ? (
                       <div className="py-2 text-center text-[11px] text-ag-textMuted">
-                        無符合搜尋條件的對話
+                        {t('sidebar.sessions.noSearchMatches')}
                       </div>
                     ) : (
                       <button
@@ -509,7 +513,7 @@ export const LeftSidebar: React.FC = () => {
                         className="flex w-full items-center justify-center space-x-1.5 rounded-xl border border-dashed border-ag-border p-2.5 text-[11px] text-ag-textMuted hover:border-ag-primary hover:text-ag-primary hover:bg-ag-panel transition-all cursor-pointer"
                       >
                         <Plus className="h-3 w-3" />
-                        <span>此目錄尚無對話，點擊新增</span>
+                        <span>{t('sidebar.sessions.emptyInFolderCreate')}</span>
                       </button>
                     )
                   ) : (
@@ -566,7 +570,7 @@ export const LeftSidebar: React.FC = () => {
                                     }
                                     setEditingSessionId(null);
                                   }}
-                                  aria-label="確認重新命名對話"
+                                  aria-label={t('sidebar.sessions.confirmRenameAria')}
                                   className="p-0.5 text-emerald-600 hover:text-emerald-500 cursor-pointer"
                                 >
                                   <Check className="h-3 w-3" />
@@ -585,42 +589,42 @@ export const LeftSidebar: React.FC = () => {
                               {session.status === 'thinking' && (
                                 <span
                                   className="flex items-center space-x-1 rounded bg-amber-500/10 border border-amber-500/30 px-1.5 py-0.5 font-mono text-[9px] text-amber-600 dark:text-amber-400 animate-pulse font-medium"
-                                  title="此對話正在背景推理中"
+                                  title={t('sidebar.sessions.statusBadges.thinkingTitle')}
                                 >
                                   <Brain className="h-2.5 w-2.5 text-amber-500 animate-pulse" />
-                                  <span>推理中</span>
+                                  <span>{t('sidebar.sessions.statusBadges.thinking')}</span>
                                 </span>
                               )}
                               {session.status === 'planning' && (
                                 <span
                                   className="flex items-center space-x-1 rounded bg-sky-500/10 border border-sky-500/30 px-1.5 py-0.5 font-mono text-[9px] text-sky-600 dark:text-sky-400 animate-pulse font-medium"
-                                  title="此對話正在規劃實作藍圖"
+                                  title={t('sidebar.sessions.statusBadges.planningTitle')}
                                 >
-                                  <span>📋 規劃中</span>
+                                  <span>{t('sidebar.sessions.statusBadges.planning')}</span>
                                 </span>
                               )}
                               {session.status === 'streaming' && (
                                 <span
                                   className="flex items-center space-x-1 rounded bg-blue-500/10 border border-blue-500/30 px-1.5 py-0.5 font-mono text-[9px] text-blue-600 dark:text-blue-400 animate-pulse font-medium"
-                                  title="此對話正在背景生成中"
+                                  title={t('sidebar.sessions.statusBadges.streamingTitle')}
                                 >
-                                  <span>⚡ 生成中</span>
+                                  <span>{t('sidebar.sessions.statusBadges.streaming')}</span>
                                 </span>
                               )}
                               {session.status === 'executing_tool' && (
                                 <span
                                   className="flex items-center space-x-1 rounded bg-indigo-500/10 border border-indigo-500/30 px-1.5 py-0.5 font-mono text-[9px] text-indigo-600 dark:text-indigo-400 animate-pulse font-medium"
-                                  title="此對話正在執行工具"
+                                  title={t('sidebar.sessions.statusBadges.executingToolTitle')}
                                 >
-                                  <span>🛠️ 執行中</span>
+                                  <span>{t('sidebar.sessions.statusBadges.executingTool')}</span>
                                 </span>
                               )}
                               {session.status === 'waiting_approval' && (
                                 <span
                                   className="flex items-center space-x-1 rounded bg-rose-500/10 border border-rose-500/30 px-1.5 py-0.5 font-mono text-[9px] text-rose-600 dark:text-rose-400 font-semibold"
-                                  title="此對話正在等待使用者審批"
+                                  title={t('sidebar.sessions.statusBadges.waitingApprovalTitle')}
                                 >
-                                  <span>⚠️ 待審批</span>
+                                  <span>{t('sidebar.sessions.statusBadges.waitingApproval')}</span>
                                 </span>
                               )}
                               <span className="rounded bg-ag-sidebar px-1.5 py-0.5 font-mono text-[9px] uppercase text-ag-primary border border-ag-border">
@@ -632,8 +636,16 @@ export const LeftSidebar: React.FC = () => {
                                   e.stopPropagation();
                                   togglePinSession(session.id);
                                 }}
-                                aria-label={session.pinned ? '取消釘選對話' : '釘選對話'}
-                                title={session.pinned ? '取消釘選對話' : '釘選對話'}
+                                aria-label={
+                                  session.pinned
+                                    ? t('sidebar.sessions.unpinAria')
+                                    : t('sidebar.sessions.pinAria')
+                                }
+                                title={
+                                  session.pinned
+                                    ? t('sidebar.sessions.unpinAria')
+                                    : t('sidebar.sessions.pinAria')
+                                }
                                 className={`p-0.5 rounded transition-all cursor-pointer ${
                                   session.pinned
                                     ? 'opacity-100 text-amber-500 hover:bg-amber-500/10'
@@ -649,8 +661,8 @@ export const LeftSidebar: React.FC = () => {
                                   setEditingSessionId(session.id);
                                   setEditSessionTitle(session.title);
                                 }}
-                                aria-label="重新命名對話"
-                                title="重新命名對話"
+                                aria-label={t('sidebar.sessions.renameAria')}
+                                title={t('sidebar.sessions.renameAria')}
                                 className="opacity-0 group-hover/item:opacity-100 p-0.5 rounded text-ag-textMuted hover:text-ag-primary hover:bg-ag-sidebar transition-all cursor-pointer"
                               >
                                 <Edit2 className="h-3 w-3" />
@@ -662,8 +674,8 @@ export const LeftSidebar: React.FC = () => {
                                   const md = exportSessionToMarkdown(session);
                                   downloadMarkdownFile(`${session.title || 'conversation'}.md`, md);
                                 }}
-                                aria-label="匯出對話 Markdown"
-                                title="匯出對話 Markdown"
+                                aria-label={t('sidebar.sessions.exportMarkdownAria')}
+                                title={t('sidebar.sessions.exportMarkdownAria')}
                                 className="opacity-0 group-hover/item:opacity-100 p-0.5 rounded text-ag-textMuted hover:text-emerald-600 hover:bg-ag-sidebar transition-all cursor-pointer"
                               >
                                 <Download className="h-3 w-3" />
@@ -676,7 +688,7 @@ export const LeftSidebar: React.FC = () => {
                                     deleteSession(session.id);
                                   }}
                                   className="opacity-0 group-hover/item:opacity-100 p-0.5 rounded text-ag-textMuted hover:text-rose-500 hover:bg-rose-50 transition-all cursor-pointer"
-                                  title="刪除此對話"
+                                  title={t('sidebar.sessions.deleteTitle')}
                                 >
                                   <Trash2 className="h-3.5 w-3.5" />
                                 </button>
@@ -704,20 +716,22 @@ export const LeftSidebar: React.FC = () => {
                                 {(() => {
                                   const d = new Date(session.createdAt || Date.now());
                                   return !isNaN(d.getTime())
-                                    ? `${d.toLocaleDateString([], {
+                                    ? `${d.toLocaleDateString(locale, {
                                         month: 'numeric',
                                         day: 'numeric',
-                                      })} ${d.toLocaleTimeString([], {
+                                      })} ${d.toLocaleTimeString(locale, {
                                         hour: '2-digit',
                                         minute: '2-digit',
                                       })}`
-                                    : '剛剛';
+                                    : t('sidebar.sessions.justNow');
                                 })()}
                               </span>
                             </div>
 
                             <span>
-                              {session.messages ? session.messages.length : session.messageCount} 則訊息
+                              {t('sidebar.sessions.messageCount', {
+                                count: session.messages ? session.messages.length : session.messageCount,
+                              })}
                             </span>
                           </div>
                         </div>

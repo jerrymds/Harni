@@ -1,6 +1,9 @@
 import * as crypto from 'node:crypto';
 import * as http from 'node:http';
+import type { AppLocale } from '@harni/types';
+import { st } from '../i18n/index.js';
 import type { DBService } from './dbService.js';
+import { escapeHtml } from './googleAuthPage.js';
 
 export const OPENAI_OAUTH_CLIENT_ID =
   process.env.OPENAI_OAUTH_CLIENT_ID || 'app_EMoamEEZ73f0CkXaXp7hrann';
@@ -31,8 +34,13 @@ function decodeJwt(token?: string): Record<string, any> {
   }
 }
 
-function html(message: string, ok: boolean): string {
-  return `<!doctype html><html lang="zh-Hant"><meta charset="utf-8"><title>OpenAI 登入</title><body style="font-family:system-ui;padding:48px;text-align:center;background:#f8fafc;color:#0f172a"><h2>${ok ? 'OpenAI 登入完成' : 'OpenAI 登入失敗'}</h2><p>${message.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)}</p><p>現在可以關閉此視窗。</p><script>setTimeout(()=>window.close(),1200)</script></body></html>`;
+function html(message: string, ok: boolean, locale: AppLocale = 'en'): string {
+  const title = escapeHtml(st(locale, 'oauth.openai.pageTitle'));
+  const heading = escapeHtml(
+    st(locale, ok ? 'oauth.openai.successHeading' : 'oauth.openai.failureHeading'),
+  );
+  const closeHint = escapeHtml(st(locale, 'oauth.openai.closeWindowHint'));
+  return `<!doctype html><html lang="${escapeHtml(locale)}"><meta charset="utf-8"><title>${title}</title><body style="font-family:system-ui;padding:48px;text-align:center;background:#f8fafc;color:#0f172a"><h2>${heading}</h2><p>${escapeHtml(message)}</p><p>${closeHint}</p><script>setTimeout(()=>window.close(),1200)</script></body></html>`;
 }
 
 export class OpenAIAuthPage {
@@ -86,7 +94,7 @@ export class OpenAIAuthPage {
     return `${OPENAI_OAUTH_ISSUER}/oauth/authorize?${params.toString()}`;
   }
 
-  public static async beginLogin(db: DBService): Promise<string> {
+  public static async beginLogin(db: DBService, locale: AppLocale = 'en'): Promise<string> {
     if (this.callbackServerTimer) {
       clearTimeout(this.callbackServerTimer);
       this.callbackServerTimer = null;
@@ -108,16 +116,22 @@ export class OpenAIAuthPage {
         return;
       }
       try {
-        if (url.searchParams.get('state') !== state) throw new Error('OAuth state 不符，請重新登入。');
+        if (url.searchParams.get('state') !== state) {
+          throw new Error(st(locale, 'oauth.openai.stateMismatch'));
+        }
         const code = url.searchParams.get('code');
-        if (!code) throw new Error(url.searchParams.get('error_description') || '未收到授權碼。');
-        const tokens = await this.exchangeCode(code, verifier);
+        if (!code) {
+          throw new Error(
+            url.searchParams.get('error_description') || st(locale, 'oauth.openai.missingAuthCode'),
+          );
+        }
+        const tokens = await this.exchangeCode(code, verifier, locale);
         this.storeTokens(db, tokens);
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-        res.end(html('已連結 ChatGPT 訂閱帳號。', true));
+        res.end(html(st(locale, 'oauth.openai.connectedMessage'), true, locale));
       } catch (err) {
         res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
-        res.end(html(err instanceof Error ? err.message : String(err), false));
+        res.end(html(err instanceof Error ? err.message : String(err), false, locale));
       } finally {
         if (this.callbackServerTimer) {
           clearTimeout(this.callbackServerTimer);
@@ -145,7 +159,11 @@ export class OpenAIAuthPage {
     return this.buildAuthorizeUrl(state, challenge);
   }
 
-  private static async exchangeCode(code: string, verifier: string): Promise<TokenResponse> {
+  private static async exchangeCode(
+    code: string,
+    verifier: string,
+    locale: AppLocale = 'en',
+  ): Promise<TokenResponse> {
     const body = new URLSearchParams({
       grant_type: 'authorization_code', code,
       redirect_uri: OPENAI_OAUTH_REDIRECT_URI,
@@ -158,7 +176,11 @@ export class OpenAIAuthPage {
     });
     const raw = await res.json().catch(() => ({})) as TokenResponse;
     if (!res.ok || !raw.access_token) {
-      throw new Error(raw.error_description || raw.error || `Token 交換失敗 (${res.status})`);
+      throw new Error(
+        raw.error_description ||
+          raw.error ||
+          st(locale, 'oauth.openai.tokenExchangeFailed', { status: res.status }),
+      );
     }
     return raw;
   }
@@ -179,7 +201,10 @@ export class OpenAIAuthPage {
     }));
   }
 
-  public static async ensureSession(db: DBService): Promise<{ accessToken: string; accountId?: string } | null> {
+  public static async ensureSession(
+    db: DBService,
+    locale: AppLocale = 'en',
+  ): Promise<{ accessToken: string; accountId?: string } | null> {
     const payload = db.getOAuthPayload('openai');
     if (!payload?.accessToken) return null;
     if (payload.expiresAt && Date.now() >= payload.expiresAt - 5 * 60 * 1000 && payload.refreshToken) {
@@ -194,7 +219,9 @@ export class OpenAIAuthPage {
             signal: AbortSignal.timeout(20_000),
           });
           const tokens = await res.json().catch(() => ({})) as TokenResponse;
-          if (!res.ok || !tokens.access_token) throw new Error(tokens.error_description || 'OpenAI 登入已過期，請重新登入。');
+          if (!res.ok || !tokens.access_token) {
+            throw new Error(tokens.error_description || st(locale, 'oauth.openai.sessionExpired'));
+          }
           this.storeTokens(db, tokens, payload);
           const updated = db.getOAuthPayload('openai');
           return {
@@ -213,6 +240,7 @@ export class OpenAIAuthPage {
   /** Fetch the model catalog that is actually enabled for this ChatGPT account. */
   public static async fetchSubscriptionModels(
     session: { accessToken: string; accountId?: string },
+    locale: AppLocale = 'en',
   ): Promise<Array<{ id: string; name: string; description?: string; contextWindow?: number; maxTokens?: number }>> {
     const cacheKey = session.accountId || 'default';
     const cached = this.modelCache.get(cacheKey);
@@ -231,7 +259,11 @@ export class OpenAIAuthPage {
       signal: AbortSignal.timeout(20_000),
     });
     const raw = await res.json().catch(() => ({})) as { models?: Array<Record<string, any>>; detail?: string };
-    if (!res.ok) throw new Error(raw.detail || `OpenAI 模型清單讀取失敗 (${res.status})`);
+    if (!res.ok) {
+      throw new Error(
+        raw.detail || st(locale, 'oauth.openai.modelsFetchFailed', { status: res.status }),
+      );
+    }
     const models = (raw.models || [])
       .filter((model) => model.visibility !== 'hide' && typeof model.slug === 'string')
       .sort((a, b) => (a.priority ?? 999) - (b.priority ?? 999))
@@ -249,7 +281,9 @@ export class OpenAIAuthPage {
           maxTokens: 8192,
         };
       });
-    if (!models.length) throw new Error('此 ChatGPT 帳號目前沒有可用的 Codex 模型。');
+    if (!models.length) {
+      throw new Error(st(locale, 'oauth.openai.noAvailableModels'));
+    }
     this.modelCache.set(cacheKey, { expiresAt: Date.now() + 5 * 60 * 1000, models });
     return models;
   }

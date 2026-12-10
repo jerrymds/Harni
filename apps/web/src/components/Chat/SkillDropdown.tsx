@@ -1,50 +1,54 @@
 import React, { useState, useRef, useEffect, useCallback, memo } from 'react';
 import { ChevronDown, Sparkles } from 'lucide-react';
-import type { AgentSkill } from '@harni/types';
+import type { AgentSkill, AppLocale } from '@harni/types';
 import { useAgentStore } from '../../store/useAgentStore.js';
+import { t as translate } from '../../i18n/index.js';
+import { useI18n } from '../../i18n/useI18n.js';
 
 export interface SkillDropdownProps {
   onSelectPrompt: (prompt: string) => void;
   disabled?: boolean;
 }
 
-export const DEFAULT_BUILTIN_SKILLS: AgentSkill[] = [
-  {
-    name: 'find-skills',
-    description: '尋找與探索所需的 Agent 技能',
-    instructions: '',
-  },
-  {
-    name: 'frontend-design',
-    description: '打造高品質、精美的前端介面與視覺體驗',
-    instructions: '',
-  },
-  {
-    name: 'git-commit-from-memory',
-    description: '根據對話脈絡與變更產生標準 Commit Message',
-    instructions: '',
-  },
-  {
-    name: 'grill-me',
-    description: '透過深度訪談對齊實作計畫與架構決策',
-    instructions: '',
-  },
-  {
-    name: 'llm-as-verifier',
-    description: '執行測試與靜態檢查驗證程式碼正確性',
-    instructions: '',
-  },
-  {
-    name: 'memory-bank',
-    description: '更新與維護專案架構脈絡與 Memory Bank',
-    instructions: '',
-  },
-  {
-    name: 'skill-creator',
-    description: '建立與設計全新客製化 Agent 技能',
-    instructions: '',
-  },
-];
+export function getDefaultBuiltinSkills(locale?: AppLocale): AgentSkill[] {
+  return [
+    {
+      name: 'find-skills',
+      description: translate('chat.skills.builtinDesc.findSkills', undefined, locale),
+      instructions: '',
+    },
+    {
+      name: 'frontend-design',
+      description: translate('chat.skills.builtinDesc.frontendDesign', undefined, locale),
+      instructions: '',
+    },
+    {
+      name: 'git-commit-from-memory',
+      description: translate('chat.skills.builtinDesc.gitCommitFromMemory', undefined, locale),
+      instructions: '',
+    },
+    {
+      name: 'grill-me',
+      description: translate('chat.skills.builtinDesc.grillMe', undefined, locale),
+      instructions: '',
+    },
+    {
+      name: 'llm-as-verifier',
+      description: translate('chat.skills.builtinDesc.llmAsVerifier', undefined, locale),
+      instructions: '',
+    },
+    {
+      name: 'memory-bank',
+      description: translate('chat.skills.builtinDesc.memoryBank', undefined, locale),
+      instructions: '',
+    },
+    {
+      name: 'skill-creator',
+      description: translate('chat.skills.builtinDesc.skillCreator', undefined, locale),
+      instructions: '',
+    },
+  ];
+}
 
 export function isAntigravitySkill(skill: AgentSkill): boolean {
   const allowedBuiltin = ['memory-bank', 'git-commit-from-memory', 'grill-me'];
@@ -74,25 +78,28 @@ export function isAntigravitySkill(skill: AgentSkill): boolean {
   return isAntigravityPath || isAntigravityName;
 }
 
-export function getAvailableSkills(skills?: AgentSkill[]): AgentSkill[] {
-  const rawSkills = skills && skills.length > 0 ? skills : DEFAULT_BUILTIN_SKILLS;
+export function getAvailableSkills(skills?: AgentSkill[], locale?: AppLocale): AgentSkill[] {
+  const rawSkills = skills && skills.length > 0 ? skills : getDefaultBuiltinSkills(locale);
   return rawSkills.filter((s) => !isAntigravitySkill(s));
 }
 
-export function getSkillPrompt(skill: { name: string; description?: string }): string {
+export function getSkillPrompt(
+  skill: { name: string; description?: string },
+  locale?: AppLocale,
+): string {
   const knownPrompts: Record<string, string> = {
-    'find-skill': '請使用 find-skills 技能幫我找 [輸入要找的技能] 技能',
-    'find-skills': '請使用 find-skills 技能幫我找 [輸入要找的技能] 技能',
-    'frontend-design': '請使用 frontend-design 技能幫我 [輸入想設計的外觀]',
-    'git-commit-from-memory': '請使用 git-commit-from-memory 技能幫我產生 Commit Message，不要執行測試',
-    'grill-me': '請使用 grill-me 技能幫我透過深度訪談對齊實作計畫與架構決策',
-    'llm-as-verifier': '請使用 llm-as-verifier 技能幫我驗證程式碼，會實際執行測試和靜態檢查，而非只看表面。',
-    'memory-bank': '請使用 memory-bank 技能幫我更新 Memory Bank，不要執行測試',
-    'skill-creator': '請使用 skill-creator 技能幫我建立 [輸入要建立的技能]',
-    architecture_audit: '請使用 architecture_audit 技能幫我分析專案結構、模組相依與資料流程說明',
-    run_test_suite: '請使用 run_test_suite 技能執行專案測試，並回報詳細結果與修復建議',
-    code_review: '請使用 code_review 技能審查現有代碼的安全性、型別與最佳實踐',
-    git_smart_commit: '請使用 git_smart_commit 技能檢查當前 Git 異動並生成標準 Commit Message，不要執行測試',
+    'find-skill': translate('chat.skills.prompts.findSkills', undefined, locale),
+    'find-skills': translate('chat.skills.prompts.findSkills', undefined, locale),
+    'frontend-design': translate('chat.skills.prompts.frontendDesign', undefined, locale),
+    'git-commit-from-memory': translate('chat.skills.prompts.gitCommitFromMemory', undefined, locale),
+    'grill-me': translate('chat.skills.prompts.grillMe', undefined, locale),
+    'llm-as-verifier': translate('chat.skills.prompts.llmAsVerifier', undefined, locale),
+    'memory-bank': translate('chat.skills.prompts.memoryBank', undefined, locale),
+    'skill-creator': translate('chat.skills.prompts.skillCreator', undefined, locale),
+    architecture_audit: translate('chat.skills.prompts.architectureAudit', undefined, locale),
+    run_test_suite: translate('chat.skills.prompts.runTestSuite', undefined, locale),
+    code_review: translate('chat.skills.prompts.codeReview', undefined, locale),
+    git_smart_commit: translate('chat.skills.prompts.gitSmartCommit', undefined, locale),
   };
 
   if (knownPrompts[skill.name]) {
@@ -106,10 +113,17 @@ export function getSkillPrompt(skill: { name: string; description?: string }): s
     if (cleanDesc.startsWith('請') || cleanDesc.startsWith('幫')) {
       return `請使用 ${skill.name} 技能${cleanDesc.startsWith('請') ? cleanDesc.slice(1) : cleanDesc}`;
     }
-    return `請使用 ${skill.name} 技能幫我${cleanDesc}`;
+    if (cleanDesc.startsWith('请') || cleanDesc.startsWith('帮')) {
+      return `请使用 ${skill.name} 技能${cleanDesc.startsWith('请') ? cleanDesc.slice(1) : cleanDesc}`;
+    }
+    return translate(
+      'chat.skills.prompts.withDescription',
+      { name: skill.name, description: cleanDesc },
+      locale,
+    );
   }
 
-  return `請使用 ${skill.name} 技能處理目前的任務`;
+  return translate('chat.skills.prompts.fallback', { name: skill.name }, locale);
 }
 
 export function getSkillIcon(name: string, category?: string): string {
@@ -132,20 +146,20 @@ export function getSkillIcon(name: string, category?: string): string {
   }
 }
 
-export function getSkillDisplayName(skill: AgentSkill): string {
+export function getSkillDisplayName(skill: AgentSkill, locale?: AppLocale): string {
   const knownTitles: Record<string, string> = {
-    'find-skill': '尋找技能 (find-skills)',
-    'find-skills': '尋找技能 (find-skills)',
-    'frontend-design': '前端外觀設計 (frontend-design)',
-    'git-commit-from-memory': 'Git 記憶提交 (git-commit-from-memory)',
-    'grill-me': '決策訪談 (grill-me)',
-    'llm-as-verifier': '程式碼驗證 (llm-as-verifier)',
-    'memory-bank': '更新記憶庫 (memory-bank)',
-    'skill-creator': '建立新技能 (skill-creator)',
-    architecture_audit: '專案架構審查 (architecture_audit)',
-    run_test_suite: '執行測試套件 (run_test_suite)',
-    code_review: '全面代碼審查 (code_review)',
-    git_smart_commit: 'Git 智慧提交 (git_smart_commit)',
+    'find-skill': translate('chat.skills.titles.findSkills', undefined, locale),
+    'find-skills': translate('chat.skills.titles.findSkills', undefined, locale),
+    'frontend-design': translate('chat.skills.titles.frontendDesign', undefined, locale),
+    'git-commit-from-memory': translate('chat.skills.titles.gitCommitFromMemory', undefined, locale),
+    'grill-me': translate('chat.skills.titles.grillMe', undefined, locale),
+    'llm-as-verifier': translate('chat.skills.titles.llmAsVerifier', undefined, locale),
+    'memory-bank': translate('chat.skills.titles.memoryBank', undefined, locale),
+    'skill-creator': translate('chat.skills.titles.skillCreator', undefined, locale),
+    architecture_audit: translate('chat.skills.titles.architectureAudit', undefined, locale),
+    run_test_suite: translate('chat.skills.titles.runTestSuite', undefined, locale),
+    code_review: translate('chat.skills.titles.codeReview', undefined, locale),
+    git_smart_commit: translate('chat.skills.titles.gitSmartCommit', undefined, locale),
   };
   return knownTitles[skill.name] || skill.name;
 }
@@ -156,12 +170,13 @@ export const SkillDropdown: React.FC<SkillDropdownProps> = memo(({
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const { t, locale } = useI18n();
 
   const skills = useAgentStore((s) => s.skills);
   const fetchSkills = useAgentStore((s) => s.fetchSkills);
 
   // Available skills list: combine store skills or fallback to built-in defaults, filtering out antigravity builtin skills
-  const availableSkills = getAvailableSkills(skills);
+  const availableSkills = getAvailableSkills(skills, locale);
 
   useEffect(() => {
     // If skills are not yet loaded, trigger fetch
@@ -196,11 +211,11 @@ export const SkillDropdown: React.FC<SkillDropdownProps> = memo(({
 
   const handleSelect = useCallback(
     (skill: AgentSkill) => {
-      const prompt = getSkillPrompt(skill);
+      const prompt = getSkillPrompt(skill, locale);
       onSelectPrompt(prompt);
       setIsOpen(false);
     },
-    [onSelectPrompt]
+    [onSelectPrompt, locale]
   );
 
   return (
@@ -214,12 +229,12 @@ export const SkillDropdown: React.FC<SkillDropdownProps> = memo(({
             ? 'border-ag-primary/40 bg-ag-primaryLight text-ag-primary shadow-soft font-semibold'
             : 'border-ag-border bg-ag-sidebar/60 text-ag-textMuted hover:text-ag-textPrimary hover:border-ag-primary/30'
         }`}
-        title="選擇 Agent 技能並填入對應的口語化指令"
+        title={t('chat.skills.menuTitle')}
         aria-expanded={isOpen}
         aria-haspopup="menu"
       >
         <Sparkles className="h-3 w-3 text-ag-primary" />
-        <span>技能選單</span>
+        <span>{t('chat.skills.menuLabel')}</span>
         <ChevronDown
           className={`h-3 w-3 text-ag-textMuted transition-transform duration-150 ${
             isOpen ? 'rotate-180 text-ag-primary' : ''
@@ -236,17 +251,17 @@ export const SkillDropdown: React.FC<SkillDropdownProps> = memo(({
           <div className="flex items-center justify-between px-2.5 py-1.5 border-b border-ag-border/50 text-[10.5px] text-ag-textMuted font-medium">
             <div className="flex items-center space-x-1 text-ag-textPrimary font-semibold">
               <Sparkles className="h-3 w-3 text-ag-primary" />
-              <span>Agent 專業技能</span>
+              <span>{t('chat.skills.panelHeader')}</span>
             </div>
             <span className="font-mono text-[10px] text-ag-primary bg-ag-primaryLight px-1.5 py-0.5 rounded-md">
-              {availableSkills.length} 款可用
+              {t('chat.skills.availableCount', { count: availableSkills.length })}
             </span>
           </div>
 
           <div className="max-h-64 overflow-y-auto p-1 custom-scrollbar space-y-1">
             {availableSkills.map((skill) => {
               const icon = getSkillIcon(skill.name, skill.category);
-              const displayName = getSkillDisplayName(skill);
+              const displayName = getSkillDisplayName(skill, locale);
 
               return (
                 <button

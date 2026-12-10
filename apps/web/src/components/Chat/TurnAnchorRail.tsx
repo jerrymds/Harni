@@ -1,5 +1,6 @@
 import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
 import type { TurnAnchorItem } from '../../utils/chatTurns.js';
+import { useI18n } from '../../i18n/useI18n.js';
 
 export interface TurnAnchorRailProps {
   anchors: TurnAnchorItem[];
@@ -41,6 +42,7 @@ export const TurnAnchorRail: React.FC<TurnAnchorRailProps> = memo(({
 
   const [hoveredTurnIndex, setHoveredTurnIndex] = useState<number | null>(null);
   const [tooltipTop, setTooltipTop] = useState<number>(10);
+  const { t } = useI18n();
 
   const computeTooltipTop = useCallback((turnIndex: number, pos: number): number => {
     const railEl = railRef.current;
@@ -126,7 +128,7 @@ export const TurnAnchorRail: React.FC<TurnAnchorRailProps> = memo(({
 
   return (
     <nav
-      aria-label="對話輪次定位點"
+      aria-label={t('chat.anchorRail.navAria')}
       data-testid="turn-anchor-rail"
       ref={railRef}
       className="pointer-events-auto absolute left-2 top-1/2 -translate-y-1/2 z-20 flex flex-col items-start select-none"
@@ -148,7 +150,10 @@ export const TurnAnchorRail: React.FC<TurnAnchorRailProps> = memo(({
               type="button"
               data-testid={`turn-anchor-tick-${anchor.turnIndex}`}
               data-active={isActive ? 'true' : 'false'}
-              aria-label={`跳轉至第 ${anchor.turnNumber} 輪對話：${anchor.label}`}
+              aria-label={t('chat.anchorRail.jumpToTurnAria', {
+                turnNumber: anchor.turnNumber,
+                label: anchor.label,
+              })}
               aria-current={isActive ? 'location' : undefined}
               onMouseEnter={() => handleActivateHover(anchor.turnIndex, pos)}
               onMouseLeave={() =>
@@ -186,12 +191,16 @@ export const TurnAnchorRail: React.FC<TurnAnchorRailProps> = memo(({
             </span>
 
             {!hoveredAnchor.isFinished ? (
-              <span className="text-[10px] font-medium text-ag-primary">執行中</span>
+              <span className="text-[10px] font-medium text-ag-primary">
+                {t('chat.anchorRail.running')}
+              </span>
             ) : hoveredAnchor.hasError ? (
-              <span className="text-[10px] font-medium text-rose-500">有錯誤</span>
+              <span className="text-[10px] font-medium text-rose-500">
+                {t('chat.anchorRail.hasError')}
+              </span>
             ) : hoveredAnchor.commandCount > 0 ? (
               <span className="text-[10px] font-medium text-ag-textMuted">
-                {hoveredAnchor.commandCount} 指令
+                {t('chat.anchorRail.commandCount', { count: hoveredAnchor.commandCount })}
               </span>
             ) : null}
 
@@ -208,7 +217,7 @@ export const TurnAnchorRail: React.FC<TurnAnchorRailProps> = memo(({
 
           {hoveredAnchor.attachmentCount > 0 && !hoveredAnchor.label.startsWith('[附件]') && (
             <p className="mt-1 text-[10px] text-ag-textMuted">
-              📎 {hoveredAnchor.attachmentCount} 個附件
+              {t('chat.anchorRail.attachmentCount', { count: hoveredAnchor.attachmentCount })}
             </p>
           )}
         </div>

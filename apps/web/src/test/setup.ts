@@ -1,5 +1,19 @@
 import '@testing-library/jest-dom/vitest';
 
+// Ensure default browser locale in tests stays zh-TW for existing component assertions
+if (typeof navigator !== 'undefined') {
+  Object.defineProperty(navigator, 'language', {
+    configurable: true,
+    writable: true,
+    value: 'zh-TW',
+  });
+  Object.defineProperty(navigator, 'languages', {
+    configurable: true,
+    writable: true,
+    value: ['zh-TW', 'zh'],
+  });
+}
+
 // Polyfills and mocks for DOM environment
 if (typeof window !== 'undefined') {
   // Mock window.matchMedia

@@ -1,7 +1,7 @@
 import type * as http from 'node:http';
 import type { WebSocketServer } from 'ws';
 import type { AgentCoreEngine } from '@harni/agent-core';
-import type { LLMProviderType } from '@harni/types';
+import type { AppLocale, LLMProviderType } from '@harni/types';
 import type { FSService } from '../services/fsService.js';
 import type { PTYService } from '../services/ptyService.js';
 import type { DBService } from '../services/dbService.js';
@@ -60,6 +60,7 @@ export interface RequestContext {
   url: URL;
   params: Record<string, string>;
   ctx: ServerContext;
+  locale: AppLocale;
 }
 
 export type RouteHandler = (rc: RequestContext) => Promise<boolean | void> | boolean | void;

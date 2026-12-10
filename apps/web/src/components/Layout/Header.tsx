@@ -2,21 +2,28 @@ import React from 'react';
 import {
   Activity,
   Brain,
-  Coins,
+  Check,
   Command,
   Compass,
   Cpu,
   Flame,
   FlaskConical,
   FolderGit2,
+  Globe,
   LayoutDashboard,
   MessageSquare,
   Radio,
   Settings as SettingsIcon,
   Sparkles,
-  Terminal,
 } from 'lucide-react';
-import { USER_AGENT_MODES, type LLMProviderType, type ModelInfo, type ThinkingDepth } from '@harni/types';
+import {
+  LOCALE_OPTIONS,
+  USER_AGENT_MODES,
+  type LLMProviderType,
+  type ModelInfo,
+  type ThinkingDepth,
+} from '@harni/types';
+import { useI18n } from '../../i18n/useI18n.js';
 import { useAgentStore, useShallow } from '../../store/useAgentStore.js';
 import { resolveAllProviders } from '../Settings/Models/providerRegistry.js';
 import { cleanAntigravityDisplayName } from '../../utils/modelContext.js';
@@ -138,9 +145,37 @@ export const Header: React.FC = () => {
 
 
 
+  const { locale, setLocale, t } = useI18n();
+  const [isLocaleMenuOpen, setIsLocaleMenuOpen] = React.useState(false);
+  const localeMenuRef = React.useRef<HTMLDivElement>(null);
+
+  React.useEffect(() => {
+    if (!isLocaleMenuOpen) return;
+
+    const handleMouseDown = (e: MouseEvent) => {
+      if (localeMenuRef.current && !localeMenuRef.current.contains(e.target as Node)) {
+        setIsLocaleMenuOpen(false);
+      }
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsLocaleMenuOpen(false);
+      }
+    };
+
+    document.addEventListener('mousedown', handleMouseDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleMouseDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isLocaleMenuOpen]);
+
   const activeFolder = folders.find((f) => f.id === activeFolderId);
   const currentPath = activeFolder?.path || workspaceInfo?.rootPath || '';
-  const currentName = activeFolder?.name || currentPath.split(/[\\/]/).pop() || 'Workspace';
+  const currentName =
+    activeFolder?.name || currentPath.split(/[\\/]/).pop() || t('layout.header.workspaceDefaultName');
 
   const { activeTaskCount, pendingActionCount } = React.useMemo(() => {
     const safeSessions = sessions || [];
@@ -182,7 +217,7 @@ export const Header: React.FC = () => {
         return (
           <div className="flex items-center space-x-2 rounded-full border border-sky-400/50 bg-sky-500/15 px-3 py-1 text-xs font-medium text-sky-700 dark:text-sky-300 shadow-soft animate-pulse">
             <Compass className="h-3.5 w-3.5 text-sky-500 animate-spin" />
-            <span className="tracking-wide font-medium">規劃修改藍圖中...</span>
+            <span className="tracking-wide font-medium">{t('layout.header.status.planning')}</span>
           </div>
         );
       case 'thinking':
@@ -192,42 +227,42 @@ export const Header: React.FC = () => {
               <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-ag-primary opacity-75" />
               <span className="relative inline-flex h-2 w-2 rounded-full bg-ag-primary" />
             </span>
-            <span className="tracking-wide font-medium">AI 思考與推理中...</span>
+            <span className="tracking-wide font-medium">{t('layout.header.status.thinking')}</span>
           </div>
         );
       case 'executing_tool':
         return (
           <div className="flex items-center space-x-2 rounded-full border border-ag-primary/40 bg-ag-primaryLight px-3 py-1 text-xs font-medium text-ag-textPrimary shadow-soft">
             <Activity className="h-3.5 w-3.5 animate-spin text-ag-primary" />
-            <span className="tracking-wide font-medium">執行工具操作中</span>
+            <span className="tracking-wide font-medium">{t('layout.header.status.executingTool')}</span>
           </div>
         );
       case 'testing':
         return (
           <div className="flex items-center space-x-2 rounded-full border border-indigo-400/50 bg-indigo-500/15 px-3 py-1 text-xs font-medium text-indigo-700 dark:text-indigo-300 shadow-soft animate-pulse">
             <FlaskConical className="h-3.5 w-3.5 text-indigo-500" />
-            <span className="tracking-wide font-medium">背景測試驗證中...</span>
+            <span className="tracking-wide font-medium">{t('layout.header.status.testing')}</span>
           </div>
         );
       case 'waiting_approval':
         return (
           <div className="flex items-center space-x-2 rounded-full border border-amber-300 bg-amber-500/15 px-3 py-1 text-xs font-semibold text-amber-800 dark:text-amber-300 animate-pulse">
             <span className="h-2 w-2 rounded-full bg-amber-500" />
-            <span className="tracking-wide">需要操作確認</span>
+            <span className="tracking-wide">{t('layout.header.status.waitingApproval')}</span>
           </div>
         );
       case 'completed':
         return (
           <div className="flex items-center space-x-2 rounded-full border border-emerald-300 bg-emerald-500/15 px-3 py-1 text-xs font-medium text-emerald-800 dark:text-emerald-300">
             <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-            <span>Agent 就緒</span>
+            <span>{t('layout.header.status.completed')}</span>
           </div>
         );
       default:
         return (
           <div className="flex items-center space-x-1.5 rounded-full border border-ag-border bg-ag-panel px-2.5 py-0.5 text-xs text-ag-textMuted shadow-soft">
             <span className="h-1.5 w-1.5 rounded-full bg-ag-borderHover" />
-            <span>閒置 (Idle)</span>
+            <span>{t('layout.header.status.idle')}</span>
           </div>
         );
     }
@@ -253,7 +288,7 @@ export const Header: React.FC = () => {
             }`}
           />
           <span className="font-mono text-[11px]">
-            {connected ? 'Live WS' : 'Disconnected'}
+            {connected ? t('layout.header.wsConnected') : t('layout.header.wsDisconnected')}
           </span>
         </div>
 
@@ -261,7 +296,7 @@ export const Header: React.FC = () => {
         {currentPath && (
           <div
             className="flex items-center space-x-1.5 rounded-lg border border-ag-border bg-ag-sidebar px-2.5 py-1 text-xs text-ag-textSecondary shadow-soft cursor-default"
-            title={`目前工作目錄: ${currentPath}`}
+            title={t('layout.header.workspacePathTitle', { path: currentPath })}
           >
             <FolderGit2 className="h-3.5 w-3.5 text-ag-primary shrink-0" />
             <div className="flex items-center space-x-1 max-w-[220px] truncate">
@@ -291,7 +326,7 @@ export const Header: React.FC = () => {
             }`}
           >
             <MessageSquare className="h-3.5 w-3.5 text-ag-primary" />
-            <span>對話</span>
+            <span>{t('layout.header.viewChat')}</span>
           </button>
           <button
             type="button"
@@ -302,10 +337,10 @@ export const Header: React.FC = () => {
                 ? 'bg-ag-primary text-white shadow-soft font-semibold'
                 : 'text-ag-textMuted hover:bg-ag-panel hover:text-ag-textPrimary'
             }`}
-            title="開啟跨 Session Orchestrator 調度中心 (Mission Control)"
+            title={t('layout.header.viewOrchestratorTitle')}
           >
             <LayoutDashboard className="h-3.5 w-3.5" />
-            <span>調度中心</span>
+            <span>{t('layout.header.viewOrchestrator')}</span>
             {activeTaskCount > 0 && (
               <span
                 className={`rounded-full px-1.5 py-0.2 text-[10px] font-mono font-bold ${
@@ -342,8 +377,8 @@ export const Header: React.FC = () => {
               onClick={() => setMode(mode)}
               title={
                 mode === 'code'
-                  ? '全功能開發與多代理人調度模式（可讀寫檔案、執行指令）'
-                  : '純問答與架構解析模式（唯讀護欄：禁止改檔與執行寫入指令）'
+                  ? t('layout.header.modeCodeTitle')
+                  : t('layout.header.modeAskTitle')
               }
               className={`rounded-lg px-2.5 py-1 text-xs font-medium capitalize transition-all duration-150 cursor-pointer ${
                 selectedMode === mode
@@ -368,8 +403,8 @@ export const Header: React.FC = () => {
               <option key={p.id} value={p.id} className="bg-ag-panel text-ag-textPrimary">
                 {p.id === 'custom'
                   ? customProviderName
-                    ? `自訂 (${customProviderName})`
-                    : '自訂 (Custom)'
+                    ? t('layout.header.customProviderNamed', { name: customProviderName })
+                    : t('layout.header.customProviderDefault')
                   : p.name}
               </option>
             ))}
@@ -387,7 +422,7 @@ export const Header: React.FC = () => {
           >
             {isLoadingModels && (
               <option disabled value="" className="bg-ag-panel text-ag-textMuted">
-                Fetching models...
+                {t('layout.header.fetchingModels')}
               </option>
             )}
 
@@ -410,7 +445,7 @@ export const Header: React.FC = () => {
 
             {liveModels.length === 0 && !isLoadingModels && !selectedModel && (
               <option value="" className="bg-ag-panel text-ag-textMuted">
-                (Configure Model)
+                {t('layout.header.configureModel')}
               </option>
             )}
           </select>
@@ -419,7 +454,7 @@ export const Header: React.FC = () => {
         {/* 思考深度 (Thinking Depth / Reasoning Budget Selector) */}
         <div
           className="flex items-center space-x-1.5 rounded-xl border border-ag-border bg-ag-panel px-2.5 py-1 text-xs text-ag-textSecondary shadow-soft transition-all"
-          title="調整模型思考深度與推理預算 (Thinking Depth & Reasoning Budget)"
+          title={t('layout.header.thinkingDepthTitle')}
         >
           <Brain className="h-3.5 w-3.5 text-purple-500 shrink-0" />
           <select
@@ -428,19 +463,19 @@ export const Header: React.FC = () => {
             className="bg-transparent font-medium text-xs text-ag-textPrimary outline-none cursor-pointer"
           >
             <option value="off" className="bg-ag-panel text-ag-textPrimary">
-              Off
+              {t('layout.header.thinkingDepthOptions.off')}
             </option>
             <option value="low" className="bg-ag-panel text-ag-textPrimary">
-              Low
+              {t('layout.header.thinkingDepthOptions.low')}
             </option>
             <option value="medium" className="bg-ag-panel text-ag-textPrimary">
-              Med
+              {t('layout.header.thinkingDepthOptions.medium')}
             </option>
             <option value="high" className="bg-ag-panel text-ag-textPrimary">
-              High
+              {t('layout.header.thinkingDepthOptions.high')}
             </option>
             <option value="ultra" className="bg-ag-panel text-ag-textPrimary">
-              Max
+              {t('layout.header.thinkingDepthOptions.ultra')}
             </option>
           </select>
         </div>
@@ -456,21 +491,72 @@ export const Header: React.FC = () => {
           type="button"
           data-testid="command-palette-trigger"
           onClick={() => setCommandPaletteOpen(true)}
-          className="flex items-center space-x-1 rounded-xl border border-ag-border bg-ag-panel px-2.5 py-1 text-[11px] font-mono text-ag-textMuted hover:border-ag-primary/50 hover:bg-ag-sidebar hover:text-ag-textPrimary transition-all shadow-soft cursor-pointer"
-          title="開啟全域指令面板 (Ctrl+K / ⌘K)"
+          aria-label={t('layout.header.commandPaletteTitle')}
+          className="flex items-center justify-center rounded-xl border border-ag-border bg-ag-panel p-1.5 text-ag-textMuted hover:border-ag-primary/50 hover:bg-ag-sidebar hover:text-ag-textPrimary transition-all shadow-soft cursor-pointer"
+          title={t('layout.header.commandPaletteTitle')}
         >
-          <Command className="h-3 w-3 text-ag-primary" />
-          <span>⌘K</span>
+          <Command className="h-3.5 w-3.5 text-ag-primary" />
         </button>
+
+        {/* Language Quick-Switcher */}
+        <div ref={localeMenuRef} className="relative">
+          <button
+            type="button"
+            data-testid="header-locale-switcher"
+            onClick={() => setIsLocaleMenuOpen((prev) => !prev)}
+            aria-label={t('layout.header.switchLanguage')}
+            aria-expanded={isLocaleMenuOpen}
+            aria-haspopup="menu"
+            title={t('layout.header.switchLanguage')}
+            className="flex items-center space-x-1 rounded-xl border border-ag-border bg-ag-panel px-2.5 py-1 text-xs font-medium text-ag-textSecondary hover:border-ag-primary/50 hover:bg-ag-sidebar hover:text-ag-textPrimary transition-all shadow-soft cursor-pointer"
+          >
+            <Globe className="h-3.5 w-3.5 text-ag-primary" />
+            <span className="font-mono text-[11px] font-semibold">
+              {t('layout.header.languageBadge')}
+            </span>
+          </button>
+
+          {isLocaleMenuOpen && (
+            <div
+              role="menu"
+              aria-label={t('layout.header.switchLanguage')}
+              className="absolute right-0 mt-1.5 w-40 rounded-xl border border-ag-border bg-ag-panel p-1 shadow-xl z-50"
+            >
+              {LOCALE_OPTIONS.map((opt) => {
+                const isActive = opt.code === locale;
+                return (
+                  <button
+                    key={opt.code}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={isActive}
+                    onClick={() => {
+                      setLocale(opt.code);
+                      setIsLocaleMenuOpen(false);
+                    }}
+                    className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs transition-colors cursor-pointer ${
+                      isActive
+                        ? 'bg-ag-primaryLight text-ag-primary font-semibold'
+                        : 'text-ag-textSecondary hover:bg-ag-sidebar hover:text-ag-textPrimary'
+                    }`}
+                  >
+                    <span>{opt.label}</span>
+                    {isActive && <Check className="h-3.5 w-3.5 text-ag-primary shrink-0" />}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
 
         {/* Settings Button */}
         <button
           onClick={() => setSettingsOpen(true)}
           className="flex items-center space-x-1.5 rounded-xl border border-ag-border bg-ag-panel px-3 py-1 text-xs font-medium text-ag-textSecondary hover:border-ag-primary/50 hover:bg-ag-sidebar hover:text-ag-textPrimary transition-all shadow-soft cursor-pointer"
-          title="Configure API Endpoints & Models"
+          title={t('layout.header.settingsTitle')}
         >
           <SettingsIcon className="h-3.5 w-3.5 text-ag-primary" />
-          <span>設定</span>
+          <span>{t('layout.header.settings')}</span>
         </button>
       </div>
     </header>

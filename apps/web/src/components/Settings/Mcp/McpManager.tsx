@@ -9,6 +9,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { type McpPreset } from './mcpPresets.js';
+import { useI18n } from '../../../i18n/useI18n.js';
 import { McpEditModal, type McpServerEntry } from './McpEditModal.js';
 import {
   type McpServerLiveStatus,
@@ -35,6 +36,7 @@ export const McpManager: React.FC<McpManagerProps> = ({
   mcpJsonError,
   setMcpJsonError,
 }) => {
+  const { t } = useI18n();
   const [viewMode, setViewMode] = useState<'visual' | 'raw'>('visual');
   const [serversMap, setServersMap] = useState<Record<string, McpServerEntry>>({});
   const [searchQuery, setSearchQuery] = useState('');
@@ -129,9 +131,9 @@ export const McpManager: React.FC<McpManagerProps> = ({
         setMcpJsonError(null);
       }
     } catch {
-      setMcpJsonError('JSON 格式尚未合法');
+      setMcpJsonError(t('mcp.manager.invalidJson'));
     }
-  }, [mcpConfig, setMcpJsonError]);
+  }, [mcpConfig, setMcpJsonError, t]);
 
   // Helper to sync server map back to JSON string
   const updateServers = (newMap: Record<string, McpServerEntry>) => {
@@ -261,10 +263,10 @@ export const McpManager: React.FC<McpManagerProps> = ({
           <div className="space-y-0.5 max-w-[80%]">
             <div className="flex items-center space-x-2 text-xs font-semibold text-ag-textPrimary">
               <Server className="h-4 w-4 text-ag-primary" />
-              <span>啟用 Model Context Protocol (MCP) 協議擴充</span>
+              <span>{t('mcp.manager.enableTitle')}</span>
             </div>
             <p className="text-[11px] text-ag-textSecondary leading-relaxed">
-              允許 Agent 透過標準 MCP 協議動態擴充外部資料庫、GitHub API、瀏覽器自動化與本機檔案等工具。
+              {t('mcp.manager.enableDesc')}
             </p>
           </div>
 
@@ -297,7 +299,7 @@ export const McpManager: React.FC<McpManagerProps> = ({
             }`}
           >
             <Layers className="h-3.5 w-3.5" />
-            <span>視覺化管理 ({activeCount}/{configuredCount})</span>
+            <span>{t('mcp.manager.visualMode', { active: activeCount, total: configuredCount })}</span>
           </button>
           <button
             type="button"
@@ -309,7 +311,7 @@ export const McpManager: React.FC<McpManagerProps> = ({
             }`}
           >
             <Code2 className="h-3.5 w-3.5" />
-            <span>JSON 原始碼</span>
+            <span>{t('mcp.manager.rawMode')}</span>
           </button>
         </div>
 
@@ -321,7 +323,7 @@ export const McpManager: React.FC<McpManagerProps> = ({
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="搜尋已設定伺服器..."
+                placeholder={t('mcp.manager.searchPlaceholder')}
                 className="pl-8 pr-3 py-1.5 rounded-2xl border border-ag-border bg-ag-panel text-ag-textPrimary font-mono text-[11px] outline-none focus:border-ag-primary shadow-soft w-48"
               />
             </div>
@@ -330,10 +332,10 @@ export const McpManager: React.FC<McpManagerProps> = ({
               onClick={handleRestart}
               disabled={isRefreshing}
               className="px-3 py-1.5 rounded-2xl border border-ag-border bg-ag-surface hover:bg-ag-panel text-ag-textPrimary font-medium transition-all flex items-center space-x-1.5 cursor-pointer shadow-soft text-xs shrink-0 disabled:opacity-50"
-              title="重新載入並連線所有已啟用的 MCP 伺服器"
+              title={t('mcp.manager.reconnectTitle')}
             >
               <RefreshCw className={`h-3.5 w-3.5 text-ag-primary ${isRefreshing ? 'animate-spin' : ''}`} />
-              <span>{isRefreshing ? '連線中...' : '重新連線'}</span>
+              <span>{isRefreshing ? t('mcp.manager.reconnecting') : t('mcp.manager.reconnect')}</span>
             </button>
             <button
               type="button"
@@ -341,7 +343,7 @@ export const McpManager: React.FC<McpManagerProps> = ({
               className="px-3.5 py-1.5 rounded-2xl bg-ag-primary text-white font-medium hover:opacity-90 transition-all flex items-center space-x-1 cursor-pointer shadow-soft text-xs shrink-0"
             >
               <Plus className="h-3.5 w-3.5" />
-              <span>新增伺服器</span>
+              <span>{t('mcp.manager.addServer')}</span>
             </button>
           </div>
         ) : (
@@ -351,7 +353,7 @@ export const McpManager: React.FC<McpManagerProps> = ({
             className="px-3 py-1.5 rounded-2xl border border-ag-border bg-ag-surface hover:bg-ag-panel text-ag-textPrimary font-medium transition-colors flex items-center space-x-1.5 cursor-pointer shadow-soft self-start"
           >
             <Sparkles className="h-3.5 w-3.5 text-ag-primary" />
-            <span>自動排版 JSON</span>
+            <span>{t('mcp.manager.formatJson')}</span>
           </button>
         )}
       </div>

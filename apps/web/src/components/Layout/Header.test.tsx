@@ -173,10 +173,11 @@ describe('Header Component', () => {
     expect(useAgentStore.getState().activeWorkspaceView).toBe('chat');
   });
 
-  it('opens Command Palette when clicking the ⌘K trigger button', () => {
+  it('opens Command Palette when clicking the icon-only trigger button', () => {
     useAgentStore.setState({ isCommandPaletteOpen: false });
     render(<Header />);
     const trigger = screen.getByTestId('command-palette-trigger');
+    expect(trigger).not.toHaveTextContent('⌘K');
     fireEvent.click(trigger);
     expect(useAgentStore.getState().isCommandPaletteOpen).toBe(true);
   });

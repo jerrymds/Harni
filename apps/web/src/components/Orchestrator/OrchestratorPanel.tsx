@@ -22,6 +22,8 @@ import type { AgentStatus, ChatSession, SubagentStatus } from '@harni/types';
 import { useAgentStore, useShallow } from '../../store/useAgentStore.js';
 import { ActionQueueSection } from './ActionQueueSection.js';
 import { OrchestratorInspector } from './OrchestratorInspector.js';
+import { useI18n } from '../../i18n/useI18n.js';
+import type { TranslationKey } from '../../i18n/types.js';
 
 type SessionFilter = 'all' | 'running' | 'pending' | 'completed';
 
@@ -47,89 +49,90 @@ const RUNNING_SUBAGENT_STATUSES = new Set<SubagentStatus>([
   'waiting_for_input',
 ]);
 
-const SESSION_STATUS_META: Record<AgentStatus, { label: string; badgeClass: string }> = {
+const SESSION_STATUS_META: Record<AgentStatus, { labelKey: TranslationKey; badgeClass: string }> = {
   idle: {
-    label: '閒置',
+    labelKey: 'orchestrator.sessionStatus.idle',
     badgeClass: 'bg-ag-sidebar text-ag-textMuted border-ag-border',
   },
   planning: {
-    label: '規劃中',
+    labelKey: 'orchestrator.sessionStatus.planning',
     badgeClass: 'bg-sky-500/15 text-sky-600 dark:text-sky-300 border-sky-500/30',
   },
   thinking: {
-    label: '思考中',
+    labelKey: 'orchestrator.sessionStatus.thinking',
     badgeClass: 'bg-ag-primaryLight text-ag-primary border-ag-primary/30',
   },
   streaming: {
-    label: '輸出中',
+    labelKey: 'orchestrator.sessionStatus.streaming',
     badgeClass: 'bg-ag-primaryLight text-ag-primary border-ag-primary/30',
   },
   tool_request: {
-    label: '請求工具',
+    labelKey: 'orchestrator.sessionStatus.tool_request',
     badgeClass: 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border-indigo-500/30',
   },
   waiting_approval: {
-    label: '等待審批',
+    labelKey: 'orchestrator.sessionStatus.waiting_approval',
     badgeClass: 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/40',
   },
   waiting_user_input: {
-    label: '等待回覆',
+    labelKey: 'orchestrator.sessionStatus.waiting_user_input',
     badgeClass: 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/40',
   },
   executing_tool: {
-    label: '執行工具中',
+    labelKey: 'orchestrator.sessionStatus.executing_tool',
     badgeClass: 'bg-sky-500/15 text-sky-600 dark:text-sky-300 border-sky-500/30',
   },
   testing: {
-    label: '測試中',
+    labelKey: 'orchestrator.sessionStatus.testing',
     badgeClass: 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border-indigo-500/30',
   },
   completed: {
-    label: '已完成',
+    labelKey: 'orchestrator.sessionStatus.completed',
     badgeClass: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30',
   },
   error: {
-    label: '發生錯誤',
+    labelKey: 'orchestrator.sessionStatus.error',
     badgeClass: 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30',
   },
   cancelled: {
-    label: '已取消',
+    labelKey: 'orchestrator.sessionStatus.cancelled',
     badgeClass: 'bg-zinc-500/15 text-zinc-500 dark:text-zinc-400 border-zinc-500/30',
   },
 };
 
-const SUBAGENT_STATUS_META: Record<SubagentStatus, { label: string; badgeClass: string }> = {
+const SUBAGENT_STATUS_META: Record<SubagentStatus, { labelKey: TranslationKey; badgeClass: string }> = {
   pending: {
-    label: '排隊中',
+    labelKey: 'orchestrator.subagentStatus.pending',
     badgeClass: 'bg-amber-500/10 text-amber-500 border-amber-500/20',
   },
   running: {
-    label: '執行中',
+    labelKey: 'orchestrator.subagentStatus.running',
     badgeClass: 'bg-sky-500/15 text-sky-500 border-sky-500/30',
   },
   idle: {
-    label: '待機',
+    labelKey: 'orchestrator.subagentStatus.idle',
     badgeClass: 'bg-zinc-500/10 text-zinc-400 border-zinc-500/20',
   },
   waiting_for_input: {
-    label: '等待輸入',
+    labelKey: 'orchestrator.subagentStatus.waiting_for_input',
     badgeClass: 'bg-amber-500/15 text-amber-500 border-amber-500/30',
   },
   completed: {
-    label: '已完成',
+    labelKey: 'orchestrator.subagentStatus.completed',
     badgeClass: 'bg-emerald-500/15 text-emerald-500 border-emerald-500/20',
   },
   error: {
-    label: '異常',
+    labelKey: 'orchestrator.subagentStatus.error',
     badgeClass: 'bg-rose-500/15 text-rose-500 border-rose-500/20',
   },
   cancelled: {
-    label: '已取消',
+    labelKey: 'orchestrator.subagentStatus.cancelled',
     badgeClass: 'bg-zinc-500/10 text-zinc-400 border-zinc-500/20',
   },
 };
 
 export const OrchestratorPanel: React.FC = () => {
+  const { t } = useI18n();
   const {
     sessions,
     currentSessionId,
@@ -269,13 +272,25 @@ export const OrchestratorPanel: React.FC = () => {
   };
 
   const getFolderName = (folderId?: string) =>
-    (folders || []).find((f) => f.id === folderId)?.name || '預設工作區';
+    (folders || []).find((f) => f.id === folderId)?.name || t('orchestrator.defaultWorkspace');
 
   const filterTabs: Array<{ id: SessionFilter; label: string; count: number }> = [
-    { id: 'all', label: '全部', count: safeSessions.length },
-    { id: 'running', label: '執行中', count: safeSessions.filter(isSessionActive).length },
-    { id: 'pending', label: '待處理', count: safeSessions.filter(isSessionPending).length },
-    { id: 'completed', label: '已完成', count: safeSessions.filter(isSessionCompleted).length },
+    { id: 'all', label: t('orchestrator.filters.all'), count: safeSessions.length },
+    {
+      id: 'running',
+      label: t('orchestrator.filters.running'),
+      count: safeSessions.filter(isSessionActive).length,
+    },
+    {
+      id: 'pending',
+      label: t('orchestrator.filters.pending'),
+      count: safeSessions.filter(isSessionPending).length,
+    },
+    {
+      id: 'completed',
+      label: t('orchestrator.filters.completed'),
+      count: safeSessions.filter(isSessionCompleted).length,
+    },
   ];
 
   return (
@@ -291,10 +306,10 @@ export const OrchestratorPanel: React.FC = () => {
           </div>
           <div>
             <h1 className="text-lg font-bold tracking-tight text-ag-textPrimary">
-              Orchestrator 調度中心 (Mission Control)
+              {t('orchestrator.panelTitle')}
             </h1>
             <p className="text-xs text-ag-textMuted">
-              跨 Session 監控並行任務、Subagent 編排、待審批操作、檔案變更與 Swarm 看板
+              {t('orchestrator.panelSubtitle')}
             </p>
           </div>
         </div>
@@ -306,7 +321,7 @@ export const OrchestratorPanel: React.FC = () => {
             className="inline-flex items-center gap-1.5 rounded-xl bg-ag-primary px-3.5 py-2 text-xs font-semibold text-white hover:opacity-90 shadow-soft cursor-pointer"
           >
             <Plus className="h-3.5 w-3.5" />
-            <span>新增並行任務</span>
+            <span>{t('orchestrator.newParallelTask')}</span>
           </button>
           <button
             type="button"
@@ -314,7 +329,7 @@ export const OrchestratorPanel: React.FC = () => {
             className="inline-flex items-center gap-1.5 rounded-xl border border-ag-border bg-ag-panel px-3.5 py-2 text-xs font-medium text-ag-textSecondary hover:text-ag-textPrimary hover:bg-ag-sidebar shadow-soft cursor-pointer"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            <span>返回對話</span>
+            <span>{t('orchestrator.backToChat')}</span>
           </button>
         </div>
       </div>
@@ -323,7 +338,7 @@ export const OrchestratorPanel: React.FC = () => {
       <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
         <div className="rounded-2xl border border-ag-border bg-ag-panel p-3.5 shadow-soft">
           <div className="flex items-center justify-between text-xs text-ag-textMuted">
-            <span>運行中任務</span>
+            <span>{t('orchestrator.kpi.activeSessions')}</span>
             <Activity className="h-4 w-4 text-sky-500" />
           </div>
           <div className="mt-1.5 text-2xl font-bold font-mono text-ag-textPrimary">
@@ -333,7 +348,7 @@ export const OrchestratorPanel: React.FC = () => {
 
         <div className="rounded-2xl border border-ag-border bg-ag-panel p-3.5 shadow-soft">
           <div className="flex items-center justify-between text-xs text-ag-textMuted">
-            <span>活躍 Subagents</span>
+            <span>{t('orchestrator.kpi.activeSubagents')}</span>
             <Bot className="h-4 w-4 text-indigo-500" />
           </div>
           <div className="mt-1.5 text-2xl font-bold font-mono text-ag-textPrimary">
@@ -343,7 +358,7 @@ export const OrchestratorPanel: React.FC = () => {
 
         <div className="rounded-2xl border border-ag-border bg-ag-panel p-3.5 shadow-soft">
           <div className="flex items-center justify-between text-xs text-ag-textMuted">
-            <span>待審批 / 提問</span>
+            <span>{t('orchestrator.kpi.pendingActions')}</span>
             <ShieldAlert className="h-4 w-4 text-amber-500" />
           </div>
           <div className="mt-1.5 text-2xl font-bold font-mono text-ag-textPrimary">
@@ -353,7 +368,7 @@ export const OrchestratorPanel: React.FC = () => {
 
         <div className="rounded-2xl border border-ag-border bg-ag-panel p-3.5 shadow-soft">
           <div className="flex items-center justify-between text-xs text-ag-textMuted">
-            <span>變更檔案</span>
+            <span>{t('orchestrator.kpi.changedFiles')}</span>
             <FileCode className="h-4 w-4 text-emerald-500" />
           </div>
           <div className="mt-1.5 text-2xl font-bold font-mono text-ag-textPrimary">
@@ -363,7 +378,7 @@ export const OrchestratorPanel: React.FC = () => {
 
         <div className="rounded-2xl border border-ag-border bg-ag-panel p-3.5 shadow-soft col-span-2 md:col-span-1">
           <div className="flex items-center justify-between text-xs text-ag-textMuted">
-            <span>累計 Tokens</span>
+            <span>{t('orchestrator.kpi.totalTokens')}</span>
             <Flame className="h-4 w-4 text-amber-500" />
           </div>
           <div className="mt-1.5 text-2xl font-bold font-mono text-ag-textPrimary">
@@ -385,12 +400,12 @@ export const OrchestratorPanel: React.FC = () => {
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
         {/* Left: Multi-Session & Subagent Execution Matrix */}
         <section
-          aria-label="多 Session 與子代理人執行矩陣"
+          aria-label={t('orchestrator.matrixAria')}
           className="xl:col-span-7 space-y-3"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-bold text-ag-textPrimary">
-              多任務與子代理人執行矩陣
+              {t('orchestrator.matrixTitle')}
             </h2>
             <div className="flex flex-wrap items-center gap-2">
               {filteredSessions.length > 0 && (
@@ -403,12 +418,12 @@ export const OrchestratorPanel: React.FC = () => {
                   {allFilteredCollapsed ? (
                     <>
                       <ChevronsUpDown className="h-3.5 w-3.5" />
-                      <span>全部展開</span>
+                      <span>{t('orchestrator.expandAll')}</span>
                     </>
                   ) : (
                     <>
                       <ChevronsDownUp className="h-3.5 w-3.5" />
-                      <span>全部摺疊</span>
+                      <span>{t('orchestrator.collapseAll')}</span>
                     </>
                   )}
                 </button>
@@ -435,7 +450,7 @@ export const OrchestratorPanel: React.FC = () => {
           <div className="space-y-3">
             {filteredSessions.length === 0 ? (
               <div className="rounded-2xl border border-ag-border bg-ag-panel p-8 text-center text-xs text-ag-textMuted">
-                目前篩選條件下沒有任務 Session
+                {t('orchestrator.emptyFilteredSessions')}
               </div>
             ) : (
               filteredSessions.map((session) => {
@@ -471,13 +486,21 @@ export const OrchestratorPanel: React.FC = () => {
                           type="button"
                           data-testid={`toggle-session-collapse-${session.id}`}
                           aria-expanded={!isCollapsed}
-                          aria-label={`${isCollapsed ? '展開' : '摺疊'}對話卡片 ${session.title}`}
+                          aria-label={
+                            isCollapsed
+                              ? t('orchestrator.expandSessionAria', { title: session.title })
+                              : t('orchestrator.collapseSessionAria', { title: session.title })
+                          }
                           onClick={(e) => {
                             e.stopPropagation();
                             toggleSessionCollapse(session.id);
                           }}
                           className="mt-0.5 rounded-lg p-1 text-ag-textMuted hover:bg-ag-sidebar hover:text-ag-textPrimary transition-colors cursor-pointer shrink-0"
-                          title={isCollapsed ? '展開對話詳情' : '摺疊對話詳情'}
+                          title={
+                            isCollapsed
+                              ? t('orchestrator.expandSessionTitle')
+                              : t('orchestrator.collapseSessionTitle')
+                          }
                         >
                           {isCollapsed ? (
                             <ChevronRight className="h-4 w-4" />
@@ -494,17 +517,17 @@ export const OrchestratorPanel: React.FC = () => {
                             <span
                               className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${statusMeta.badgeClass}`}
                             >
-                              {statusMeta.label}
+                              {t(statusMeta.labelKey)}
                             </span>
                             {isCurrent && (
                               <span className="rounded-full bg-ag-primary/15 px-2 py-0.5 text-[10px] font-semibold text-ag-primary">
-                                當前聚焦
+                                {t('orchestrator.focusedBadge')}
                               </span>
                             )}
                             {isCollapsed && sessionSubs.length > 0 && (
                               <span className="inline-flex items-center gap-1 rounded-full border border-indigo-500/25 bg-indigo-500/10 px-2 py-0.5 text-[10px] font-medium text-indigo-600 dark:text-indigo-300">
                                 <Bot className="h-3 w-3" />
-                                <span>子代理人 ({sessionSubs.length})</span>
+                                <span>{t('orchestrator.subagentsCountBadge', { count: sessionSubs.length })}</span>
                               </span>
                             )}
                           </div>
@@ -519,15 +542,17 @@ export const OrchestratorPanel: React.FC = () => {
                                 {session.provider || 'default'} / {session.model || 'auto'}
                               </span>
                               <span className="uppercase font-mono">{session.mode}</span>
-                              <span>{session.messageCount} 則訊息</span>
+                              <span>{t('orchestrator.messagesCount', { count: session.messageCount })}</span>
                               {sessionFiles.length > 0 && (
                                 <span className="text-emerald-600 dark:text-emerald-400 font-medium">
-                                  {sessionFiles.length} 檔案異動
+                                  {t('orchestrator.changedFilesCount', { count: sessionFiles.length })}
                                 </span>
                               )}
                               {(session.tokenUsage?.totalTokens || 0) > 0 && (
                                 <span className="font-mono">
-                                  {session.tokenUsage?.totalTokens.toLocaleString()} tokens
+                                  {t('orchestrator.tokensCount', {
+                                    count: session.tokenUsage?.totalTokens.toLocaleString() ?? '0',
+                                  })}
                                 </span>
                               )}
                             </div>
@@ -544,10 +569,10 @@ export const OrchestratorPanel: React.FC = () => {
                             type="button"
                             onClick={() => cancelTaskForSession(session.id)}
                             className="inline-flex items-center gap-1 rounded-lg border border-rose-300/60 bg-rose-500/10 px-2.5 py-1 text-[11px] font-semibold text-rose-600 dark:text-rose-300 hover:bg-rose-500/20 cursor-pointer"
-                            title="停止此 Session 執行中的任務"
+                            title={t('orchestrator.stopSessionTitle')}
                           >
                             <Square className="h-3 w-3" />
-                            <span>停止</span>
+                            <span>{t('orchestrator.stopSession')}</span>
                           </button>
                         )}
                         <button
@@ -555,7 +580,7 @@ export const OrchestratorPanel: React.FC = () => {
                           onClick={() => switchSession(session.id)}
                           className="inline-flex items-center gap-1 rounded-lg border border-ag-border bg-ag-sidebar px-2.5 py-1 text-[11px] font-medium text-ag-textPrimary hover:border-ag-primary hover:text-ag-primary cursor-pointer"
                         >
-                          <span>進入對話</span>
+                          <span>{t('orchestrator.enterChat')}</span>
                           <ArrowUpRight className="h-3 w-3" />
                         </button>
                       </div>
@@ -569,7 +594,7 @@ export const OrchestratorPanel: React.FC = () => {
                       >
                         <div className="text-[11px] font-semibold text-ag-textSecondary flex items-center gap-1.5">
                           <Bot className="h-3.5 w-3.5 text-indigo-400" />
-                          <span>子代理人 ({sessionSubs.length})</span>
+                          <span>{t('orchestrator.subagentsCountBadge', { count: sessionSubs.length })}</span>
                         </div>
                         {sessionSubs.map((sub) => {
                           const subMeta =
@@ -592,7 +617,7 @@ export const OrchestratorPanel: React.FC = () => {
                                     <span
                                       data-testid={`subagent-model-${sub.id}`}
                                       className="inline-flex items-center gap-1 rounded bg-indigo-500/10 px-1.5 py-0.5 font-mono text-[10px] text-indigo-600 dark:text-indigo-300 border border-indigo-500/25 max-w-[200px]"
-                                      title={`執行模型: ${sub.model}`}
+                                      title={t('orchestrator.subagentModelTitle', { model: sub.model })}
                                     >
                                       <Cpu className="h-2.5 w-2.5 shrink-0" />
                                       <span className="truncate">{sub.model}</span>
@@ -615,15 +640,15 @@ export const OrchestratorPanel: React.FC = () => {
                                 <span
                                   className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${subMeta.badgeClass}`}
                                 >
-                                  {subMeta.label}
+                                  {t(subMeta.labelKey)}
                                 </span>
                                 {canKill && (
                                   <button
                                     type="button"
                                     onClick={() => killSubagentForSession(session.id, sub.id)}
                                     className="p-1 text-ag-textMuted hover:text-rose-500 rounded cursor-pointer"
-                                    title={`終止子代理人 ${sub.role}`}
-                                    aria-label={`終止子代理人 ${sub.role}`}
+                                    title={t('orchestrator.killSubagentTitle', { role: sub.role })}
+                                    aria-label={t('orchestrator.killSubagentAria', { role: sub.role })}
                                   >
                                     <XCircle className="h-3.5 w-3.5" />
                                   </button>

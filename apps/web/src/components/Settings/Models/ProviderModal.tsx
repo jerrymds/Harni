@@ -13,7 +13,8 @@ import {
   X,
 } from 'lucide-react';
 import type { LLMProviderConfig, LLMProviderProtocol } from '@harni/types';
-import { PROVIDER_PRESETS } from './providerRegistry.js';
+import { useI18n } from '../../../i18n/useI18n.js';
+import { getProviderPresets } from './providerRegistry.js';
 
 interface ProviderModalProps {
   isOpen: boolean;
@@ -36,6 +37,8 @@ export const ProviderModal: React.FC<ProviderModalProps> = ({
   onSaveProvider,
   onSelectProvider,
 }) => {
+  const { t } = useI18n();
+  const providerPresets = getProviderPresets();
   const isEditing = Boolean(initialEditProvider);
   const [tab, setTab] = useState<'presets' | 'custom'>(isEditing ? 'custom' : initialTab);
   const [presetSearch, setPresetSearch] = useState('');
@@ -45,7 +48,7 @@ export const ProviderModal: React.FC<ProviderModalProps> = ({
   const [nameInput, setNameInput] = useState('');
   const [iconInput, setIconInput] = useState('🔌');
   const [descInput, setDescInput] = useState('');
-  const [badgeInput, setBadgeInput] = useState('自訂服務');
+  const [badgeInput, setBadgeInput] = useState('');
   const [protocolInput, setProtocolInput] = useState<LLMProviderProtocol>('openai-compatible');
   const [baseUrlInput, setBaseUrlInput] = useState('');
   const [defaultModelInput, setDefaultModelInput] = useState('');
@@ -61,7 +64,7 @@ export const ProviderModal: React.FC<ProviderModalProps> = ({
       setNameInput(initialEditProvider.name);
       setIconInput(initialEditProvider.icon || '🔌');
       setDescInput(initialEditProvider.description || '');
-      setBadgeInput(initialEditProvider.badge || '自訂服務');
+      setBadgeInput(initialEditProvider.badge || t('models.modal.defaultBadge'));
       setProtocolInput(initialEditProvider.protocol || 'openai-compatible');
       setBaseUrlInput(initialEditProvider.defaultBaseUrl || '');
       setDefaultModelInput(initialEditProvider.defaultModel || '');
@@ -72,17 +75,17 @@ export const ProviderModal: React.FC<ProviderModalProps> = ({
       setNameInput('');
       setIconInput('🔌');
       setDescInput('');
-      setBadgeInput('自訂網關');
+      setBadgeInput(t('models.modal.defaultNewBadge'));
       setProtocolInput('openai-compatible');
       setBaseUrlInput('');
       setDefaultModelInput('');
       setRequiresKeyInput(true);
     }
-  }, [isOpen, initialEditProvider, initialTab]);
+  }, [isOpen, initialEditProvider, initialTab, t]);
 
   if (!isOpen) return null;
 
-  const filteredPresets = PROVIDER_PRESETS.filter((p) => {
+  const filteredPresets = providerPresets.filter((p) => {
     if (categoryFilter !== 'all' && p.category !== categoryFilter) return false;
     if (!presetSearch.trim()) return true;
     const q = presetSearch.toLowerCase();
@@ -109,7 +112,7 @@ export const ProviderModal: React.FC<ProviderModalProps> = ({
     setNameInput(preset.name);
     setIconInput(preset.icon);
     setDescInput(preset.description);
-    setBadgeInput(preset.badge || '自訂服務');
+    setBadgeInput(preset.badge || t('models.modal.defaultBadge'));
     setProtocolInput(preset.protocol);
     setBaseUrlInput(preset.defaultBaseUrl);
     setDefaultModelInput(preset.defaultModel);
@@ -123,7 +126,7 @@ export const ProviderModal: React.FC<ProviderModalProps> = ({
 
     const trimmedName = nameInput.trim();
     if (!trimmedName) {
-      setError('請輸入服務商顯示名稱');
+      setError(t('models.modal.errorNameRequired'));
       return;
     }
 
@@ -143,14 +146,14 @@ export const ProviderModal: React.FC<ProviderModalProps> = ({
         rawId = `ollama-${rawId}`;
       }
       if (existingIds.includes(rawId)) {
-        setError(`服務商 ID "${rawId}" 已存在，請更換識別碼或直接編輯該服務商。`);
+        setError(t('models.modal.errorIdExists', { id: rawId }));
         return;
       }
     }
 
     const trimmedUrl = baseUrlInput.trim();
     if (!trimmedUrl) {
-      setError('請填寫 API 端點 (Base URL)');
+      setError(t('models.modal.errorBaseUrlRequired'));
       return;
     }
 
@@ -159,7 +162,7 @@ export const ProviderModal: React.FC<ProviderModalProps> = ({
       name: trimmedName,
       icon: iconInput.trim() || '🔌',
       description: descInput.trim() || trimmedUrl,
-      badge: badgeInput.trim() || '自訂服務',
+      badge: badgeInput.trim() || t('models.modal.defaultBadge'),
       protocol: protocolInput,
       defaultBaseUrl: trimmedUrl,
       defaultModel: defaultModelInput.trim() || 'default-model',
@@ -183,7 +186,11 @@ export const ProviderModal: React.FC<ProviderModalProps> = ({
             <div className="flex h-7 w-7 items-center justify-center rounded-xl bg-ag-primaryLight text-ag-primary border border-ag-border shadow-soft">
               <Cpu className="h-4 w-4" />
             </div>
-            <span>{isEditing ? `編輯服務商：${initialEditProvider?.name}` : '新增模型服務商與範本市集 (Provider Registry)'}</span>
+            <span>
+              {isEditing
+                ? t('models.modal.editTitle', { name: initialEditProvider?.name || '' })
+                : t('models.modal.addTitle')}
+            </span>
           </div>
           <button
             type="button"
@@ -208,7 +215,7 @@ export const ProviderModal: React.FC<ProviderModalProps> = ({
                 }`}
               >
                 <Sparkles className="h-3.5 w-3.5" />
-                <span>熱門服務商範本 ({PROVIDER_PRESETS.length})</span>
+                <span>{t('models.modal.presetsTab', { count: providerPresets.length })}</span>
               </button>
               <button
                 type="button"
@@ -220,11 +227,11 @@ export const ProviderModal: React.FC<ProviderModalProps> = ({
                 }`}
               >
                 <Code2 className="h-3.5 w-3.5" />
-                <span>完全自訂服務商 (Custom API)</span>
+                <span>{t('models.modal.customTab')}</span>
               </button>
             </div>
             <span className="text-[11px] text-ag-textMuted hidden sm:inline">
-              免改程式碼，一鍵擴充 OpenAI / Anthropic / Ollama 相容供應商
+              {t('models.modal.subtitleHint')}
             </span>
           </div>
         )}
@@ -241,17 +248,17 @@ export const ProviderModal: React.FC<ProviderModalProps> = ({
                     type="text"
                     value={presetSearch}
                     onChange={(e) => setPresetSearch(e.target.value)}
-                    placeholder="搜尋 DeepSeek, Groq, xAI, SiliconFlow, Mistral, LM Studio, vLLM..."
+                    placeholder={t('models.modal.searchPlaceholder')}
                     className="w-full rounded-xl border border-ag-border bg-white pl-9 pr-3 py-2 font-mono text-xs text-slate-800 placeholder-slate-400 outline-none focus:border-ag-blue shadow-soft"
                   />
                 </div>
                 <div className="flex items-center space-x-1 rounded-xl border border-ag-border bg-ag-sidebar/40 p-1">
                   {(
                     [
-                      { id: 'all', label: '全部' },
-                      { id: 'cloud', label: '官方雲端' },
-                      { id: 'aggregator', label: '聚合平台' },
-                      { id: 'local', label: '本機/私有' },
+                      { id: 'all', label: t('models.modal.categories.all') },
+                      { id: 'cloud', label: t('models.modal.categories.cloud') },
+                      { id: 'aggregator', label: t('models.modal.categories.aggregator') },
+                      { id: 'local', label: t('models.modal.categories.local') },
                     ] as const
                   ).map((c) => (
                     <button
@@ -315,7 +322,7 @@ export const ProviderModal: React.FC<ProviderModalProps> = ({
                       <div className="flex items-center justify-between pt-3 mt-3 border-t border-slate-100">
                         <div className="flex items-center space-x-2">
                           <span className="font-mono text-[10px] text-slate-400">
-                            預設: {preset.defaultModel.split('/').pop()}
+                            {t('models.modal.defaultModelShort', { model: preset.defaultModel.split('/').pop() || '' })}
                           </span>
                           {preset.docUrl && (
                             <a
@@ -323,9 +330,9 @@ export const ProviderModal: React.FC<ProviderModalProps> = ({
                               target="_blank"
                               rel="noreferrer"
                               className="inline-flex items-center space-x-0.5 text-[10px] text-ag-blue hover:underline"
-                              title="取得 API Key"
+                              title={t('models.modal.getApiKeyTitle')}
                             >
-                              <span>申請金鑰</span>
+                              <span>{t('models.modal.getApiKeyLink')}</span>
                               <ExternalLink className="h-2.5 w-2.5" />
                             </a>
                           )}
@@ -337,7 +344,7 @@ export const ProviderModal: React.FC<ProviderModalProps> = ({
                             onClick={() => handlePrefillFromPreset(preset)}
                             className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px] text-slate-600 hover:bg-slate-50 cursor-pointer"
                           >
-                            微調參數
+                            {t('models.modal.customizeButton')}
                           </button>
                           <button
                             type="button"
@@ -351,12 +358,12 @@ export const ProviderModal: React.FC<ProviderModalProps> = ({
                             {isAdded ? (
                               <>
                                 <Check className="h-3 w-3" />
-                                <span>已加入 (切換)</span>
+                                <span>{t('models.modal.addedSwitchButton')}</span>
                               </>
                             ) : (
                               <>
                                 <Plus className="h-3 w-3" />
-                                <span>一鍵加入</span>
+                                <span>{t('models.modal.quickAddButton')}</span>
                               </>
                             )}
                           </button>
@@ -379,7 +386,7 @@ export const ProviderModal: React.FC<ProviderModalProps> = ({
                 <div className="space-y-1.5">
                   <label className="flex items-center space-x-1.5 font-medium text-slate-800">
                     <Tag className="h-3.5 w-3.5 text-ag-blue" />
-                    <span>顯示名稱 (Provider Name) *</span>
+                    <span>{t('models.modal.nameLabel')}</span>
                   </label>
                   <input
                     type="text"
@@ -390,7 +397,7 @@ export const ProviderModal: React.FC<ProviderModalProps> = ({
                         // optional auto-hint
                       }
                     }}
-                    placeholder="例如: DeepSeek 官方, 公司內部 vLLM, Azure OpenAI..."
+                    placeholder={t('models.modal.namePlaceholder')}
                     className="w-full rounded-xl border border-ag-border bg-white px-3.5 py-2 text-xs text-slate-800 outline-none focus:border-ag-blue shadow-soft"
                   />
                 </div>
@@ -398,14 +405,14 @@ export const ProviderModal: React.FC<ProviderModalProps> = ({
                 <div className="space-y-1.5">
                   <label className="flex items-center space-x-1.5 font-medium text-slate-800">
                     <Code2 className="h-3.5 w-3.5 text-ag-blue" />
-                    <span>唯一識別碼 (Provider ID)</span>
+                    <span>{t('models.modal.idLabel')}</span>
                   </label>
                   <input
                     type="text"
                     value={idInput}
                     disabled={isEditing}
                     onChange={(e) => setIdInput(e.target.value)}
-                    placeholder="例如: deepseek, company-vllm (留空自動產生)"
+                    placeholder={t('models.modal.idPlaceholder')}
                     className="w-full rounded-xl border border-ag-border bg-white px-3.5 py-2 font-mono text-xs text-slate-800 outline-none focus:border-ag-blue shadow-soft disabled:bg-slate-100 disabled:text-slate-500"
                   />
                 </div>
@@ -414,7 +421,7 @@ export const ProviderModal: React.FC<ProviderModalProps> = ({
               {/* Icon & Protocol */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="space-y-1.5">
-                  <label className="font-medium text-slate-800 block">圖示 (Icon Emoji)</label>
+                  <label className="font-medium text-slate-800 block">{t('models.modal.iconLabel')}</label>
                   <div className="flex items-center space-x-2">
                     <input
                       type="text"
@@ -444,7 +451,7 @@ export const ProviderModal: React.FC<ProviderModalProps> = ({
                 <div className="space-y-1.5">
                   <label className="flex items-center space-x-1.5 font-medium text-slate-800">
                     <Layers className="h-3.5 w-3.5 text-ag-blue" />
-                    <span>API 通訊協定 (Wire Protocol)</span>
+                    <span>{t('models.modal.protocolLabel')}</span>
                   </label>
                   <select
                     value={protocolInput}
@@ -452,13 +459,13 @@ export const ProviderModal: React.FC<ProviderModalProps> = ({
                     className="w-full rounded-xl border border-ag-border bg-white px-3 py-2 text-xs text-slate-800 outline-none focus:border-ag-blue shadow-soft cursor-pointer"
                   >
                     <option value="openai-compatible">
-                      OpenAI 相容協定 (/v1/chat/completions - 最通用)
+                      {t('models.modal.protocolOpenAi')}
                     </option>
                     <option value="anthropic">
-                      Anthropic 相容協定 (/v1/messages)
+                      {t('models.modal.protocolAnthropic')}
                     </option>
                     <option value="ollama">
-                      Ollama 本地協定 (/api/tags & /v1)
+                      {t('models.modal.protocolOllama')}
                     </option>
                   </select>
                 </div>
@@ -469,13 +476,13 @@ export const ProviderModal: React.FC<ProviderModalProps> = ({
                 <div className="space-y-1.5">
                   <label className="flex items-center space-x-1.5 font-medium text-slate-800">
                     <Globe className="h-3.5 w-3.5 text-ag-blue" />
-                    <span>預設 API 端點 (Base URL) *</span>
+                    <span>{t('models.modal.baseUrlLabel')}</span>
                   </label>
                   <input
                     type="text"
                     value={baseUrlInput}
                     onChange={(e) => setBaseUrlInput(e.target.value)}
-                    placeholder="例如: https://api.deepseek.com/v1 或 http://localhost:8000/v1"
+                    placeholder={t('models.modal.baseUrlPlaceholder')}
                     className="w-full rounded-xl border border-ag-border bg-white px-3.5 py-2 font-mono text-xs text-slate-800 outline-none focus:border-ag-blue shadow-soft"
                   />
                 </div>
@@ -483,13 +490,13 @@ export const ProviderModal: React.FC<ProviderModalProps> = ({
                 <div className="space-y-1.5">
                   <label className="flex items-center space-x-1.5 font-medium text-slate-800">
                     <Sparkles className="h-3.5 w-3.5 text-amber-500" />
-                    <span>預設模型 ID (Default Model ID)</span>
+                    <span>{t('models.modal.defaultModelLabel')}</span>
                   </label>
                   <input
                     type="text"
                     value={defaultModelInput}
                     onChange={(e) => setDefaultModelInput(e.target.value)}
-                    placeholder="例如: deepseek-chat, llama-3.3-70b..."
+                    placeholder={t('models.modal.defaultModelPlaceholder')}
                     className="w-full rounded-xl border border-ag-border bg-white px-3.5 py-2 font-mono text-xs text-slate-800 outline-none focus:border-ag-blue shadow-soft"
                   />
                 </div>
@@ -498,23 +505,23 @@ export const ProviderModal: React.FC<ProviderModalProps> = ({
               {/* Description & Badge */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="space-y-1.5">
-                  <label className="font-medium text-slate-800 block">簡短說明 (Description)</label>
+                  <label className="font-medium text-slate-800 block">{t('models.modal.descriptionLabel')}</label>
                   <input
                     type="text"
                     value={descInput}
                     onChange={(e) => setDescInput(e.target.value)}
-                    placeholder="選填，顯示於服務商卡片副標題"
+                    placeholder={t('models.modal.descriptionPlaceholder')}
                     className="w-full rounded-xl border border-ag-border bg-white px-3.5 py-2 text-xs text-slate-800 outline-none focus:border-ag-blue shadow-soft"
                   />
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="font-medium text-slate-800 block">分類標籤 (Badge)</label>
+                  <label className="font-medium text-slate-800 block">{t('models.modal.badgeLabel')}</label>
                   <input
                     type="text"
                     value={badgeInput}
                     onChange={(e) => setBadgeInput(e.target.value)}
-                    placeholder="例如: 私有部署, 雲端推理"
+                    placeholder={t('models.modal.badgePlaceholder')}
                     className="w-full rounded-xl border border-ag-border bg-white px-3.5 py-2 text-xs text-slate-800 outline-none focus:border-ag-blue shadow-soft"
                   />
                 </div>
@@ -526,14 +533,14 @@ export const ProviderModal: React.FC<ProviderModalProps> = ({
                   onClick={onClose}
                   className="rounded-xl border border-ag-border bg-white px-4 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50 cursor-pointer"
                 >
-                  取消
+                  {t('models.modal.cancelButton')}
                 </button>
                 <button
                   type="submit"
                   className="flex items-center space-x-1.5 rounded-xl bg-ag-primary px-5 py-2 text-xs font-semibold text-white hover:opacity-90 shadow-soft cursor-pointer"
                 >
                   <Check className="h-3.5 w-3.5" />
-                  <span>{isEditing ? '儲存變更' : '新增並切換至此服務商'}</span>
+                  <span>{isEditing ? t('models.modal.saveButton') : t('models.modal.addAndSelectButton')}</span>
                 </button>
               </div>
             </form>

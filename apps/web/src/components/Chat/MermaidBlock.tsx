@@ -1,6 +1,7 @@
 import React, { memo, useEffect, useId, useRef, useState } from 'react';
 import { AlertTriangle, Check, Code2, Copy, Download, Eye } from 'lucide-react';
 import { useAgentStore } from '../../store/useAgentStore.js';
+import { useI18n } from '../../i18n/useI18n.js';
 
 export interface MermaidBlockProps {
   code: string;
@@ -9,6 +10,7 @@ export interface MermaidBlockProps {
 export const MermaidBlock: React.FC<MermaidBlockProps> = memo(({ code }) => {
   const theme = useAgentStore((s) => s.theme);
   const isDark = theme === 'dark' || theme === 'charcoal';
+  const { t } = useI18n();
 
   const reactId = useId();
   const safeBaseId = reactId.replace(/[^a-zA-Z0-9]/g, '');
@@ -116,7 +118,7 @@ export const MermaidBlock: React.FC<MermaidBlockProps> = memo(({ code }) => {
                 type="button"
                 onClick={() => setZoom((z) => Math.max(50, z - 25))}
                 disabled={zoom <= 50}
-                title="縮小 (-25%)"
+                title={t('chat.mermaid.zoomOutTitle')}
                 className="px-1.5 py-0.5 rounded-md text-ag-textSecondary hover:text-ag-textPrimary hover:bg-ag-sidebar disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
               >
                 -
@@ -124,7 +126,7 @@ export const MermaidBlock: React.FC<MermaidBlockProps> = memo(({ code }) => {
               <button
                 type="button"
                 onClick={() => setZoom(100)}
-                title="重設縮放 (100%)"
+                title={t('chat.mermaid.resetZoomTitle')}
                 className="px-1.5 py-0.5 rounded-md font-mono text-[10.5px] text-ag-textPrimary hover:bg-ag-sidebar cursor-pointer transition-colors"
               >
                 {zoom}%
@@ -133,7 +135,7 @@ export const MermaidBlock: React.FC<MermaidBlockProps> = memo(({ code }) => {
                 type="button"
                 onClick={() => setZoom((z) => Math.min(200, z + 25))}
                 disabled={zoom >= 200}
-                title="放大 (+25%)"
+                title={t('chat.mermaid.zoomInTitle')}
                 className="px-1.5 py-0.5 rounded-md text-ag-textSecondary hover:text-ag-textPrimary hover:bg-ag-sidebar disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
               >
                 +
@@ -147,17 +149,17 @@ export const MermaidBlock: React.FC<MermaidBlockProps> = memo(({ code }) => {
             disabled={renderError}
             onClick={() => setViewMode((v) => (v === 'diagram' ? 'source' : 'diagram'))}
             className="flex items-center space-x-1 px-2.5 py-1 rounded-lg text-[10.5px] text-ag-textSecondary hover:text-ag-textPrimary hover:bg-ag-panel transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed border border-transparent hover:border-ag-border shadow-xs"
-            title={showSource ? '切換至圖表檢視' : '切換至原始碼檢視'}
+            title={showSource ? t('chat.mermaid.switchToDiagram') : t('chat.mermaid.switchToSource')}
           >
             {showSource ? (
               <>
                 <Eye className="h-3 w-3 text-ag-textMuted" />
-                <span>圖表</span>
+                <span>{t('chat.mermaid.diagram')}</span>
               </>
             ) : (
               <>
                 <Code2 className="h-3 w-3 text-ag-textMuted" />
-                <span>原始碼</span>
+                <span>{t('chat.mermaid.source')}</span>
               </>
             )}
           </button>
@@ -166,17 +168,17 @@ export const MermaidBlock: React.FC<MermaidBlockProps> = memo(({ code }) => {
             type="button"
             onClick={handleCopy}
             className="flex items-center space-x-1.5 px-2.5 py-1 rounded-lg text-[10.5px] text-ag-textSecondary hover:text-ag-textPrimary hover:bg-ag-panel transition-all cursor-pointer border border-transparent hover:border-ag-border shadow-xs"
-            title="複製 Mermaid 語法"
+            title={t('chat.mermaid.copyTitle')}
           >
             {copied ? (
               <>
                 <Check className="h-3 w-3 text-emerald-600" />
-                <span className="text-emerald-600 font-medium">已複製</span>
+                <span className="text-emerald-600 font-medium">{t('chat.mermaid.copied')}</span>
               </>
             ) : (
               <>
                 <Copy className="h-3 w-3 text-ag-textMuted" />
-                <span>複製</span>
+                <span>{t('chat.mermaid.copy')}</span>
               </>
             )}
           </button>
@@ -186,10 +188,10 @@ export const MermaidBlock: React.FC<MermaidBlockProps> = memo(({ code }) => {
             onClick={handleDownloadSvg}
             disabled={!svg || renderError}
             className="flex items-center space-x-1 px-2.5 py-1 rounded-lg text-[10.5px] text-ag-textSecondary hover:text-ag-textPrimary hover:bg-ag-panel transition-all cursor-pointer border border-transparent hover:border-ag-border shadow-xs disabled:opacity-40 disabled:cursor-not-allowed"
-            title="下載 SVG 圖檔"
+            title={t('chat.mermaid.downloadTitle')}
           >
             <Download className="h-3 w-3 text-ag-textMuted" />
-            <span>下載 SVG</span>
+            <span>{t('chat.mermaid.downloadSvg')}</span>
           </button>
         </div>
       </div>
@@ -201,7 +203,7 @@ export const MermaidBlock: React.FC<MermaidBlockProps> = memo(({ code }) => {
           className="flex items-center space-x-2 px-3.5 py-2 bg-amber-500/10 border-b border-amber-500/25 text-amber-700 dark:text-amber-300 text-xs"
         >
           <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-          <span>無法渲染 Mermaid 圖表，已切換顯示原始碼</span>
+          <span>{t('chat.mermaid.renderError')}</span>
         </div>
       )}
 
@@ -224,7 +226,7 @@ export const MermaidBlock: React.FC<MermaidBlockProps> = memo(({ code }) => {
             />
           ) : (
             <div className="py-6 text-center text-xs text-ag-textMuted font-mono">
-              載入 Mermaid 圖表中...
+              {t('chat.mermaid.loading')}
             </div>
           )}
         </div>

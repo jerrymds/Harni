@@ -40,6 +40,7 @@ import { AntigravityQuotaService } from './services/antigravityQuotaService.js';
 import { StaticFileService } from './services/staticFileService.js';
 import { createReflectionLlmCallerFromConfig } from './services/reflectionLlmService.js';
 import { OpenAIAuthPage } from './services/openaiAuthPage.js';
+import { resolveRequestLocale, st } from './i18n/index.js';
 
 export function createApp(config: ServerConfig = {}): AppInstance {
   const port = config.port ?? parseInt(process.env.PORT || '3001', 10);
@@ -249,16 +250,19 @@ export function createApp(config: ServerConfig = {}): AppInstance {
         if (staticService) {
           return staticService.handle(req, res);
         }
-        sendJsonResponse(res, 404, { error: 'Not Found' });
+        const reqLocale = resolveRequestLocale(req, null, dbService);
+        sendJsonResponse(res, 404, { error: st(reqLocale, 'http.notFound') });
         return true;
       });
       if (!matched && !res.headersSent && !res.writableEnded) {
-        sendJsonResponse(res, 404, { error: 'Not Found' });
+        const reqLocale = resolveRequestLocale(req, null, dbService);
+        sendJsonResponse(res, 404, { error: st(reqLocale, 'http.notFound') });
       }
     } catch (err: unknown) {
       console.error('[Server] Unhandled HTTP request error:', err);
       if (!res.headersSent && !res.writableEnded) {
-        sendJsonResponse(res, 500, { error: 'Internal Server Error' });
+        const reqLocale = resolveRequestLocale(req, null, dbService);
+        sendJsonResponse(res, 500, { error: st(reqLocale, 'http.internalServerError') });
       }
     }
   });

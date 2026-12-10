@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState, memo } from 'react';
 import { Brain, ChevronDown, ChevronRight, Sparkles } from 'lucide-react';
+import { useI18n } from '../../i18n/useI18n.js';
 
 interface ThinkingAccordionProps {
   thinking: string;
@@ -13,6 +14,7 @@ export const ThinkingAccordion: React.FC<ThinkingAccordionProps> = memo(({
   const [isOpen, setIsOpen] = useState(isStreaming);
   const scrollRef = useRef<HTMLDivElement>(null);
   const rafRef = useRef<number | null>(null);
+  const { t } = useI18n();
 
   // Auto-scroll to bottom as new thinking text arrives during streaming (rAF throttled to avoid layout thrashing)
   useEffect(() => {
@@ -52,7 +54,7 @@ export const ThinkingAccordion: React.FC<ThinkingAccordionProps> = memo(({
             />
           </div>
           <span className="font-semibold text-ag-textPrimary text-[12px] tracking-wide">
-            {isStreaming ? 'AI 思考與推理中 (Reasoning)...' : 'AI 推理過程 (Reasoning Process)'}
+            {isStreaming ? t('chat.thinking.streaming') : t('chat.thinking.finished')}
           </span>
           {isStreaming && (
             <span className="flex h-2 w-2 relative">

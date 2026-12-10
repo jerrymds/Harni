@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import type {
+  AppLocale,
   ChatMessage,
   FileDiagnosticsResult,
   FileDiff,
@@ -44,6 +45,7 @@ export interface SubagentInstanceOptions {
   role: string;
   prompt: string;
   model?: string;
+  locale?: AppLocale;
   modelTierMap?: Partial<Record<SubagentModelTier, string>>;
   workspaceRoot: string;
   mainWorkspaceRoot?: string;
@@ -158,6 +160,7 @@ export class SubagentInstance extends EventEmitter {
   private abortController: AbortController | null = null;
   private currentToolSummary?: string;
   private pluginManager?: WorkflowPluginManager;
+  private locale?: AppLocale;
   private modelTierMap?: Partial<Record<SubagentModelTier, string>>;
   private pluginStates = new Map<string, unknown>();
   private codeModified = false;
@@ -195,6 +198,7 @@ export class SubagentInstance extends EventEmitter {
     this.role = options.role;
     this.prompt = options.prompt;
     this.model = options.model;
+    this.locale = options.locale;
     this.modelTierMap = options.modelTierMap;
     this.alias = options.alias;
     this.forkedFrom = options.forkedFrom;
@@ -1005,6 +1009,7 @@ export class SubagentInstance extends EventEmitter {
         const systemPrompt = SystemPromptBuilder.build({
           workspaceRoot: this.workspaceRoot,
           mode: 'custom',
+          locale: this.locale,
           customInstructions: `${baseSystemPrompt}\n\n[Role]: ${this.role}\n[Subagent Depth]: ${this.depth}`,
           tools: toolDefs,
           isSubagent: true,
@@ -1192,6 +1197,7 @@ export class SubagentInstance extends EventEmitter {
           const systemPrompt = SystemPromptBuilder.build({
             workspaceRoot: this.workspaceRoot,
             mode: 'custom',
+            locale: this.locale,
             customInstructions: `${baseSystemPrompt}\n\n[Role]: ${this.role}\n[Subagent Depth]: ${this.depth}`,
             tools: [],
             isSubagent: true,
@@ -1337,6 +1343,7 @@ export class SubagentInstance extends EventEmitter {
         ),
       provider: this.provider.providerType,
       model: this.model,
+      locale: this.locale,
       modelTierMap: this.modelTierMap,
       parentSignal: effectiveSignal,
       onFileDiff: this.onFileDiff,

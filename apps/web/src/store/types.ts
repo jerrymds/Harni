@@ -3,6 +3,7 @@ import type {
   AgentSkill,
   AgentStatus,
   AnthropicAuthInfo,
+  AppLocale,
   ChatMessage,
   ChatSession,
   CreateMemoryInput,
@@ -53,6 +54,7 @@ export type {
   AgentSkill,
   AgentStatus,
   AnthropicAuthInfo,
+  AppLocale,
   ChatMessage,
   ChatSession,
   CreateMemoryInput,
@@ -272,6 +274,7 @@ export interface SettingsSliceState {
   isSettingsOpen: boolean;
   settingsInitialTab: string | null;
   theme: string;
+  locale: AppLocale;
   fontSize: string;
   codeFont: string;
   compactMode: boolean;
@@ -307,6 +310,7 @@ export interface SettingsSliceActions {
   upsertCustomProvider: (provider: import('@harni/types').LLMProviderConfig) => void;
   deleteCustomProvider: (providerId: string) => void;
   setTheme: (theme: string) => void;
+  setLocale: (locale: AppLocale) => void;
   setFontSize: (size: string) => void;
   setCodeFont: (font: string) => void;
   setCompactMode: (compact: boolean) => void;

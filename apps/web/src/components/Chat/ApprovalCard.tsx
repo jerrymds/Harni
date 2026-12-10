@@ -2,6 +2,7 @@ import React, { useState, memo } from 'react';
 import { Check, ShieldAlert, Terminal, X, Zap } from 'lucide-react';
 import type { ToolCallRequest } from '@harni/types';
 import { useAgentStore } from '../../store/useAgentStore.js';
+import { useI18n } from '../../i18n/useI18n.js';
 
 interface ApprovalCardProps {
   toolCall: ToolCallRequest;
@@ -15,6 +16,7 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = memo(({
   const [feedback, setFeedback] = useState('');
   const [showFeedbackInput, setShowFeedbackInput] = useState(false);
   const setAutoApprove = useAgentStore((s) => s.setAutoApprove);
+  const { t } = useI18n();
 
   const isCommand = toolCall.name === 'run_command' || toolCall.name === 'execute_command';
 
@@ -27,7 +29,7 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = memo(({
     <div className="my-3.5 rounded-2xl border border-amber-300 bg-amber-50/60 p-4 shadow-soft animate-in fade-in duration-200">
       <div className="flex items-center space-x-2 text-xs font-semibold text-amber-900 mb-2">
         <ShieldAlert className="h-4 w-4 text-amber-600" />
-        <span>執行確認請求：{toolCall.name}</span>
+        <span>{t('chat.approval.requestHeader', { name: toolCall.name })}</span>
       </div>
 
       <div className="rounded-xl bg-white p-3 font-mono text-xs text-slate-800 border border-ag-border my-2.5 overflow-x-auto shadow-soft">
@@ -51,7 +53,7 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = memo(({
         <div className="my-2.5">
           <input
             type="text"
-            placeholder="拒絕原因或修改指示..."
+            placeholder={t('chat.approval.rejectFeedbackPlaceholder')}
             value={feedback}
             onChange={(e) => setFeedback(e.target.value)}
             className="w-full rounded-xl border border-ag-border bg-white px-3 py-2 text-xs text-slate-800 outline-none focus:border-ag-blue font-mono placeholder-slate-400 shadow-soft"
@@ -65,7 +67,7 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = memo(({
             onClick={() => setShowFeedbackInput(true)}
             className="rounded-xl border border-ag-border bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-ag-sidebar hover:text-slate-900 transition-all shadow-soft cursor-pointer"
           >
-            拒絕並給予反饋
+            {t('chat.approval.rejectWithFeedback')}
           </button>
         ) : (
           <button
@@ -73,17 +75,17 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = memo(({
             className="flex items-center space-x-1.5 rounded-xl bg-rose-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-rose-500 transition-all shadow-soft cursor-pointer"
           >
             <X className="h-3.5 w-3.5" />
-            <span>確認拒絕</span>
+            <span>{t('chat.approval.confirmReject')}</span>
           </button>
         )}
 
         <button
           onClick={handleAllApprove}
           className="flex items-center space-x-1.5 rounded-xl border border-amber-300 bg-amber-100/80 px-3.5 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-200 transition-all shadow-soft cursor-pointer"
-          title="開啟自動審批模式，此後所有操作不再暫停等待"
+          title={t('chat.approval.approveAllTitle')}
         >
           <Zap className="h-3.5 w-3.5 text-amber-600" />
-          <span>⚡ 全部允許 (All Approve)</span>
+          <span>{t('chat.approval.approveAll')}</span>
         </button>
 
         <button
@@ -91,7 +93,7 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = memo(({
           className="flex items-center space-x-1.5 rounded-xl bg-ag-blue px-4 py-1.5 text-xs font-semibold text-white hover:bg-blue-400 shadow-soft transition-all cursor-pointer"
         >
           <Check className="h-3.5 w-3.5" />
-          <span>允許本次執行</span>
+          <span>{t('chat.approval.approveOnce')}</span>
         </button>
       </div>
     </div>

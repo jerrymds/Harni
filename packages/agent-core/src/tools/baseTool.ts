@@ -8,6 +8,7 @@ export interface ToolExecutionContext {
   taskId?: string;
   provider?: import('@harni/types').LLMProviderType;
   model?: string;
+  locale?: import('@harni/types').AppLocale;
   modelTierMap?: Partial<Record<import('@harni/types').SubagentModelTier, string>>;
   apiKey?: string;
   baseURL?: string;

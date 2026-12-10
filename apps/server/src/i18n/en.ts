@@ -1,0 +1,151 @@
+export const en = {
+  // HTTP / Router errors
+  'http.invalidRequestUrl': 'Invalid request URL',
+  'http.unauthorized': 'Unauthorized: Missing or invalid authentication token',
+  'http.invalidRouteParam': 'Invalid URL-encoded route parameter',
+  'http.notFound': 'Not Found',
+  'http.internalServerError': 'Internal Server Error',
+  'http.payloadTooLarge': 'Payload Too Large: Request body exceeds maximum allowed size',
+  'http.invalidJsonBody': 'Invalid JSON request body',
+  'http.bodyMustBeJsonObject': 'Request body must be a JSON object',
+
+  // Common
+  'common.missingSessionId': 'Missing sessionId',
+
+  // Auth routes
+  'auth.google.errorPrefix': 'Google OAuth error: {message}',
+  'auth.google.stateInvalid': 'OAuth state verification failed or expired. Please sign in again.',
+  'auth.google.missingClientSecret':
+    'Google OAuth is missing clientSecret configuration and cannot complete authorization code exchange.',
+  'auth.google.tokenExchangeFailed': 'Google OAuth token exchange failed. Please sign in again.',
+  'auth.google.missingAccessToken': 'Google OAuth did not return a valid access_token.',
+  'auth.google.networkError': 'Unable to connect to Google OAuth service. Please try again later.',
+  'auth.google.missingCodeOrAccount':
+    'Missing Google authorization code or account information. Please sign in again.',
+  'auth.google.missingEmail':
+    'Unable to retrieve Google account email. Please verify authorization scopes and sign in again.',
+  'auth.anthropic.missingCode': 'Missing authorization code',
+  'auth.anthropic.invalidState':
+    'Login session expired or state mismatch. Please click "Sign in with Claude" again.',
+
+  // OAuth pages & helpers
+  'oauth.google.redirectTitle': 'Redirecting to Google Official Sign-In...',
+  'oauth.google.redirectHeading': 'Opening Google Official Sign-In',
+  'oauth.google.redirectBody':
+    'Redirecting you to Google Account authorization (accounts.google.com) to choose an account...',
+  'oauth.google.redirectLink': 'Click here if not redirected automatically',
+  'oauth.google.callbackTitle': 'Google Authentication Complete',
+  'oauth.google.callbackHeading': 'Google Account Authentication Successful!',
+  'oauth.google.callbackNote':
+    'Credentials encrypted and saved. This window will close automatically and sync with Harni...',
+
+  'oauth.anthropic.tokenExchangeFailed': 'Anthropic token exchange failed ({status}): {detail}',
+  'oauth.anthropic.tokenRefreshFailed': 'Anthropic token refresh failed ({status}): {detail}',
+  'oauth.anthropic.modelSonnet45Desc': 'Claude Subscription - Latest flagship coding model (Default)',
+  'oauth.anthropic.modelOpus41Desc': 'Claude Subscription - Strongest reasoning (Max plan)',
+  'oauth.anthropic.modelSonnet37Desc': 'Claude Subscription - Previous flagship model',
+  'oauth.anthropic.modelHaiku35Desc': 'Claude Subscription - Fast and lightweight',
+
+  'oauth.openai.pageTitle': 'OpenAI Sign-In',
+  'oauth.openai.successHeading': 'OpenAI Sign-In Complete',
+  'oauth.openai.failureHeading': 'OpenAI Sign-In Failed',
+  'oauth.openai.closeWindowHint': 'You may now close this window.',
+  'oauth.openai.stateMismatch': 'OAuth state mismatch. Please sign in again.',
+  'oauth.openai.missingAuthCode': 'Authorization code was not received.',
+  'oauth.openai.connectedMessage': 'ChatGPT subscription account linked.',
+  'oauth.openai.tokenExchangeFailed': 'Token exchange failed ({status})',
+  'oauth.openai.sessionExpired': 'OpenAI sign-in has expired. Please sign in again.',
+  'oauth.openai.modelsFetchFailed': 'Failed to fetch OpenAI model list ({status})',
+  'oauth.openai.noAvailableModels': 'No Codex models are currently available for this ChatGPT account.',
+  'oauth.openai.modelGpt56SolDesc': 'ChatGPT Subscription - Codex Model',
+
+  // Checkpoint / Git routes
+  'checkpoint.missingBranchName': 'Missing branch name',
+  'checkpoint.missingPathQuery': 'Missing path query parameter',
+  'checkpoint.missingFilePath': 'Missing file path',
+
+  // Credentials routes
+  'credentials.providerRequired': 'Provider is required',
+
+  // DB routes
+  'db.sessionNotFound': 'Session not found',
+
+  // Models routes
+  'models.openaiSessionInvalid': 'OpenAI subscription sign-in has expired. Please sign in again.',
+
+  // Plugins routes
+  'plugins.invalidTogglePayload': 'Invalid plugin id or enabled state',
+  'plugins.notFound': "Plugin '{id}' not found",
+
+  // Swarm routes
+  'swarm.invalidMessageContent': 'Missing or invalid message content',
+  'swarm.invalidModelPayload': 'Both name and model must be non-empty strings',
+  'swarm.invalidWorktreePayload': "Invalid payload: requires subagentId and action ('merge' | 'discard')",
+
+  // Memories routes
+  'memories.settingsAtLeastOneField':
+    'At least one of learningMode, embedding, or reflectionModel must be provided',
+  'memories.invalidLearningMode': 'Invalid learningMode. Expected one of: manual, light, auto',
+  'memories.embeddingMustBeObject': 'embedding must be a JSON object',
+  'memories.embeddingEnabledBoolean': 'embedding.enabled must be a boolean',
+  'memories.invalidEmbeddingProvider':
+    'Invalid embedding.provider. Expected one of: openai, ollama, custom',
+  'memories.embeddingBaseUrlString': 'embedding.baseURL must be a string',
+  'memories.embeddingBaseUrlRequired': 'embedding.baseURL must be non-empty when embedding is enabled',
+  'memories.embeddingBaseUrlInvalid': 'embedding.baseURL must be a valid URL',
+  'memories.embeddingBaseUrlProtocol': 'embedding.baseURL must use http: or https: protocol',
+  'memories.embeddingModelString': 'embedding.model must be a string',
+  'memories.embeddingModelRequired': 'embedding.model must be non-empty when embedding is enabled',
+  'memories.embeddingApiKeyString': 'embedding.apiKey must be a string',
+  'memories.reflectionModelObject': 'reflectionModel must be a JSON object',
+  'memories.reflectionProviderString': 'reflectionModel.provider must be a string',
+  'memories.reflectionModelString': 'reflectionModel.model must be a string',
+  'memories.reflectionAntigravityUnsupported':
+    'Antigravity ACP provider does not support direct reflection; please choose another provider',
+  'memories.reflectionModelRequired': 'reflectionModel.model must be non-empty when provider is specified',
+  'memories.serviceUnavailable': 'Memory service is not available',
+  'memories.workspaceRootString': 'workspaceRoot must be a string',
+  'memories.invalidQueryScope': "Invalid scope '{scope}'. Expected one of: global, workspace, all",
+  'memories.invalidCategoryWithVal':
+    "Invalid category '{category}'. Expected one of: preference, fact, procedural, pitfall, decision",
+  'memories.titleRequired': 'title is required and must be a non-empty string',
+  'memories.contentRequired': 'content is required and must be a non-empty string',
+  'memories.invalidMutationScope': "Invalid scope. Expected 'global' or 'workspace'",
+  'memories.invalidCategory':
+    'Invalid category. Expected one of: preference, fact, procedural, pitfall, decision',
+  'memories.tagsArray': 'tags must be an array of strings',
+  'memories.relatedFilesArray': 'relatedFiles must be an array of strings',
+  'memories.pinnedBoolean': 'pinned must be a boolean',
+  'memories.confidenceRange': 'confidence must be a finite number between 0 and 1',
+  'memories.triggerConditionString': 'triggerCondition must be a string',
+  'memories.idRequired': 'Memory id is required',
+  'memories.titleNonEmpty': 'title must be a non-empty string',
+  'memories.contentNonEmpty': 'content must be a non-empty string',
+  'memories.triggerConditionStringOrNull': 'triggerCondition must be a string or null',
+  'memories.notFound': 'Memory not found',
+  'memories.invalidPromoteTarget': "Invalid target. Expected 'harnirules' or 'skill'",
+
+  // Workspace routes
+  'workspace.browseDialogPrompt': 'Select project workspace directory',
+
+  // WebSocket errors
+  'ws.terminalUnauthorized': "Not authorized to access terminal '{terminalId}'",
+  'ws.terminalNotSubscribed': "Terminal '{terminalId}' is not subscribed by this client",
+  'ws.invalidMessage': 'Failed to process message: {error}',
+  'ws.workspaceOutsideAllowedRoots':
+    "Path traversal denied: workspaceRoot '{workspaceRoot}' is outside allowed workspace roots",
+  'ws.missingSessionIdForCompact': 'Missing sessionId for session:compact',
+  'ws.workspaceDirNotFound': 'Workspace directory does not exist: {path}',
+  'ws.workspaceSetFailed': 'Failed to set workspace directory: {error}',
+  'ws.swarmPostMissingFields': 'Missing sessionId or message content',
+  'ws.swarmModelMissingFields': 'Missing sessionId, member name, or model',
+  'ws.swarmWorktreeInvalidPayload': 'Invalid swarm:worktree payload',
+  'ws.swarmPlanMissingFields': 'Missing sessionId or plan payload',
+  'ws.terminalAlreadyOwned': "Terminal '{terminalId}' is already owned by another client",
+  'ws.invalidShellParam': 'Invalid shell parameter',
+  'ws.invalidShellPath': "Invalid shell path: '{shell}'",
+  'ws.shellNotAllowed': "Shell '{shell}' is not in the allowed shell allowlist",
+} as const;
+
+export type ServerMessageKey = keyof typeof en;
+export type ServerMessageCatalog = Record<ServerMessageKey, string>;

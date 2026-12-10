@@ -11,6 +11,59 @@ let mainWindow: BrowserWindow | null = null;
 
 const SERVER_PORT = 3001;
 
+type DesktopLocale = 'en' | 'zh-TW' | 'zh-CN';
+
+function resolveDesktopLocale(rawLocale?: string): DesktopLocale {
+  const normalized = (rawLocale || '').trim().replace(/_/g, '-').toLowerCase();
+  if (
+    normalized === 'zh-tw' ||
+    normalized === 'zh-hk' ||
+    normalized === 'zh-mo' ||
+    normalized === 'zh-hant' ||
+    normalized.startsWith('zh-hant-')
+  ) {
+    return 'zh-TW';
+  }
+  if (
+    normalized === 'zh-cn' ||
+    normalized === 'zh-sg' ||
+    normalized === 'zh-hans' ||
+    normalized.startsWith('zh-hans-') ||
+    normalized === 'zh'
+  ) {
+    return 'zh-CN';
+  }
+  return 'en';
+}
+
+const DESKTOP_ERROR_MESSAGES: Record<
+  DesktopLocale,
+  {
+    title: string;
+    portInUse: (port: number, errMsg: string) => string;
+    generic: (errMsg: string) => string;
+  }
+> = {
+  en: {
+    title: 'Harni Failed to Start',
+    portInUse: (port, errMsg) =>
+      `Local port ${port} is already in use by another application. Please close it and restart Harni.\n\n(${errMsg})`,
+    generic: (errMsg) => `An error occurred while starting the application:\n\n${errMsg}`,
+  },
+  'zh-TW': {
+    title: 'Harni 啟動失敗',
+    portInUse: (port, errMsg) =>
+      `本機埠號 ${port} 已被其他程式佔用，請關閉佔用該埠號的程式後再重新啟動 Harni。\n\n(${errMsg})`,
+    generic: (errMsg) => `應用程式啟動時發生錯誤：\n\n${errMsg}`,
+  },
+  'zh-CN': {
+    title: 'Harni 启动失败',
+    portInUse: (port, errMsg) =>
+      `本地端口 ${port} 已被其他程序占用，请关闭占用该端口的程序后再重新启动 Harni。\n\n(${errMsg})`,
+    generic: (errMsg) => `应用程序启动时发生错误：\n\n${errMsg}`,
+  },
+};
+
 function resolveStaticDir(): string {
   // Packaged build: web dist is copied into resources/web-dist
   if (app.isPackaged) {
@@ -152,10 +205,12 @@ if (!gotTheLock) {
       const isPortInUse =
         (err as NodeJS.ErrnoException | undefined)?.code === 'EADDRINUSE' ||
         errMsg.includes('EADDRINUSE');
+      const locale = resolveDesktopLocale(app.getLocale());
+      const messages = DESKTOP_ERROR_MESSAGES[locale];
       const detail = isPortInUse
-        ? `本機埠號 ${SERVER_PORT} 已被其他程式佔用，請關閉佔用該埠號的程式後再重新啟動 Harni。\n\n(${errMsg})`
-        : `應用程式啟動時發生錯誤：\n\n${errMsg}`;
-      dialog.showErrorBox('Harni 啟動失敗', detail);
+        ? messages.portInUse(SERVER_PORT, errMsg)
+        : messages.generic(errMsg);
+      dialog.showErrorBox(messages.title, detail);
       app.quit();
     }
   });

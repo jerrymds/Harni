@@ -27,6 +27,7 @@ import { ToolAccordion } from './ToolAccordion.js';
 import { MermaidBlock } from './MermaidBlock.js';
 import { useAgentStore, useShallow } from '../../store/useAgentStore.js';
 import { safeUrlTransform } from '../../utils/url.js';
+import { useI18n } from '../../i18n/useI18n.js';
 
 export function isInternalWakeupMessage(msg?: ChatMessage): boolean {
   if (!msg) return false;
@@ -91,6 +92,7 @@ export const MarkdownCode: Components['code'] = memo(({ className, children, ...
   const match = /language-(\w+)/.exec(className || '');
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const { t } = useI18n();
 
   useEffect(() => {
     return () => {
@@ -128,17 +130,17 @@ export const MarkdownCode: Components['code'] = memo(({ className, children, ...
               copyTimerRef.current = setTimeout(() => setCopied(false), 1500);
             }}
             className="flex items-center space-x-1.5 px-2.5 py-1 rounded-lg text-[10.5px] font-sans text-ag-textSecondary hover:text-ag-textPrimary hover:bg-ag-panel transition-all cursor-pointer border border-transparent hover:border-ag-border shadow-xs"
-            title="複製程式碼"
+            title={t('chat.message.copyCodeTitle')}
           >
             {copied ? (
               <>
                 <Check className="h-3 w-3 text-emerald-600" />
-                <span className="text-emerald-600 font-medium">已複製</span>
+                <span className="text-emerald-600 font-medium">{t('chat.message.copied')}</span>
               </>
             ) : (
               <>
                 <Copy className="h-3 w-3 text-ag-textMuted" />
-                <span>複製</span>
+                <span>{t('chat.message.copy')}</span>
               </>
             )}
           </button>
@@ -163,6 +165,7 @@ export const MarkdownCode: Components['code'] = memo(({ className, children, ...
 export const CopyMessageButton: React.FC<{ content: string }> = memo(({ content }) => {
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const { t } = useI18n();
 
   useEffect(() => {
     return () => {
@@ -180,17 +183,17 @@ export const CopyMessageButton: React.FC<{ content: string }> = memo(({ content 
         copyTimerRef.current = setTimeout(() => setCopied(false), 1500);
       }}
       className="flex items-center space-x-1 text-[10.5px] text-ag-textMuted hover:text-ag-textPrimary transition-colors cursor-pointer px-1.5 py-0.5 rounded-md hover:bg-ag-sidebar/60 border border-transparent hover:border-ag-border"
-      title="複製此回答內容"
+      title={t('chat.message.copyMessageTitle')}
     >
       {copied ? (
         <>
           <Check className="h-3 w-3 text-emerald-600" />
-          <span className="text-emerald-600 font-medium">已複製</span>
+          <span className="text-emerald-600 font-medium">{t('chat.message.copied')}</span>
         </>
       ) : (
         <>
           <Copy className="h-3 w-3" />
-          <span>複製</span>
+          <span>{t('chat.message.copy')}</span>
         </>
       )}
     </button>
@@ -272,6 +275,7 @@ export interface ChatMessageItemProps {
 }
 
 export const RateLimitCard: React.FC<{ msg: ChatMessage }> = memo(({ msg }) => {
+  const { t } = useI18n();
   const info = msg.rateLimitInfo;
   const content = msg.content || '';
   const limitType =
@@ -292,14 +296,14 @@ export const RateLimitCard: React.FC<{ msg: ChatMessage }> = memo(({ msg }) => {
 
   const limitBadgeLabel =
     limitType === 'TPM'
-      ? 'TPM 超標 (Tokens/min)'
+      ? t('chat.message.rateLimit.tpm')
       : limitType === 'RPM'
-        ? 'RPM 超標 (Requests/min)'
+        ? t('chat.message.rateLimit.rpm')
         : limitType === 'RPD'
-          ? 'RPD 每日上限用罄'
+          ? t('chat.message.rateLimit.rpd')
           : limitType === 'QUOTA'
-            ? '配額已耗盡'
-            : '頻率配額限制';
+            ? t('chat.message.rateLimit.quota')
+            : t('chat.message.rateLimit.generic');
 
   return (
     <div
@@ -314,10 +318,12 @@ export const RateLimitCard: React.FC<{ msg: ChatMessage }> = memo(({ msg }) => {
           </div>
           <div>
             <div className="font-semibold text-xs text-amber-800 dark:text-amber-300">
-              API 頻率配額限制 (Rate Limit)
+              {t('chat.message.rateLimit.title')}
             </div>
             <div className="text-[11px] text-ag-textMuted">
-              {info?.model ? `模型：${info.model}` : '模型服務'}
+              {info?.model
+                ? t('chat.message.rateLimit.modelLabel', { model: info.model })
+                : t('chat.message.rateLimit.modelService')}
             </div>
           </div>
         </div>
@@ -332,7 +338,7 @@ export const RateLimitCard: React.FC<{ msg: ChatMessage }> = memo(({ msg }) => {
           {retryAfter && (
             <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-md text-[10.5px] font-mono font-medium bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/25">
               <Clock className="h-3 w-3" />
-              <span>建議等待: {retryAfter}</span>
+              <span>{t('chat.message.rateLimit.retryAfter', { retryAfter })}</span>
             </span>
           )}
         </div>
@@ -353,6 +359,7 @@ export const RateLimitCard: React.FC<{ msg: ChatMessage }> = memo(({ msg }) => {
 RateLimitCard.displayName = 'RateLimitCard';
 
 export const ChatMessageItem: React.FC<ChatMessageItemProps> = memo(({ msg }) => {
+  const { t } = useI18n();
   const [selectedPreviewImage, setSelectedPreviewImage] = useState<string | null>(null);
   const [isEditing, setIsEditing] = useState(false);
   const [draftText, setDraftText] = useState(msg.content || '');
@@ -448,7 +455,7 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = memo(({ msg }) =>
           <div className="flex items-center space-x-2 text-[11px] text-ag-textMuted mb-1 font-mono select-none">
             <div className="flex items-center space-x-1.5">
               <User className="h-3 w-3 text-ag-primary" />
-              <span>You</span>
+              <span>{t('chat.message.you')}</span>
             </div>
             {msg.content && <CopyMessageButton content={msg.content} />}
             {!isWakeup && (
@@ -459,10 +466,10 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = memo(({ msg }) =>
                   disabled={isBusy}
                   onClick={handleToggleEdit}
                   className="flex items-center space-x-1 text-[10.5px] text-ag-textMuted hover:text-ag-textPrimary transition-colors cursor-pointer px-1.5 py-0.5 rounded-md hover:bg-ag-sidebar/60 border border-transparent hover:border-ag-border disabled:opacity-40 disabled:cursor-not-allowed"
-                  title="編輯此訊息並重新發送"
+                  title={t('chat.message.editResendTitle')}
                 >
                   <Edit3 className="h-3 w-3" />
-                  <span>編輯重送</span>
+                  <span>{t('chat.message.editResend')}</span>
                 </button>
                 <button
                   type="button"
@@ -470,10 +477,10 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = memo(({ msg }) =>
                   disabled={isBusy}
                   onClick={() => forkSessionFromMessage(msg.id)}
                   className="flex items-center space-x-1 text-[10.5px] text-ag-textMuted hover:text-ag-textPrimary transition-colors cursor-pointer px-1.5 py-0.5 rounded-md hover:bg-ag-sidebar/60 border border-transparent hover:border-ag-border disabled:opacity-40 disabled:cursor-not-allowed"
-                  title="從此訊息分叉出新對話"
+                  title={t('chat.message.forkSessionTitle')}
                 >
                   <GitFork className="h-3 w-3" />
-                  <span>分叉對話</span>
+                  <span>{t('chat.message.forkSession')}</span>
                 </button>
               </div>
             )}
@@ -490,7 +497,7 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = memo(({ msg }) =>
                         key={att.id}
                         onClick={() => setSelectedPreviewImage(att.dataUrl!)}
                         className="relative group cursor-pointer overflow-hidden rounded-xl border border-ag-border bg-ag-void shadow-soft hover:ring-2 hover:ring-ag-primary/50 transition-all max-w-[240px] max-h-[180px]"
-                        title={`${att.name} (點擊放大檢視)`}
+                        title={t('chat.message.clickToZoomTitle', { name: att.name })}
                       >
                         <img
                           src={att.dataUrl}
@@ -498,7 +505,7 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = memo(({ msg }) =>
                           className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
                         />
                         <div className="absolute inset-0 bg-black/30 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity text-white text-xs font-medium">
-                          <span>點擊放大</span>
+                          <span>{t('chat.message.clickToZoom')}</span>
                         </div>
                       </div>
                     );
@@ -530,7 +537,7 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = memo(({ msg }) =>
               >
                 <textarea
                   data-testid="edit-resend-textarea"
-                  aria-label="編輯訊息內容"
+                  aria-label={t('chat.message.editTextareaAria')}
                   value={draftText}
                   onChange={(e) => setDraftText(e.target.value)}
                   rows={3}
@@ -547,10 +554,10 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = memo(({ msg }) =>
                         className="rounded border-ag-border text-ag-primary focus:ring-ag-primary cursor-pointer"
                       />
                       <RotateCcw className="h-3 w-3 text-amber-500" />
-                      <span>同時還原程式碼至快照</span>
+                      <span>{t('chat.message.rollbackCheckbox')}</span>
                     </label>
                     <select
-                      aria-label="選擇還原快照"
+                      aria-label={t('chat.message.selectCheckpointAria')}
                       data-testid="edit-rollback-select"
                       value={selectedCheckpointId}
                       onChange={(e) => setSelectedCheckpointId(e.target.value)}
@@ -559,7 +566,7 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = memo(({ msg }) =>
                     >
                       {sessionCheckpoints.map((ckpt) => (
                         <option key={ckpt.id} value={ckpt.id}>
-                          {(ckpt.description || '任務快照').slice(0, 40)}
+                          {(ckpt.description || t('chat.message.defaultCheckpointDesc')).slice(0, 40)}
                           {ckpt.commitHash ? ` (${ckpt.commitHash.slice(0, 7)})` : ''}
                         </option>
                       ))}
@@ -574,7 +581,7 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = memo(({ msg }) =>
                     disabled={isSubmittingEdit}
                     className="px-3 py-1 rounded-lg border border-ag-border bg-ag-sidebar/60 text-xs text-ag-textSecondary hover:text-ag-textPrimary hover:bg-ag-sidebar transition-colors cursor-pointer disabled:opacity-50"
                   >
-                    取消
+                    {t('chat.message.cancel')}
                   </button>
                   <button
                     type="button"
@@ -582,7 +589,7 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = memo(({ msg }) =>
                     disabled={!draftText.trim() || isBusy || isSubmittingEdit}
                     className="px-3 py-1 rounded-lg bg-ag-primary text-xs font-medium text-white hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
-                    儲存並重送
+                    {t('chat.message.saveAndResend')}
                   </button>
                 </div>
               </div>
@@ -603,7 +610,7 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = memo(({ msg }) =>
           <div className="flex items-center justify-between w-full mb-1 select-none">
             <div className="flex items-center space-x-1.5 text-[11px] text-ag-primary font-mono font-semibold">
               <Bot className="h-3.5 w-3.5 text-ag-primary" />
-              <span>Coding Agent</span>
+              <span>{t('chat.message.assistant')}</span>
             </div>
             {Boolean(msg.content && msg.content.trim().length > 0) && (
               <CopyMessageButton content={msg.content} />
@@ -641,7 +648,7 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = memo(({ msg }) =>
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="圖片預覽"
+          aria-label={t('chat.message.lightboxAria')}
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 animate-in fade-in duration-150"
           onClick={() => setSelectedPreviewImage(null)}
         >
@@ -653,14 +660,14 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = memo(({ msg }) =>
               type="button"
               onClick={() => setSelectedPreviewImage(null)}
               className="absolute top-4 right-4 z-10 flex h-8 w-8 items-center justify-center rounded-full bg-black/60 hover:bg-black text-white transition-all cursor-pointer shadow-lg"
-              title="關閉預覽"
-              aria-label="關閉預覽"
+              title={t('chat.message.closePreview')}
+              aria-label={t('chat.message.closePreview')}
             >
               <X className="h-4 w-4" />
             </button>
             <img
               src={selectedPreviewImage}
-              alt="預覽圖片"
+              alt={t('chat.message.previewAlt')}
               className="max-h-[85vh] max-w-full rounded-xl object-contain mx-auto"
             />
           </div>

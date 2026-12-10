@@ -13,12 +13,14 @@ import {
   Save,
   X,
 } from 'lucide-react';
+import { useI18n } from '../../i18n/useI18n.js';
 import { useAgentStore, useShallow } from '../../store/useAgentStore.js';
 import { safeUrlTransform } from '../../utils/url.js';
 import { getMonacoLanguage } from '../../utils/monacoLanguage.js';
 import { MermaidBlock } from '../Chat/MermaidBlock.js';
 
 export const EditorPanel: React.FC = () => {
+  const { t } = useI18n();
   const {
     activeFile,
     activeDiff,
@@ -111,7 +113,7 @@ export const EditorPanel: React.FC = () => {
             </span>
             {activeDiff.isNewFile && (
               <span className="rounded-md border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 shrink-0">
-                新增檔案 (New File)
+                {t('editor.diff.newFileBadge')}
               </span>
             )}
           </div>
@@ -121,8 +123,16 @@ export const EditorPanel: React.FC = () => {
               type="button"
               onClick={handleToggleWidth}
               className="flex items-center space-x-1 rounded-lg border border-ag-border bg-ag-panel px-2.5 py-1 text-xs font-medium text-ag-textSecondary hover:bg-ag-sidebar hover:text-ag-textPrimary transition-all cursor-pointer shadow-soft"
-              title={documentViewerWidth === 80 ? '還原寬度 (50%)' : '展開寬度 (80%)'}
-              aria-label={documentViewerWidth === 80 ? '還原寬度' : '展開寬度'}
+              title={
+                documentViewerWidth === 80
+                  ? t('editor.viewer.restoreWidthTitle')
+                  : t('editor.viewer.expandWidthTitle')
+              }
+              aria-label={
+                documentViewerWidth === 80
+                  ? t('editor.viewer.restoreWidth')
+                  : t('editor.viewer.expandWidth')
+              }
             >
               {documentViewerWidth === 80 ? (
                 <Minimize2 className="h-3.5 w-3.5" />
@@ -137,10 +147,10 @@ export const EditorPanel: React.FC = () => {
               type="button"
               onClick={() => setActiveDiff(null)}
               className="flex items-center space-x-1.5 rounded-lg border border-ag-border bg-ag-panel px-3 py-1 text-xs font-medium text-ag-textSecondary hover:border-emerald-500 hover:bg-emerald-50 hover:text-emerald-800 transition-all cursor-pointer shadow-soft"
-              title="關閉審查 (Done)"
+              title={t('editor.diff.doneReview')}
             >
               <Check className="h-3.5 w-3.5 text-emerald-600" />
-              <span>關閉審查 (Done)</span>
+              <span>{t('editor.diff.doneReview')}</span>
             </button>
 
             {/* Close Drawer Button */}
@@ -148,8 +158,8 @@ export const EditorPanel: React.FC = () => {
               type="button"
               onClick={() => setDocumentViewerOpen(false)}
               className="rounded-lg border border-ag-border bg-ag-panel p-1.5 text-ag-textSecondary hover:bg-ag-sidebar hover:text-ag-textPrimary transition-all cursor-pointer shadow-soft"
-              title="關閉檢視器"
-              aria-label="關閉檢視器"
+              title={t('editor.viewer.closeViewer')}
+              aria-label={t('editor.viewer.closeViewer')}
             >
               <X className="h-4 w-4" />
             </button>
@@ -195,14 +205,17 @@ export const EditorPanel: React.FC = () => {
                 {fileName}
               </span>
               {isDirty && (
-                <span className="h-2 w-2 rounded-full bg-amber-500 animate-pulse shrink-0" title="Unsaved changes" />
+                <span
+                  className="h-2 w-2 rounded-full bg-amber-500 animate-pulse shrink-0"
+                  title={t('editor.viewer.unsavedChanges')}
+                />
               )}
               <button
                 type="button"
                 onClick={closeActiveFile}
                 className="ml-1 rounded-sm p-0.5 text-ag-textMuted hover:bg-ag-sidebar hover:text-ag-textPrimary cursor-pointer shrink-0"
-                title="關閉檔案"
-                aria-label="關閉檔案"
+                title={t('editor.viewer.closeFile')}
+                aria-label={t('editor.viewer.closeFile')}
               >
                 <X className="h-3 w-3" />
               </button>
@@ -221,11 +234,11 @@ export const EditorPanel: React.FC = () => {
                       ? 'bg-ag-panel text-ag-primary shadow-xs font-semibold'
                       : 'text-ag-textSecondary hover:text-ag-textPrimary'
                   }`}
-                  title="切換至檢視模式"
-                  aria-label="檢視"
+                  title={t('editor.viewer.previewModeTitle')}
+                  aria-label={t('editor.viewer.previewMode')}
                 >
                   <Eye className="h-3.5 w-3.5" />
-                  <span>檢視</span>
+                  <span>{t('editor.viewer.previewMode')}</span>
                 </button>
                 <button
                   type="button"
@@ -235,11 +248,11 @@ export const EditorPanel: React.FC = () => {
                       ? 'bg-ag-panel text-ag-primary shadow-xs font-semibold'
                       : 'text-ag-textSecondary hover:text-ag-textPrimary'
                   }`}
-                  title="切換至原始碼模式"
-                  aria-label="原始碼"
+                  title={t('editor.viewer.codeModeTitle')}
+                  aria-label={t('editor.viewer.codeMode')}
                 >
                   <Code2 className="h-3.5 w-3.5" />
-                  <span>原始碼</span>
+                  <span>{t('editor.viewer.codeMode')}</span>
                 </button>
               </div>
             )}
@@ -249,10 +262,10 @@ export const EditorPanel: React.FC = () => {
               type="button"
               onClick={handleSave}
               className="flex items-center space-x-1.5 rounded-lg bg-ag-primary px-3 py-1 text-xs font-semibold text-white hover:opacity-90 shadow-soft transition-all cursor-pointer"
-              title="儲存檔案 (Ctrl+S)"
+              title={t('editor.viewer.saveFileTitle')}
             >
               <Save className="h-3.5 w-3.5" />
-              <span>儲存</span>
+              <span>{t('editor.viewer.saveFile')}</span>
               <span className="font-mono text-[10px] opacity-75 hidden sm:inline">(Ctrl+S)</span>
             </button>
 
@@ -261,8 +274,16 @@ export const EditorPanel: React.FC = () => {
               type="button"
               onClick={handleToggleWidth}
               className="flex items-center space-x-1 rounded-lg border border-ag-border bg-ag-panel px-2.5 py-1 text-xs font-medium text-ag-textSecondary hover:bg-ag-sidebar hover:text-ag-textPrimary transition-all cursor-pointer shadow-soft"
-              title={documentViewerWidth === 80 ? '還原寬度 (50%)' : '展開寬度 (80%)'}
-              aria-label={documentViewerWidth === 80 ? '還原寬度' : '展開寬度'}
+              title={
+                documentViewerWidth === 80
+                  ? t('editor.viewer.restoreWidthTitle')
+                  : t('editor.viewer.expandWidthTitle')
+              }
+              aria-label={
+                documentViewerWidth === 80
+                  ? t('editor.viewer.restoreWidth')
+                  : t('editor.viewer.expandWidth')
+              }
             >
               {documentViewerWidth === 80 ? (
                 <Minimize2 className="h-3.5 w-3.5" />
@@ -277,8 +298,8 @@ export const EditorPanel: React.FC = () => {
               type="button"
               onClick={() => setDocumentViewerOpen(false)}
               className="rounded-lg border border-ag-border bg-ag-panel p-1.5 text-ag-textSecondary hover:bg-ag-sidebar hover:text-ag-textPrimary transition-all cursor-pointer shadow-soft"
-              title="關閉檢視器"
-              aria-label="關閉檢視器"
+              title={t('editor.viewer.closeViewer')}
+              aria-label={t('editor.viewer.closeViewer')}
             >
               <X className="h-4 w-4" />
             </button>
@@ -436,7 +457,7 @@ export const EditorPanel: React.FC = () => {
       <div className="flex h-10 items-center justify-between border-b border-ag-border bg-ag-sidebar px-3 select-none">
         <div className="flex items-center space-x-2 text-xs font-medium text-ag-textPrimary">
           <FileCode className="h-4 w-4 text-ag-primary" />
-          <span>文件檢視器</span>
+          <span>{t('editor.viewer.title')}</span>
         </div>
         <div className="flex items-center space-x-2">
           {/* Width Toggle */}
@@ -444,8 +465,16 @@ export const EditorPanel: React.FC = () => {
             type="button"
             onClick={handleToggleWidth}
             className="flex items-center space-x-1 rounded-lg border border-ag-border bg-ag-panel px-2.5 py-1 text-xs font-medium text-ag-textSecondary hover:bg-ag-sidebar hover:text-ag-textPrimary transition-all cursor-pointer shadow-soft"
-            title={documentViewerWidth === 80 ? '還原寬度 (50%)' : '展開寬度 (80%)'}
-            aria-label={documentViewerWidth === 80 ? '還原寬度' : '展開寬度'}
+            title={
+              documentViewerWidth === 80
+                ? t('editor.viewer.restoreWidthTitle')
+                : t('editor.viewer.expandWidthTitle')
+            }
+            aria-label={
+              documentViewerWidth === 80
+                ? t('editor.viewer.restoreWidth')
+                : t('editor.viewer.expandWidth')
+            }
           >
             {documentViewerWidth === 80 ? (
               <Minimize2 className="h-3.5 w-3.5" />
@@ -459,8 +488,8 @@ export const EditorPanel: React.FC = () => {
             type="button"
             onClick={() => setDocumentViewerOpen(false)}
             className="rounded-lg border border-ag-border bg-ag-panel p-1.5 text-ag-textSecondary hover:bg-ag-sidebar hover:text-ag-textPrimary transition-all cursor-pointer shadow-soft"
-            title="關閉檢視器"
-            aria-label="關閉檢視器"
+            title={t('editor.viewer.closeViewer')}
+            aria-label={t('editor.viewer.closeViewer')}
           >
             <X className="h-4 w-4" />
           </button>
@@ -472,10 +501,10 @@ export const EditorPanel: React.FC = () => {
           <Code2 className="h-8 w-8" />
         </div>
         <h3 className="text-sm font-semibold text-ag-textPrimary mb-1">
-          Coding Agent 工作畫布
+          {t('editor.viewer.emptyTitle')}
         </h3>
         <p className="text-xs text-ag-textMuted max-w-sm">
-          從左側「專案檔案」目錄選擇檔案進行檢視，或於對話窗向 Agent 發送指令開始撰寫。
+          {t('editor.viewer.emptyDescription')}
         </p>
       </div>
     </div>

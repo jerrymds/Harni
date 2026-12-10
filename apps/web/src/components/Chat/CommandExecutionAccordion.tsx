@@ -11,6 +11,7 @@ import type { ChatMessage } from '@harni/types';
 import { ToolAccordion } from './ToolAccordion.js';
 import { ThinkingAccordion } from './ThinkingAccordion.js';
 import { ChatMessageItem } from './ChatMessageItem.js';
+import { useI18n } from '../../i18n/useI18n.js';
 
 export interface CommandExecutionAccordionProps {
   intermediateCommands: ChatMessage[];
@@ -24,6 +25,7 @@ export const CommandExecutionAccordion: React.FC<CommandExecutionAccordionProps>
   // When finished, default to collapsed (false); when running, default to expanded (true)
   const [isOpen, setIsOpen] = useState(!isFinished);
   const prevFinishedRef = useRef(isFinished);
+  const { t } = useI18n();
 
   useEffect(() => {
     // When generation completes, automatically collapse the intermediate commands accordion
@@ -63,7 +65,7 @@ export const CommandExecutionAccordion: React.FC<CommandExecutionAccordionProps>
             <Terminal className="h-3.5 w-3.5" />
           </div>
           <span className="font-medium text-ag-textPrimary truncate">
-            指令與思考流程 (已執行 {commandCount} 個指令)
+            {t('chat.accordion.commandFlowTitle', { count: commandCount })}
           </span>
         </div>
 
@@ -74,7 +76,7 @@ export const CommandExecutionAccordion: React.FC<CommandExecutionAccordionProps>
               className="flex items-center space-x-1 text-ag-primary text-[10.5px] font-medium bg-ag-primaryLight border border-ag-primary/25 rounded-full px-2 py-0.5 animate-pulse"
             >
               <Loader2 className="h-3 w-3 animate-spin text-ag-primary" />
-              <span>執行中...</span>
+              <span>{t('chat.accordion.running')}</span>
             </span>
           ) : hasError ? (
             <span
@@ -82,7 +84,7 @@ export const CommandExecutionAccordion: React.FC<CommandExecutionAccordionProps>
               className="flex items-center space-x-1 text-rose-700 dark:text-rose-400 text-[10.5px] font-medium bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/50 rounded-full px-2 py-0.5"
             >
               <AlertCircle className="h-3 w-3 text-rose-500" />
-              <span>Failed</span>
+              <span>{t('chat.accordion.failed')}</span>
             </span>
           ) : (
             <span
@@ -90,13 +92,13 @@ export const CommandExecutionAccordion: React.FC<CommandExecutionAccordionProps>
               className="flex items-center space-x-1 text-emerald-800 dark:text-emerald-300 text-[10.5px] font-medium bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900/50 rounded-full px-2 py-0.5"
             >
               <CheckCircle2 className="h-3 w-3 text-emerald-600" />
-              <span>Executed</span>
+              <span>{t('chat.accordion.executed')}</span>
             </span>
           )}
 
           <div className="flex items-center space-x-1 text-ag-textMuted hover:text-ag-textPrimary">
             <span className="text-[10px] hidden sm:inline">
-              {isOpen ? '收合' : '展開'}
+              {isOpen ? t('chat.accordion.collapse') : t('chat.accordion.expand')}
             </span>
             {isOpen ? (
               <ChevronDown className="h-3.5 w-3.5 text-ag-textMuted" />

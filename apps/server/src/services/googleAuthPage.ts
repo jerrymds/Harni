@@ -1,3 +1,6 @@
+import type { AppLocale } from '@harni/types';
+import { st } from '../i18n/index.js';
+
 export interface GoogleOAuthConfig {
   clientId?: string;
   clientSecret?: string;
@@ -9,6 +12,7 @@ export interface GoogleOAuthConfig {
 export interface OAuthCallbackOptions {
   /** Explicit target origin for postMessage (NEVER '*'). Restricts delivery to prevent credential leakage. */
   targetOrigin?: string;
+  locale?: AppLocale;
 }
 
 /** Default fallback opener origin (never wildcard). */
@@ -98,15 +102,15 @@ export class GoogleAuthPage {
     return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
   }
 
-  public static renderOAuthRedirectPage(googleAuthUrl: string): string {
+  public static renderOAuthRedirectPage(googleAuthUrl: string, locale: AppLocale = 'en'): string {
     const safeUrl = escapeHtml(googleAuthUrl);
     const safeUrlJson = serializeJsonForScript(googleAuthUrl);
     return `<!DOCTYPE html>
-<html lang="zh-TW">
+<html lang="${escapeHtml(locale)}">
 <head>
   <meta charset="UTF-8">
   <meta http-equiv="refresh" content="0; url=${safeUrl}">
-  <title>正在導向 Google 官方登入頁面...</title>
+  <title>${escapeHtml(st(locale, 'oauth.google.redirectTitle'))}</title>
   <style>
     body {
       font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
@@ -161,9 +165,9 @@ export class GoogleAuthPage {
 <body>
   <div class="card">
     <div class="spinner"></div>
-    <h2>正在開啟 Google 官方登入頁面</h2>
-    <p>系統正在為您導向 Google 帳號授權頁面（accounts.google.com）以選擇登入帳號...</p>
-    <a href="${safeUrl}" class="btn">若未自動跳轉，請點此前往</a>
+    <h2>${escapeHtml(st(locale, 'oauth.google.redirectHeading'))}</h2>
+    <p>${escapeHtml(st(locale, 'oauth.google.redirectBody'))}</p>
+    <a href="${safeUrl}" class="btn">${escapeHtml(st(locale, 'oauth.google.redirectLink'))}</a>
   </div>
   <script>
     window.location.href = ${safeUrlJson};
@@ -182,6 +186,7 @@ export class GoogleAuthPage {
     },
     options: OAuthCallbackOptions = {},
   ): string {
+    const locale = options.locale ?? 'en';
     const safeData = {
       email: authData.email,
       name: authData.name,
@@ -204,10 +209,10 @@ export class GoogleAuthPage {
     const safeTargetOrigin = serializeJsonForScript(targetOrigin);
 
     return `<!DOCTYPE html>
-<html lang="zh-TW">
+<html lang="${escapeHtml(locale)}">
 <head>
   <meta charset="UTF-8">
-  <title>Google 認證完成</title>
+  <title>${escapeHtml(st(locale, 'oauth.google.callbackTitle'))}</title>
   <style>
     body {
       font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
@@ -246,9 +251,9 @@ export class GoogleAuthPage {
 <body>
   <div class="box">
     <div class="icon">✅</div>
-    <h2>Google 官方帳號認證成功！</h2>
+    <h2>${escapeHtml(st(locale, 'oauth.google.callbackHeading'))}</h2>
     <div class="email-badge">${escapeHtml(authData.email)}</div>
-    <p style="margin-top: 16px; font-size: 12px; color: #6b7280;">憑證已加密儲存，視窗將自動關閉並同步至 Harni...</p>
+    <p style="margin-top: 16px; font-size: 12px; color: #6b7280;">${escapeHtml(st(locale, 'oauth.google.callbackNote'))}</p>
   </div>
 
   <script>

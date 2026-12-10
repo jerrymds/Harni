@@ -9,6 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAgentStore } from '../../store/useAgentStore.js';
+import { useI18n } from '../../i18n/useI18n.js';
 
 export interface BranchDropdownProps {
   disabled?: boolean;
@@ -21,6 +22,7 @@ export const BranchDropdown: React.FC<BranchDropdownProps> = memo(({
   const [searchQuery, setSearchQuery] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const { t } = useI18n();
 
   const branches = useAgentStore((s) => s.branches || []);
   const currentBranch = useAgentStore((s) => s.currentBranch);
@@ -40,7 +42,7 @@ export const BranchDropdown: React.FC<BranchDropdownProps> = memo(({
   if (isWorktreeActive) {
     displayBranch = currentWorktree!.branch!;
   } else if (isNonGit) {
-    displayBranch = '非 Git 儲存庫';
+    displayBranch = t('chat.branches.nonGitRepo');
   }
 
   // Handle escape key and click outside
@@ -86,10 +88,10 @@ export const BranchDropdown: React.FC<BranchDropdownProps> = memo(({
         setIsOpen(false);
         setSearchQuery('');
       } else {
-        setErrorMsg(res?.message || '切換分支失敗');
+        setErrorMsg(res?.message || t('chat.branches.switchFailed'));
       }
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : '切換分支失敗');
+      setErrorMsg(err instanceof Error ? err.message : t('chat.branches.switchFailed'));
     }
   };
 
@@ -112,10 +114,10 @@ export const BranchDropdown: React.FC<BranchDropdownProps> = memo(({
         disabled={disabled || isSwitchingBranch || isNonGit}
         onClick={handleToggle}
         data-testid="branch-dropdown-trigger"
-        aria-label="切換 Git 分支"
+        aria-label={t('chat.branches.switchBranch')}
         aria-expanded={isOpen}
         aria-haspopup="menu"
-        title={isNonGit ? '非 Git 儲存庫' : `當前分支: ${displayBranch}`}
+        title={isNonGit ? t('chat.branches.nonGitRepo') : t('chat.branches.currentBranchTitle', { branch: displayBranch })}
         className={`flex items-center space-x-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-medium transition-all cursor-pointer select-none disabled:opacity-40 disabled:cursor-not-allowed ${
           isOpen
             ? 'border-ag-primary/40 bg-ag-primaryLight text-ag-primary shadow-soft font-semibold'
@@ -142,16 +144,16 @@ export const BranchDropdown: React.FC<BranchDropdownProps> = memo(({
           <div className="flex items-center justify-between px-2 py-1.5 border-b border-ag-border/50 text-xs">
             <div className="flex items-center space-x-1.5 text-ag-textPrimary font-semibold">
               <GitBranch className="h-3.5 w-3.5 text-ag-primary" />
-              <span>Git 分支 (Branches)</span>
+              <span>{t('chat.branches.menuTitle')}</span>
             </div>
             <div className="flex items-center space-x-1.5">
               <span className="font-mono text-[10px] text-ag-primary bg-ag-primaryLight px-1.5 py-0.5 rounded-md">
-                {branches.length} 個分支
+                {t('chat.branches.count', { count: branches.length })}
               </span>
               <button
                 type="button"
-                aria-label="重新整理分支清單"
-                title="重新整理分支清單"
+                aria-label={t('chat.branches.refreshAria')}
+                title={t('chat.branches.refreshAria')}
                 disabled={isLoadingBranches}
                 onClick={() => fetchBranches?.()}
                 className="p-1 rounded-md text-ag-textMuted hover:text-ag-primary hover:bg-ag-primaryLight transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
@@ -172,14 +174,14 @@ export const BranchDropdown: React.FC<BranchDropdownProps> = memo(({
                 autoFocus
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="搜尋或輸入新分支名稱..."
+                placeholder={t('chat.branches.searchPlaceholder')}
                 className="w-full pl-8 pr-7 py-1.5 text-xs rounded-xl border border-ag-border bg-ag-sidebar/50 text-ag-textPrimary placeholder:text-ag-textMuted focus:outline-none focus:border-ag-primary focus:ring-1 focus:ring-ag-primary transition-all font-mono"
               />
               {searchQuery && (
                 <button
                   type="button"
                   onClick={() => setSearchQuery('')}
-                  aria-label="清除搜尋"
+                  aria-label={t('chat.branches.clearSearchAria')}
                   className="absolute right-2 p-0.5 rounded-md text-ag-textMuted hover:text-ag-textPrimary hover:bg-ag-sidebar transition-colors cursor-pointer"
                 >
                   <X className="h-3 w-3" />
@@ -206,7 +208,7 @@ export const BranchDropdown: React.FC<BranchDropdownProps> = memo(({
               >
                 <Plus className="h-3.5 w-3.5 shrink-0" />
                 <span className="truncate">
-                  建立並切換至 &quot;<span className="font-mono">{trimmedQuery}</span>&quot;
+                  {t('chat.branches.createAndSwitchPrefix')} &quot;<span className="font-mono">{trimmedQuery}</span>&quot;
                 </span>
               </button>
             </div>
@@ -216,7 +218,7 @@ export const BranchDropdown: React.FC<BranchDropdownProps> = memo(({
           <div className="mt-2 max-h-60 overflow-y-auto custom-scrollbar space-y-1 p-1">
             {filteredBranches.length === 0 && !showCreateOption ? (
               <div className="py-6 text-center text-xs text-ag-textMuted">
-                查無符合的分支
+                {t('chat.branches.emptySearch')}
               </div>
             ) : (
               filteredBranches.map((branch) => {
@@ -250,7 +252,7 @@ export const BranchDropdown: React.FC<BranchDropdownProps> = memo(({
                     {isCurrent && (
                       <div className="flex items-center space-x-1 shrink-0">
                         <span className="text-[10px] font-medium bg-ag-primary/20 text-ag-primary px-1.5 py-0.2 rounded-md">
-                          目前
+                          {t('chat.branches.currentBadge')}
                         </span>
                         <Check className="h-3.5 w-3.5 text-ag-primary shrink-0" />
                       </div>

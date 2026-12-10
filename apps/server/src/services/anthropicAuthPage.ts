@@ -1,4 +1,6 @@
 import * as crypto from 'node:crypto';
+import type { AppLocale } from '@harni/types';
+import { st } from '../i18n/index.js';
 import type { DBService } from './dbService.js';
 
 /**
@@ -40,12 +42,19 @@ export const CLAUDE_CODE_SYSTEM_IDENTITY =
 export const ANTHROPIC_OAUTH_BETA = 'oauth-2025-04-20';
 
 /** Models offered when signed in with a Claude subscription (no /models call). */
-export const CLAUDE_OAUTH_MODELS: Array<{ id: string; name: string; description?: string; contextWindow?: number; maxTokens?: number }> = [
-  { id: 'claude-sonnet-4-5-20250929', name: 'Claude Sonnet 4.5', description: 'Claude 訂閱 - 最新旗艦編程模型 (預設)', contextWindow: 200000, maxTokens: 8192 },
-  { id: 'claude-opus-4-1-20250805', name: 'Claude Opus 4.1', description: 'Claude 訂閱 - 最強推理 (Max 方案)', contextWindow: 200000, maxTokens: 8192 },
-  { id: 'claude-3-7-sonnet-20250219', name: 'Claude 3.7 Sonnet', description: 'Claude 訂閱 - 上一代主力', contextWindow: 200000, maxTokens: 8192 },
-  { id: 'claude-3-5-haiku-20241022', name: 'Claude 3.5 Haiku', description: 'Claude 訂閱 - 高速輕量', contextWindow: 200000, maxTokens: 8192 },
-];
+export function getClaudeOAuthModels(
+  locale: AppLocale = 'en',
+): Array<{ id: string; name: string; description?: string; contextWindow?: number; maxTokens?: number }> {
+  return [
+    { id: 'claude-sonnet-4-5-20250929', name: 'Claude Sonnet 4.5', description: st(locale, 'oauth.anthropic.modelSonnet45Desc'), contextWindow: 200000, maxTokens: 8192 },
+    { id: 'claude-opus-4-1-20250805', name: 'Claude Opus 4.1', description: st(locale, 'oauth.anthropic.modelOpus41Desc'), contextWindow: 200000, maxTokens: 8192 },
+    { id: 'claude-3-7-sonnet-20250219', name: 'Claude 3.7 Sonnet', description: st(locale, 'oauth.anthropic.modelSonnet37Desc'), contextWindow: 200000, maxTokens: 8192 },
+    { id: 'claude-3-5-haiku-20241022', name: 'Claude 3.5 Haiku', description: st(locale, 'oauth.anthropic.modelHaiku35Desc'), contextWindow: 200000, maxTokens: 8192 },
+  ];
+}
+
+export const CLAUDE_OAUTH_MODELS: Array<{ id: string; name: string; description?: string; contextWindow?: number; maxTokens?: number }> =
+  getClaudeOAuthModels('en');
 
 const FETCH_TIMEOUT_MS = 20000;
 
@@ -96,6 +105,7 @@ export class AnthropicAuthPage {
     code: string;
     state: string;
     codeVerifier: string;
+    locale?: AppLocale;
   }): Promise<AnthropicTokenSet> {
     let code = opts.code.trim();
     let state = opts.state;
@@ -122,13 +132,19 @@ export class AnthropicAuthPage {
     const raw = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     if (!res.ok) {
       throw new Error(
-        `Anthropic token exchange failed (${res.status}): ${JSON.stringify(raw).slice(0, 300)}`,
+        st(opts.locale ?? 'en', 'oauth.anthropic.tokenExchangeFailed', {
+          status: res.status,
+          detail: JSON.stringify(raw).slice(0, 300),
+        }),
       );
     }
     return this.toTokenSet(raw);
   }
 
-  public static async refreshTokens(refreshToken: string): Promise<AnthropicTokenSet> {
+  public static async refreshTokens(
+    refreshToken: string,
+    locale: AppLocale = 'en',
+  ): Promise<AnthropicTokenSet> {
     const res = await fetch(ANTHROPIC_OAUTH_TOKEN_URL, {
       method: 'POST',
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
@@ -142,7 +158,10 @@ export class AnthropicAuthPage {
     const raw = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     if (!res.ok) {
       throw new Error(
-        `Anthropic token refresh failed (${res.status}): ${JSON.stringify(raw).slice(0, 200)}`,
+        st(locale, 'oauth.anthropic.tokenRefreshFailed', {
+          status: res.status,
+          detail: JSON.stringify(raw).slice(0, 200),
+        }),
       );
     }
     const set = this.toTokenSet(raw);

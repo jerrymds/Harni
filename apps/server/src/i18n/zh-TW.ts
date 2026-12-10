@@ -1,0 +1,141 @@
+import type { ServerMessageCatalog } from './en.js';
+
+export const zhTW: ServerMessageCatalog = {
+  // HTTP / Router errors
+  'http.invalidRequestUrl': '無效的請求 URL',
+  'http.unauthorized': '未經授權：缺少或無效的驗證權杖',
+  'http.invalidRouteParam': '無效的 URL 編碼路由參數',
+  'http.notFound': '找不到資源',
+  'http.internalServerError': '內部伺服器錯誤',
+  'http.payloadTooLarge': '請求內容過大：超過允許的上限',
+  'http.invalidJsonBody': '無效的 JSON 請求內容',
+  'http.bodyMustBeJsonObject': '請求內容必須為 JSON 物件',
+
+  // Common
+  'common.missingSessionId': '缺少 sessionId',
+
+  // Auth routes
+  'auth.google.errorPrefix': 'Google 官方認證發生錯誤: {message}',
+  'auth.google.stateInvalid': 'OAuth state 驗證失敗或已逾時，請重新登入。',
+  'auth.google.missingClientSecret': 'Google OAuth 缺少 clientSecret 設定，無法完成授權碼交換。',
+  'auth.google.tokenExchangeFailed': 'Google OAuth Token 交換失敗，請重新登入。',
+  'auth.google.missingAccessToken': 'Google OAuth 未回傳有效的 access_token。',
+  'auth.google.networkError': '無法連線至 Google OAuth 服務，請稍後再試。',
+  'auth.google.missingCodeOrAccount': '缺少 Google 授權碼 (code) 或帳號資訊，請重新登入。',
+  'auth.google.missingEmail': '無法取得 Google 帳號 Email，請確認授權範圍後重新登入。',
+  'auth.anthropic.missingCode': '缺少授權碼',
+  'auth.anthropic.invalidState': '登入階段已逾時或 state 不符，請重新點「使用 Claude 登入」。',
+
+  // OAuth pages & helpers
+  'oauth.google.redirectTitle': '正在導向 Google 官方登入頁面...',
+  'oauth.google.redirectHeading': '正在開啟 Google 官方登入頁面',
+  'oauth.google.redirectBody': '系統正在為您導向 Google 帳號授權頁面（accounts.google.com）以選擇登入帳號...',
+  'oauth.google.redirectLink': '若未自動跳轉，請點此前往',
+  'oauth.google.callbackTitle': 'Google 認證完成',
+  'oauth.google.callbackHeading': 'Google 官方帳號認證成功！',
+  'oauth.google.callbackNote': '憑證已加密儲存，視窗將自動關閉並同步至 Harni...',
+
+  'oauth.anthropic.tokenExchangeFailed': 'Anthropic 權杖交換失敗 ({status})：{detail}',
+  'oauth.anthropic.tokenRefreshFailed': 'Anthropic 權杖更新失敗 ({status})：{detail}',
+  'oauth.anthropic.modelSonnet45Desc': 'Claude 訂閱 - 最新旗艦編程模型 (預設)',
+  'oauth.anthropic.modelOpus41Desc': 'Claude 訂閱 - 最強推理 (Max 方案)',
+  'oauth.anthropic.modelSonnet37Desc': 'Claude 訂閱 - 上一代主力',
+  'oauth.anthropic.modelHaiku35Desc': 'Claude 訂閱 - 高速輕量',
+
+  'oauth.openai.pageTitle': 'OpenAI 登入',
+  'oauth.openai.successHeading': 'OpenAI 登入完成',
+  'oauth.openai.failureHeading': 'OpenAI 登入失敗',
+  'oauth.openai.closeWindowHint': '現在可以關閉此視窗。',
+  'oauth.openai.stateMismatch': 'OAuth state 不符，請重新登入。',
+  'oauth.openai.missingAuthCode': '未收到授權碼。',
+  'oauth.openai.connectedMessage': '已連結 ChatGPT 訂閱帳號。',
+  'oauth.openai.tokenExchangeFailed': 'Token 交換失敗 ({status})',
+  'oauth.openai.sessionExpired': 'OpenAI 登入已過期，請重新登入。',
+  'oauth.openai.modelsFetchFailed': 'OpenAI 模型清單讀取失敗 ({status})',
+  'oauth.openai.noAvailableModels': '此 ChatGPT 帳號目前沒有可用的 Codex 模型。',
+  'oauth.openai.modelGpt56SolDesc': 'ChatGPT 訂閱 - Codex 模型',
+
+  // Checkpoint / Git routes
+  'checkpoint.missingBranchName': '缺少分支名稱',
+  'checkpoint.missingPathQuery': '缺少 path 查詢參數',
+  'checkpoint.missingFilePath': '缺少檔案路徑',
+
+  // Credentials routes
+  'credentials.providerRequired': '必須指定模型供應商 (provider)',
+
+  // DB routes
+  'db.sessionNotFound': '找不到對話階段',
+
+  // Models routes
+  'models.openaiSessionInvalid': 'OpenAI 訂閱登入已失效，請重新登入。',
+
+  // Plugins routes
+  'plugins.invalidTogglePayload': '無效的外掛 ID 或啟用狀態',
+  'plugins.notFound': "找不到外掛 '{id}'",
+
+  // Swarm routes
+  'swarm.invalidMessageContent': '缺少或無效的訊息內容',
+  'swarm.invalidModelPayload': '成員名稱 (name) 與模型 (model) 必須為非空字串',
+  'swarm.invalidWorktreePayload': "無效的請求內容：需要 subagentId 與 action ('merge' | 'discard')",
+
+  // Memories routes
+  'memories.settingsAtLeastOneField': '至少須提供 learningMode、embedding 或 reflectionModel 其中一項',
+  'memories.invalidLearningMode': '無效的 learningMode，應為 manual、light 或 auto',
+  'memories.embeddingMustBeObject': 'embedding 必須為 JSON 物件',
+  'memories.embeddingEnabledBoolean': 'embedding.enabled 必須為布林值',
+  'memories.invalidEmbeddingProvider': '無效的 embedding.provider，應為 openai、ollama 或 custom',
+  'memories.embeddingBaseUrlString': 'embedding.baseURL 必須為字串',
+  'memories.embeddingBaseUrlRequired': '啟用 embedding 時，embedding.baseURL 不可為空',
+  'memories.embeddingBaseUrlInvalid': 'embedding.baseURL 必須為有效的 URL',
+  'memories.embeddingBaseUrlProtocol': 'embedding.baseURL 必須使用 http: 或 https: 通訊協定',
+  'memories.embeddingModelString': 'embedding.model 必須為字串',
+  'memories.embeddingModelRequired': '啟用 embedding 時，embedding.model 不可為空',
+  'memories.embeddingApiKeyString': 'embedding.apiKey 必須為字串',
+  'memories.reflectionModelObject': 'reflectionModel 必須為 JSON 物件',
+  'memories.reflectionProviderString': 'reflectionModel.provider 必須為字串',
+  'memories.reflectionModelString': 'reflectionModel.model 必須為字串',
+  'memories.reflectionAntigravityUnsupported':
+    'Antigravity ACP 供應商不支援直接反思推論，請選擇其他模型供應商',
+  'memories.reflectionModelRequired': '指定 provider 時，reflectionModel.model 不可為空',
+  'memories.serviceUnavailable': '記憶服務目前無法使用',
+  'memories.workspaceRootString': 'workspaceRoot 必須為字串',
+  'memories.invalidQueryScope': "無效的 scope '{scope}'，應為 global、workspace 或 all",
+  'memories.invalidCategoryWithVal':
+    "無效的 category '{category}'，應為 preference、fact、procedural、pitfall 或 decision",
+  'memories.titleRequired': 'title 為必填項目且必須為非空字串',
+  'memories.contentRequired': 'content 為必填項目且必須為非空字串',
+  'memories.invalidMutationScope': "無效的 scope，應為 'global' 或 'workspace'",
+  'memories.invalidCategory': '無效的 category，應為 preference、fact、procedural、pitfall 或 decision',
+  'memories.tagsArray': 'tags 必須為字串陣列',
+  'memories.relatedFilesArray': 'relatedFiles 必須為字串陣列',
+  'memories.pinnedBoolean': 'pinned 必須為布林值',
+  'memories.confidenceRange': 'confidence 必須為介於 0 與 1 之間的有限數值',
+  'memories.triggerConditionString': 'triggerCondition 必須為字串',
+  'memories.idRequired': '必須提供記憶 ID',
+  'memories.titleNonEmpty': 'title 必須為非空字串',
+  'memories.contentNonEmpty': 'content 必須為非空字串',
+  'memories.triggerConditionStringOrNull': 'triggerCondition 必須為字串或 null',
+  'memories.notFound': '找不到指定的記憶項目',
+  'memories.invalidPromoteTarget': "無效的 target，應為 'harnirules' 或 'skill'",
+
+  // Workspace routes
+  'workspace.browseDialogPrompt': '請選擇專案工作目錄',
+
+  // WebSocket errors
+  'ws.terminalUnauthorized': "無權限存取終端機 '{terminalId}'",
+  'ws.terminalNotSubscribed': "此用戶端尚未訂閱終端機 '{terminalId}'",
+  'ws.invalidMessage': '無法處理訊息：{error}',
+  'ws.workspaceOutsideAllowedRoots':
+    "路徑存取遭拒：workspaceRoot '{workspaceRoot}' 超出允許的工作目錄範圍",
+  'ws.missingSessionIdForCompact': 'session:compact 缺少 sessionId',
+  'ws.workspaceDirNotFound': '工作目錄不存在：{path}',
+  'ws.workspaceSetFailed': '無法設定工作目錄：{error}',
+  'ws.swarmPostMissingFields': '缺少 sessionId 或訊息內容',
+  'ws.swarmModelMissingFields': '缺少 sessionId、成員名稱或模型',
+  'ws.swarmWorktreeInvalidPayload': '無效的 swarm:worktree 請求內容',
+  'ws.swarmPlanMissingFields': '缺少 sessionId 或計畫內容',
+  'ws.terminalAlreadyOwned': "終端機 '{terminalId}' 已被其他用戶端使用",
+  'ws.invalidShellParam': '無效的 shell 參數',
+  'ws.invalidShellPath': "無效的 shell 路徑：'{shell}'",
+  'ws.shellNotAllowed': "Shell '{shell}' 不在允許的清單內",
+};

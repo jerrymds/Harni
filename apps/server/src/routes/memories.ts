@@ -14,6 +14,7 @@ import type { Router } from './router.js';
 import { readJsonBody, sendJsonError, sendJsonResponse } from '../utils/http.js';
 import { resolveContextWorkspaceRoot } from '../utils/workspaceSecurity.js';
 import { createReflectionLlmCallerFromConfig } from '../services/reflectionLlmService.js';
+import { st } from '../i18n/index.js';
 
 const VALID_QUERY_SCOPES = new Set<string>(['global', 'workspace', 'all']);
 const VALID_MUTATION_SCOPES = new Set<string>(['global', 'workspace']);
@@ -58,7 +59,7 @@ function parseStringArrayField(value: unknown): string[] | null {
 export function registerMemoriesRoutes(router: Router): void {
   // Register all static subpaths BEFORE /api/memories/:id to avoid route shadowing.
   // GET /api/memories/settings
-  router.get('/api/memories/settings', ({ res, ctx }) => {
+  router.get('/api/memories/settings', ({ res, ctx, locale }) => {
     try {
       const response: MemorySettingsResponse = {
         learningMode: ctx.engine.getMemoryLearningMode(),
@@ -67,26 +68,26 @@ export function registerMemoriesRoutes(router: Router): void {
       };
       sendJsonResponse(res, 200, response);
     } catch (err: unknown) {
-      sendJsonError(res, err);
+      sendJsonError(res, err, 500, undefined, locale);
     }
   });
 
   // POST /api/memories/settings
-  router.post('/api/memories/settings', async ({ req, res, ctx }) => {
+  router.post('/api/memories/settings', async ({ req, res, ctx, locale }) => {
     try {
       let rawBody: unknown;
       try {
         rawBody = await readJsonBody(req, ctx.readBodyOpts);
       } catch (err: unknown) {
         if (err instanceof SyntaxError) {
-          sendJsonResponse(res, 400, { error: 'Invalid JSON request body' });
+          sendJsonResponse(res, 400, { error: st(locale, 'http.invalidJsonBody') });
           return;
         }
         throw err;
       }
 
       if (!isPlainRecord(rawBody)) {
-        sendJsonResponse(res, 400, { error: 'Request body must be a JSON object' });
+        sendJsonResponse(res, 400, { error: st(locale, 'http.bodyMustBeJsonObject') });
         return;
       }
 
@@ -95,7 +96,7 @@ export function registerMemoriesRoutes(router: Router): void {
       const hasReflectionModel = rawBody.reflectionModel !== undefined;
       if (!hasLearningMode && !hasEmbedding && !hasReflectionModel) {
         sendJsonResponse(res, 400, {
-          error: 'At least one of learningMode, embedding, or reflectionModel must be provided',
+          error: st(locale, 'memories.settingsAtLeastOneField'),
         });
         return;
       }
@@ -105,7 +106,7 @@ export function registerMemoriesRoutes(router: Router): void {
         const rawLearningMode = rawBody.learningMode;
         if (typeof rawLearningMode !== 'string' || !VALID_LEARNING_MODES.has(rawLearningMode)) {
           sendJsonResponse(res, 400, {
-            error: 'Invalid learningMode. Expected one of: manual, light, auto',
+            error: st(locale, 'memories.invalidLearningMode'),
           });
           return;
         }
@@ -125,12 +126,12 @@ export function registerMemoriesRoutes(router: Router): void {
       if (hasEmbedding) {
         const rawEmbedding = rawBody.embedding;
         if (!isPlainRecord(rawEmbedding)) {
-          sendJsonResponse(res, 400, { error: 'embedding must be a JSON object' });
+          sendJsonResponse(res, 400, { error: st(locale, 'memories.embeddingMustBeObject') });
           return;
         }
 
         if (typeof rawEmbedding.enabled !== 'boolean') {
-          sendJsonResponse(res, 400, { error: 'embedding.enabled must be a boolean' });
+          sendJsonResponse(res, 400, { error: st(locale, 'memories.embeddingEnabledBoolean') });
           return;
         }
 
@@ -139,19 +140,19 @@ export function registerMemoriesRoutes(router: Router): void {
           !VALID_EMBEDDING_PROVIDERS.has(rawEmbedding.provider)
         ) {
           sendJsonResponse(res, 400, {
-            error: 'Invalid embedding.provider. Expected one of: openai, ollama, custom',
+            error: st(locale, 'memories.invalidEmbeddingProvider'),
           });
           return;
         }
 
         if (typeof rawEmbedding.baseURL !== 'string') {
-          sendJsonResponse(res, 400, { error: 'embedding.baseURL must be a string' });
+          sendJsonResponse(res, 400, { error: st(locale, 'memories.embeddingBaseUrlString') });
           return;
         }
         const trimmedBaseURL = rawEmbedding.baseURL.trim();
         if (rawEmbedding.enabled && !trimmedBaseURL) {
           sendJsonResponse(res, 400, {
-            error: 'embedding.baseURL must be non-empty when embedding is enabled',
+            error: st(locale, 'memories.embeddingBaseUrlRequired'),
           });
           return;
         }
@@ -160,31 +161,31 @@ export function registerMemoriesRoutes(router: Router): void {
           try {
             parsedUrl = new URL(trimmedBaseURL);
           } catch {
-            sendJsonResponse(res, 400, { error: 'embedding.baseURL must be a valid URL' });
+            sendJsonResponse(res, 400, { error: st(locale, 'memories.embeddingBaseUrlInvalid') });
             return;
           }
           if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
             sendJsonResponse(res, 400, {
-              error: 'embedding.baseURL must use http: or https: protocol',
+              error: st(locale, 'memories.embeddingBaseUrlProtocol'),
             });
             return;
           }
         }
 
         if (typeof rawEmbedding.model !== 'string') {
-          sendJsonResponse(res, 400, { error: 'embedding.model must be a string' });
+          sendJsonResponse(res, 400, { error: st(locale, 'memories.embeddingModelString') });
           return;
         }
         const trimmedModel = rawEmbedding.model.trim();
         if (rawEmbedding.enabled && !trimmedModel) {
           sendJsonResponse(res, 400, {
-            error: 'embedding.model must be non-empty when embedding is enabled',
+            error: st(locale, 'memories.embeddingModelRequired'),
           });
           return;
         }
 
         if (rawEmbedding.apiKey !== undefined && typeof rawEmbedding.apiKey !== 'string') {
-          sendJsonResponse(res, 400, { error: 'embedding.apiKey must be a string' });
+          sendJsonResponse(res, 400, { error: st(locale, 'memories.embeddingApiKeyString') });
           return;
         }
 
@@ -201,15 +202,15 @@ export function registerMemoriesRoutes(router: Router): void {
       if (hasReflectionModel) {
         const rawReflection = rawBody.reflectionModel;
         if (!isPlainRecord(rawReflection)) {
-          sendJsonResponse(res, 400, { error: 'reflectionModel must be a JSON object' });
+          sendJsonResponse(res, 400, { error: st(locale, 'memories.reflectionModelObject') });
           return;
         }
         if (rawReflection.provider !== undefined && typeof rawReflection.provider !== 'string') {
-          sendJsonResponse(res, 400, { error: 'reflectionModel.provider must be a string' });
+          sendJsonResponse(res, 400, { error: st(locale, 'memories.reflectionProviderString') });
           return;
         }
         if (rawReflection.model !== undefined && typeof rawReflection.model !== 'string') {
-          sendJsonResponse(res, 400, { error: 'reflectionModel.model must be a string' });
+          sendJsonResponse(res, 400, { error: st(locale, 'memories.reflectionModelString') });
           return;
         }
 
@@ -219,14 +220,13 @@ export function registerMemoriesRoutes(router: Router): void {
 
         if (provider === 'antigravity') {
           sendJsonResponse(res, 400, {
-            error:
-              'Antigravity ACP provider does not support direct reflection; please choose another provider',
+            error: st(locale, 'memories.reflectionAntigravityUnsupported'),
           });
           return;
         }
         if (provider && !model) {
           sendJsonResponse(res, 400, {
-            error: 'reflectionModel.model must be non-empty when provider is specified',
+            error: st(locale, 'memories.reflectionModelRequired'),
           });
           return;
         }
@@ -298,15 +298,15 @@ export function registerMemoriesRoutes(router: Router): void {
         reflectionModel: ctx.engine.getMemoryReflectionConfig(),
       });
     } catch (err: unknown) {
-      sendJsonError(res, err);
+      sendJsonError(res, err, 500, undefined, locale);
     }
   });
 
   // GET /api/memories/episodes
-  router.get('/api/memories/episodes', ({ res, url, ctx }) => {
+  router.get('/api/memories/episodes', ({ res, url, ctx, locale }) => {
     try {
       if (!ctx.engine.getMemoryService()) {
-        sendJsonResponse(res, 503, { error: 'Memory service is not available' });
+        sendJsonResponse(res, 503, { error: st(locale, 'memories.serviceUnavailable') });
         return;
       }
 
@@ -325,15 +325,15 @@ export function registerMemoriesRoutes(router: Router): void {
 
       sendJsonResponse(res, 200, { episodes });
     } catch (err: unknown) {
-      sendJsonError(res, err);
+      sendJsonError(res, err, 500, undefined, locale);
     }
   });
 
   // POST /api/memories/check-staleness
-  router.post('/api/memories/check-staleness', async ({ req, res, ctx }) => {
+  router.post('/api/memories/check-staleness', async ({ req, res, ctx, locale }) => {
     try {
       if (!ctx.engine.getMemoryService()) {
-        sendJsonResponse(res, 503, { error: 'Memory service is not available' });
+        sendJsonResponse(res, 503, { error: st(locale, 'memories.serviceUnavailable') });
         return;
       }
 
@@ -342,19 +342,19 @@ export function registerMemoriesRoutes(router: Router): void {
         rawBody = await readJsonBody(req, ctx.readBodyOpts);
       } catch (err: unknown) {
         if (err instanceof SyntaxError) {
-          sendJsonResponse(res, 400, { error: 'Invalid JSON request body' });
+          sendJsonResponse(res, 400, { error: st(locale, 'http.invalidJsonBody') });
           return;
         }
         throw err;
       }
 
       if (!isPlainRecord(rawBody)) {
-        sendJsonResponse(res, 400, { error: 'Request body must be a JSON object' });
+        sendJsonResponse(res, 400, { error: st(locale, 'http.bodyMustBeJsonObject') });
         return;
       }
 
       if (rawBody.workspaceRoot !== undefined && typeof rawBody.workspaceRoot !== 'string') {
-        sendJsonResponse(res, 400, { error: 'workspaceRoot must be a string' });
+        sendJsonResponse(res, 400, { error: st(locale, 'memories.workspaceRootString') });
         return;
       }
 
@@ -366,15 +366,15 @@ export function registerMemoriesRoutes(router: Router): void {
       const report = await ctx.engine.checkMemoryStaleness(authorizedRoot);
       sendJsonResponse(res, 200, report);
     } catch (err: unknown) {
-      sendJsonError(res, err);
+      sendJsonError(res, err, 500, undefined, locale);
     }
   });
 
   // POST /api/memories/reindex-embeddings
-  router.post('/api/memories/reindex-embeddings', async ({ req, res, ctx }) => {
+  router.post('/api/memories/reindex-embeddings', async ({ req, res, ctx, locale }) => {
     try {
       if (!ctx.engine.getMemoryService()) {
-        sendJsonResponse(res, 503, { error: 'Memory service is not available' });
+        sendJsonResponse(res, 503, { error: st(locale, 'memories.serviceUnavailable') });
         return;
       }
 
@@ -383,19 +383,19 @@ export function registerMemoriesRoutes(router: Router): void {
         rawBody = await readJsonBody(req, ctx.readBodyOpts);
       } catch (err: unknown) {
         if (err instanceof SyntaxError) {
-          sendJsonResponse(res, 400, { error: 'Invalid JSON request body' });
+          sendJsonResponse(res, 400, { error: st(locale, 'http.invalidJsonBody') });
           return;
         }
         throw err;
       }
 
       if (!isPlainRecord(rawBody)) {
-        sendJsonResponse(res, 400, { error: 'Request body must be a JSON object' });
+        sendJsonResponse(res, 400, { error: st(locale, 'http.bodyMustBeJsonObject') });
         return;
       }
 
       if (rawBody.workspaceRoot !== undefined && typeof rawBody.workspaceRoot !== 'string') {
-        sendJsonResponse(res, 400, { error: 'workspaceRoot must be a string' });
+        sendJsonResponse(res, 400, { error: st(locale, 'memories.workspaceRootString') });
         return;
       }
 
@@ -407,16 +407,16 @@ export function registerMemoriesRoutes(router: Router): void {
       const result = await ctx.engine.reindexMemoryEmbeddings(authorizedRoot);
       sendJsonResponse(res, 200, result);
     } catch (err: unknown) {
-      sendJsonError(res, err);
+      sendJsonError(res, err, 500, undefined, locale);
     }
   });
 
   // GET /api/memories
-  router.get('/api/memories', async ({ res, url, ctx }) => {
+  router.get('/api/memories', async ({ res, url, ctx, locale }) => {
     try {
       const memoryService = ctx.engine.getMemoryService();
       if (!memoryService) {
-        sendJsonResponse(res, 503, { error: 'Memory service is not available' });
+        sendJsonResponse(res, 503, { error: st(locale, 'memories.serviceUnavailable') });
         return;
       }
 
@@ -430,7 +430,7 @@ export function registerMemoriesRoutes(router: Router): void {
       if (rawScope) {
         if (!VALID_QUERY_SCOPES.has(rawScope)) {
           sendJsonResponse(res, 400, {
-            error: `Invalid scope '${rawScope}'. Expected one of: global, workspace, all`,
+            error: st(locale, 'memories.invalidQueryScope', { scope: rawScope }),
           });
           return;
         }
@@ -441,7 +441,7 @@ export function registerMemoriesRoutes(router: Router): void {
       if (rawCategory) {
         if (!VALID_CATEGORIES.has(rawCategory)) {
           sendJsonResponse(res, 400, {
-            error: `Invalid category '${rawCategory}'. Expected one of: preference, fact, procedural, pitfall, decision`,
+            error: st(locale, 'memories.invalidCategoryWithVal', { category: rawCategory }),
           });
           return;
         }
@@ -466,16 +466,16 @@ export function registerMemoriesRoutes(router: Router): void {
 
       sendJsonResponse(res, 200, result);
     } catch (err: unknown) {
-      sendJsonError(res, err);
+      sendJsonError(res, err, 500, undefined, locale);
     }
   });
 
   // POST /api/memories
-  router.post('/api/memories', async ({ req, res, ctx }) => {
+  router.post('/api/memories', async ({ req, res, ctx, locale }) => {
     try {
       const memoryService = ctx.engine.getMemoryService();
       if (!memoryService) {
-        sendJsonResponse(res, 503, { error: 'Memory service is not available' });
+        sendJsonResponse(res, 503, { error: st(locale, 'memories.serviceUnavailable') });
         return;
       }
 
@@ -484,14 +484,14 @@ export function registerMemoriesRoutes(router: Router): void {
         rawBody = await readJsonBody(req, ctx.readBodyOpts);
       } catch (err: unknown) {
         if (err instanceof SyntaxError) {
-          sendJsonResponse(res, 400, { error: 'Invalid JSON request body' });
+          sendJsonResponse(res, 400, { error: st(locale, 'http.invalidJsonBody') });
           return;
         }
         throw err;
       }
 
       if (!isPlainRecord(rawBody)) {
-        sendJsonResponse(res, 400, { error: 'Request body must be a JSON object' });
+        sendJsonResponse(res, 400, { error: st(locale, 'http.bodyMustBeJsonObject') });
         return;
       }
 
@@ -509,12 +509,12 @@ export function registerMemoriesRoutes(router: Router): void {
       } = rawBody;
 
       if (typeof title !== 'string' || !title.trim()) {
-        sendJsonResponse(res, 400, { error: 'title is required and must be a non-empty string' });
+        sendJsonResponse(res, 400, { error: st(locale, 'memories.titleRequired') });
         return;
       }
 
       if (typeof content !== 'string' || !content.trim()) {
-        sendJsonResponse(res, 400, { error: 'content is required and must be a non-empty string' });
+        sendJsonResponse(res, 400, { error: st(locale, 'memories.contentRequired') });
         return;
       }
 
@@ -522,7 +522,7 @@ export function registerMemoriesRoutes(router: Router): void {
       if (rawScope !== undefined) {
         if (typeof rawScope !== 'string' || !VALID_MUTATION_SCOPES.has(rawScope)) {
           sendJsonResponse(res, 400, {
-            error: "Invalid scope. Expected 'global' or 'workspace'",
+            error: st(locale, 'memories.invalidMutationScope'),
           });
           return;
         }
@@ -533,8 +533,7 @@ export function registerMemoriesRoutes(router: Router): void {
       if (rawCategory !== undefined) {
         if (typeof rawCategory !== 'string' || !VALID_CATEGORIES.has(rawCategory)) {
           sendJsonResponse(res, 400, {
-            error:
-              'Invalid category. Expected one of: preference, fact, procedural, pitfall, decision',
+            error: st(locale, 'memories.invalidCategory'),
           });
           return;
         }
@@ -545,7 +544,7 @@ export function registerMemoriesRoutes(router: Router): void {
       if (tags !== undefined) {
         const cleaned = parseStringArrayField(tags);
         if (cleaned === null) {
-          sendJsonResponse(res, 400, { error: 'tags must be an array of strings' });
+          sendJsonResponse(res, 400, { error: st(locale, 'memories.tagsArray') });
           return;
         }
         parsedTags = cleaned;
@@ -555,14 +554,14 @@ export function registerMemoriesRoutes(router: Router): void {
       if (relatedFiles !== undefined) {
         const cleaned = parseStringArrayField(relatedFiles);
         if (cleaned === null) {
-          sendJsonResponse(res, 400, { error: 'relatedFiles must be an array of strings' });
+          sendJsonResponse(res, 400, { error: st(locale, 'memories.relatedFilesArray') });
           return;
         }
         parsedRelatedFiles = cleaned;
       }
 
       if (pinned !== undefined && typeof pinned !== 'boolean') {
-        sendJsonResponse(res, 400, { error: 'pinned must be a boolean' });
+        sendJsonResponse(res, 400, { error: st(locale, 'memories.pinnedBoolean') });
         return;
       }
 
@@ -571,7 +570,7 @@ export function registerMemoriesRoutes(router: Router): void {
         (typeof confidence !== 'number' || !Number.isFinite(confidence) || confidence < 0 || confidence > 1)
       ) {
         sendJsonResponse(res, 400, {
-          error: 'confidence must be a finite number between 0 and 1',
+          error: st(locale, 'memories.confidenceRange'),
         });
         return;
       }
@@ -581,12 +580,12 @@ export function registerMemoriesRoutes(router: Router): void {
         triggerCondition !== null &&
         typeof triggerCondition !== 'string'
       ) {
-        sendJsonResponse(res, 400, { error: 'triggerCondition must be a string' });
+        sendJsonResponse(res, 400, { error: st(locale, 'memories.triggerConditionString') });
         return;
       }
 
       if (rawWorkspaceRoot !== undefined && typeof rawWorkspaceRoot !== 'string') {
-        sendJsonResponse(res, 400, { error: 'workspaceRoot must be a string' });
+        sendJsonResponse(res, 400, { error: st(locale, 'memories.workspaceRootString') });
         return;
       }
 
@@ -618,22 +617,22 @@ export function registerMemoriesRoutes(router: Router): void {
       const memory = memoryService.saveMemory(input);
       sendJsonResponse(res, 201, { memory });
     } catch (err: unknown) {
-      sendJsonError(res, err);
+      sendJsonError(res, err, 500, undefined, locale);
     }
   });
 
   // PATCH /api/memories/:id
-  router.patch('/api/memories/:id', async ({ req, res, params, ctx }) => {
+  router.patch('/api/memories/:id', async ({ req, res, params, ctx, locale }) => {
     try {
       const memoryService = ctx.engine.getMemoryService();
       if (!memoryService) {
-        sendJsonResponse(res, 503, { error: 'Memory service is not available' });
+        sendJsonResponse(res, 503, { error: st(locale, 'memories.serviceUnavailable') });
         return;
       }
 
       const id = params.id?.trim();
       if (!id) {
-        sendJsonResponse(res, 400, { error: 'Memory id is required' });
+        sendJsonResponse(res, 400, { error: st(locale, 'memories.idRequired') });
         return;
       }
 
@@ -642,14 +641,14 @@ export function registerMemoriesRoutes(router: Router): void {
         rawBody = await readJsonBody(req, ctx.readBodyOpts);
       } catch (err: unknown) {
         if (err instanceof SyntaxError) {
-          sendJsonResponse(res, 400, { error: 'Invalid JSON request body' });
+          sendJsonResponse(res, 400, { error: st(locale, 'http.invalidJsonBody') });
           return;
         }
         throw err;
       }
 
       if (!isPlainRecord(rawBody)) {
-        sendJsonResponse(res, 400, { error: 'Request body must be a JSON object' });
+        sendJsonResponse(res, 400, { error: st(locale, 'http.bodyMustBeJsonObject') });
         return;
       }
 
@@ -658,7 +657,7 @@ export function registerMemoriesRoutes(router: Router): void {
       if (rawBody.scope !== undefined) {
         if (typeof rawBody.scope !== 'string' || !VALID_MUTATION_SCOPES.has(rawBody.scope)) {
           sendJsonResponse(res, 400, {
-            error: "Invalid scope. Expected 'global' or 'workspace'",
+            error: st(locale, 'memories.invalidMutationScope'),
           });
           return;
         }
@@ -668,8 +667,7 @@ export function registerMemoriesRoutes(router: Router): void {
       if (rawBody.category !== undefined) {
         if (typeof rawBody.category !== 'string' || !VALID_CATEGORIES.has(rawBody.category)) {
           sendJsonResponse(res, 400, {
-            error:
-              'Invalid category. Expected one of: preference, fact, procedural, pitfall, decision',
+            error: st(locale, 'memories.invalidCategory'),
           });
           return;
         }
@@ -678,7 +676,7 @@ export function registerMemoriesRoutes(router: Router): void {
 
       if (rawBody.title !== undefined) {
         if (typeof rawBody.title !== 'string' || !rawBody.title.trim()) {
-          sendJsonResponse(res, 400, { error: 'title must be a non-empty string' });
+          sendJsonResponse(res, 400, { error: st(locale, 'memories.titleNonEmpty') });
           return;
         }
         patch.title = rawBody.title.trim();
@@ -686,7 +684,7 @@ export function registerMemoriesRoutes(router: Router): void {
 
       if (rawBody.content !== undefined) {
         if (typeof rawBody.content !== 'string' || !rawBody.content.trim()) {
-          sendJsonResponse(res, 400, { error: 'content must be a non-empty string' });
+          sendJsonResponse(res, 400, { error: st(locale, 'memories.contentNonEmpty') });
           return;
         }
         patch.content = rawBody.content;
@@ -698,7 +696,7 @@ export function registerMemoriesRoutes(router: Router): void {
         } else if (typeof rawBody.triggerCondition === 'string') {
           patch.triggerCondition = rawBody.triggerCondition.trim() || null;
         } else {
-          sendJsonResponse(res, 400, { error: 'triggerCondition must be a string or null' });
+          sendJsonResponse(res, 400, { error: st(locale, 'memories.triggerConditionStringOrNull') });
           return;
         }
       }
@@ -706,7 +704,7 @@ export function registerMemoriesRoutes(router: Router): void {
       if (rawBody.tags !== undefined) {
         const cleaned = parseStringArrayField(rawBody.tags);
         if (cleaned === null) {
-          sendJsonResponse(res, 400, { error: 'tags must be an array of strings' });
+          sendJsonResponse(res, 400, { error: st(locale, 'memories.tagsArray') });
           return;
         }
         patch.tags = cleaned;
@@ -715,7 +713,7 @@ export function registerMemoriesRoutes(router: Router): void {
       if (rawBody.relatedFiles !== undefined) {
         const cleaned = parseStringArrayField(rawBody.relatedFiles);
         if (cleaned === null) {
-          sendJsonResponse(res, 400, { error: 'relatedFiles must be an array of strings' });
+          sendJsonResponse(res, 400, { error: st(locale, 'memories.relatedFilesArray') });
           return;
         }
         patch.relatedFiles = cleaned;
@@ -723,7 +721,7 @@ export function registerMemoriesRoutes(router: Router): void {
 
       if (rawBody.pinned !== undefined) {
         if (typeof rawBody.pinned !== 'boolean') {
-          sendJsonResponse(res, 400, { error: 'pinned must be a boolean' });
+          sendJsonResponse(res, 400, { error: st(locale, 'memories.pinnedBoolean') });
           return;
         }
         patch.pinned = rawBody.pinned;
@@ -737,7 +735,7 @@ export function registerMemoriesRoutes(router: Router): void {
           rawBody.confidence > 1
         ) {
           sendJsonResponse(res, 400, {
-            error: 'confidence must be a finite number between 0 and 1',
+            error: st(locale, 'memories.confidenceRange'),
           });
           return;
         }
@@ -746,7 +744,7 @@ export function registerMemoriesRoutes(router: Router): void {
 
       const existing = memoryService.getMemory(id);
       if (!existing) {
-        sendJsonResponse(res, 404, { error: 'Memory not found' });
+        sendJsonResponse(res, 404, { error: st(locale, 'memories.notFound') });
         return;
       }
 
@@ -758,7 +756,7 @@ export function registerMemoriesRoutes(router: Router): void {
 
       if (rawBody.workspaceRoot !== undefined) {
         if (typeof rawBody.workspaceRoot !== 'string') {
-          sendJsonResponse(res, 400, { error: 'workspaceRoot must be a string' });
+          sendJsonResponse(res, 400, { error: st(locale, 'memories.workspaceRootString') });
           return;
         }
         if (effectiveScope === 'workspace') {
@@ -771,34 +769,34 @@ export function registerMemoriesRoutes(router: Router): void {
 
       const memory = memoryService.updateMemory(id, patch);
       if (!memory) {
-        sendJsonResponse(res, 404, { error: 'Memory not found' });
+        sendJsonResponse(res, 404, { error: st(locale, 'memories.notFound') });
         return;
       }
 
       sendJsonResponse(res, 200, { memory });
     } catch (err: unknown) {
-      sendJsonError(res, err);
+      sendJsonError(res, err, 500, undefined, locale);
     }
   });
 
   // DELETE /api/memories/:id
-  router.delete('/api/memories/:id', ({ res, params, ctx }) => {
+  router.delete('/api/memories/:id', ({ res, params, ctx, locale }) => {
     try {
       const memoryService = ctx.engine.getMemoryService();
       if (!memoryService) {
-        sendJsonResponse(res, 503, { error: 'Memory service is not available' });
+        sendJsonResponse(res, 503, { error: st(locale, 'memories.serviceUnavailable') });
         return;
       }
 
       const id = params.id?.trim();
       if (!id) {
-        sendJsonResponse(res, 400, { error: 'Memory id is required' });
+        sendJsonResponse(res, 400, { error: st(locale, 'memories.idRequired') });
         return;
       }
 
       const existing = memoryService.getMemory(id);
       if (!existing) {
-        sendJsonResponse(res, 404, { error: 'Memory not found' });
+        sendJsonResponse(res, 404, { error: st(locale, 'memories.notFound') });
         return;
       }
 
@@ -808,28 +806,28 @@ export function registerMemoriesRoutes(router: Router): void {
 
       const deleted = memoryService.deleteMemory(id);
       if (!deleted) {
-        sendJsonResponse(res, 404, { error: 'Memory not found' });
+        sendJsonResponse(res, 404, { error: st(locale, 'memories.notFound') });
         return;
       }
 
       sendJsonResponse(res, 200, { success: true, id });
     } catch (err: unknown) {
-      sendJsonError(res, err);
+      sendJsonError(res, err, 500, undefined, locale);
     }
   });
 
   // POST /api/memories/:id/verify
-  router.post('/api/memories/:id/verify', async ({ req, res, params, ctx }) => {
+  router.post('/api/memories/:id/verify', async ({ req, res, params, ctx, locale }) => {
     try {
       const memoryService = ctx.engine.getMemoryService();
       if (!memoryService) {
-        sendJsonResponse(res, 503, { error: 'Memory service is not available' });
+        sendJsonResponse(res, 503, { error: st(locale, 'memories.serviceUnavailable') });
         return;
       }
 
       const id = params.id?.trim();
       if (!id) {
-        sendJsonResponse(res, 400, { error: 'Memory id is required' });
+        sendJsonResponse(res, 400, { error: st(locale, 'memories.idRequired') });
         return;
       }
 
@@ -838,19 +836,19 @@ export function registerMemoriesRoutes(router: Router): void {
         rawBody = await readJsonBody(req, ctx.readBodyOpts);
       } catch (err: unknown) {
         if (err instanceof SyntaxError) {
-          sendJsonResponse(res, 400, { error: 'Invalid JSON request body' });
+          sendJsonResponse(res, 400, { error: st(locale, 'http.invalidJsonBody') });
           return;
         }
         throw err;
       }
 
       if (!isPlainRecord(rawBody)) {
-        sendJsonResponse(res, 400, { error: 'Request body must be a JSON object' });
+        sendJsonResponse(res, 400, { error: st(locale, 'http.bodyMustBeJsonObject') });
         return;
       }
 
       if (rawBody.workspaceRoot !== undefined && typeof rawBody.workspaceRoot !== 'string') {
-        sendJsonResponse(res, 400, { error: 'workspaceRoot must be a string' });
+        sendJsonResponse(res, 400, { error: st(locale, 'memories.workspaceRootString') });
         return;
       }
 
@@ -862,7 +860,7 @@ export function registerMemoriesRoutes(router: Router): void {
 
       const existing = memoryService.getMemory(id);
       if (!existing) {
-        sendJsonResponse(res, 404, { error: 'Memory not found' });
+        sendJsonResponse(res, 404, { error: st(locale, 'memories.notFound') });
         return;
       }
 
@@ -872,22 +870,22 @@ export function registerMemoriesRoutes(router: Router): void {
 
       const memory = await ctx.engine.verifyMemory(id, authorizedRoot);
       if (!memory) {
-        sendJsonResponse(res, 404, { error: 'Memory not found' });
+        sendJsonResponse(res, 404, { error: st(locale, 'memories.notFound') });
         return;
       }
 
       sendJsonResponse(res, 200, { memory });
     } catch (err: unknown) {
-      sendJsonError(res, err);
+      sendJsonError(res, err, 500, undefined, locale);
     }
   });
 
   // POST /api/memories/:id/promote
-  router.post('/api/memories/:id/promote', async ({ req, res, params, ctx }) => {
+  router.post('/api/memories/:id/promote', async ({ req, res, params, ctx, locale }) => {
     try {
       const id = params.id?.trim();
       if (!id) {
-        sendJsonResponse(res, 400, { error: 'Memory id is required' });
+        sendJsonResponse(res, 400, { error: st(locale, 'memories.idRequired') });
         return;
       }
 
@@ -896,28 +894,28 @@ export function registerMemoriesRoutes(router: Router): void {
         rawBody = await readJsonBody(req, ctx.readBodyOpts);
       } catch (err: unknown) {
         if (err instanceof SyntaxError) {
-          sendJsonResponse(res, 400, { error: 'Invalid JSON request body' });
+          sendJsonResponse(res, 400, { error: st(locale, 'http.invalidJsonBody') });
           return;
         }
         throw err;
       }
 
       if (!isPlainRecord(rawBody)) {
-        sendJsonResponse(res, 400, { error: 'Request body must be a JSON object' });
+        sendJsonResponse(res, 400, { error: st(locale, 'http.bodyMustBeJsonObject') });
         return;
       }
 
       const rawTarget = rawBody.target;
       if (typeof rawTarget !== 'string' || !VALID_PROMOTE_TARGETS.has(rawTarget)) {
         sendJsonResponse(res, 400, {
-          error: "Invalid target. Expected 'harnirules' or 'skill'",
+          error: st(locale, 'memories.invalidPromoteTarget'),
         });
         return;
       }
       const target = rawTarget as MemoryPromoteTarget;
 
       if (rawBody.workspaceRoot !== undefined && typeof rawBody.workspaceRoot !== 'string') {
-        sendJsonResponse(res, 400, { error: 'workspaceRoot must be a string' });
+        sendJsonResponse(res, 400, { error: st(locale, 'memories.workspaceRootString') });
         return;
       }
 
@@ -929,13 +927,13 @@ export function registerMemoriesRoutes(router: Router): void {
 
       const memoryService = ctx.engine.getMemoryService();
       if (!memoryService) {
-        sendJsonResponse(res, 503, { error: 'Memory service is not available' });
+        sendJsonResponse(res, 503, { error: st(locale, 'memories.serviceUnavailable') });
         return;
       }
 
       const existing = memoryService.getMemory(id);
       if (!existing) {
-        sendJsonResponse(res, 404, { error: 'Memory not found' });
+        sendJsonResponse(res, 404, { error: st(locale, 'memories.notFound') });
         return;
       }
 
@@ -946,7 +944,7 @@ export function registerMemoriesRoutes(router: Router): void {
       const result = await ctx.engine.promoteMemory(id, target, authorizedRoot);
       sendJsonResponse(res, 200, result);
     } catch (err: unknown) {
-      sendJsonError(res, err);
+      sendJsonError(res, err, 500, undefined, locale);
     }
   });
 }

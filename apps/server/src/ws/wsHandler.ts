@@ -3,12 +3,16 @@ import * as fsSync from 'node:fs';
 import * as path from 'node:path';
 import { type AgentCoreEngine, composeAntigravityModel, isPathWithinRoot } from '@harni/agent-core';
 import {
+  isSupportedLocale,
   normalizeAgentMode,
+  normalizeLocale,
+  type AppLocale,
   type ClientMessage,
   type ServerMessage,
   type ServerToClientEvents,
   type SubagentModelTier,
 } from '@harni/types';
+import { st } from '../i18n/index.js';
 import type { FSService } from '../services/fsService.js';
 import type { PTYService } from '../services/ptyService.js';
 import type { DBService } from '../services/dbService.js';
@@ -70,6 +74,7 @@ function sanitizeModelTierMap(
 export class WebSocketHandler {
   private static loggedLegacyDirectModeWarning = false;
   private clients = new Set<WebSocket>();
+  private clientLocales = new Map<WebSocket, AppLocale>();
   private clientWorkspaceRoots = new Map<WebSocket, string>();
   private sessionWorkspaceRoots = new Map<string, string>();
   private sessionSubscribers = new Map<string, Set<WebSocket>>();
@@ -162,7 +167,7 @@ export class WebSocketHandler {
       }
       this.send(ws, 'error', {
         code: 'TERMINAL_ACCESS_DENIED',
-        message: `Not authorized to access terminal '${terminalId}'`,
+        message: st(this.getClientLocale(ws), 'ws.terminalUnauthorized', { terminalId }),
       });
       return false;
     }
@@ -172,13 +177,23 @@ export class WebSocketHandler {
     }
     this.send(ws, 'error', {
       code: 'TERMINAL_ACCESS_DENIED',
-      message: `Terminal '${terminalId}' is not subscribed by this client`,
+      message: st(this.getClientLocale(ws), 'ws.terminalNotSubscribed', { terminalId }),
     });
     return false;
   }
 
+  private getClientLocale(ws: WebSocket): AppLocale {
+    const existing = this.clientLocales.get(ws);
+    if (existing) {
+      return existing;
+    }
+    const dbLocale = this.dbService?.getSetting('locale');
+    return isSupportedLocale(dbLocale) ? dbLocale : 'en';
+  }
+
   private removeClient(ws: WebSocket): void {
     this.clients.delete(ws);
+    this.clientLocales.delete(ws);
     this.clientWorkspaceRoots.delete(ws);
 
     const clientSubs = this.clientSubscriptions.get(ws);
@@ -226,7 +241,7 @@ export class WebSocketHandler {
         const errorMsg = err instanceof Error ? err.message : String(err);
         this.send(ws, 'error', {
           code: 'INVALID_MESSAGE',
-          message: `Failed to process message: ${errorMsg}`,
+          message: st(this.getClientLocale(ws), 'ws.invalidMessage', { error: errorMsg }),
         });
       }
     });
@@ -266,7 +281,9 @@ export class WebSocketHandler {
     const allowedRoots = this.getAllowedWorkspaceRoots(ws);
     if (!allowedRoots.some((allowed) => isPathWithinRoot(resolved, allowed))) {
       throw new Error(
-        `Path traversal denied: workspaceRoot '${requestedRoot}' is outside allowed workspace roots`,
+        st(this.getClientLocale(ws), 'ws.workspaceOutsideAllowedRoots', {
+          workspaceRoot: requestedRoot,
+        }),
       );
     }
     return resolved;
@@ -332,13 +349,22 @@ export class WebSocketHandler {
         break;
       }
 
+      case 'locale:set': {
+        const rawLocale = msg.payload?.locale;
+        if (typeof rawLocale === 'string' && rawLocale.trim()) {
+          const normalized = normalizeLocale(rawLocale);
+          this.clientLocales.set(ws, normalized);
+        }
+        break;
+      }
+
       case 'session:compact': {
         const sessionId = msg.payload?.sessionId;
         const history = msg.payload?.history;
         if (!sessionId) {
           this.send(ws, 'error', {
             code: 'COMPACT_ERROR',
-            message: 'Missing sessionId for session:compact',
+            message: st(this.getClientLocale(ws), 'ws.missingSessionIdForCompact'),
           });
           break;
         }
@@ -367,7 +393,9 @@ export class WebSocketHandler {
               configuredAllowedRoots: this.configuredAllowedRoots,
             });
             if (!fsSync.existsSync(resolvedPath) || !fsSync.statSync(resolvedPath).isDirectory()) {
-              throw new Error(`Workspace directory does not exist: ${targetPath}`);
+              throw new Error(
+                st(this.getClientLocale(ws), 'ws.workspaceDirNotFound', { path: targetPath }),
+              );
             }
 
             const info = await this.fsService.getWorkspaceInfo(resolvedPath);
@@ -385,7 +413,7 @@ export class WebSocketHandler {
             console.error('[WS] Failed to switch workspace directory:', errorMsg);
             this.send(ws, 'error', {
               code: 'WORKSPACE_SET_ERROR',
-              message: `Failed to set workspace directory: ${errorMsg}`,
+              message: st(this.getClientLocale(ws), 'ws.workspaceSetFailed', { error: errorMsg }),
             });
           }
         }
@@ -416,7 +444,16 @@ export class WebSocketHandler {
           modelTierMap,
           strictOrchestration,
           contextWindow,
+          locale,
         } = msg.payload;
+
+        const effectiveLocale =
+          typeof locale === 'string' && locale.trim()
+            ? normalizeLocale(locale, this.getClientLocale(ws))
+            : this.getClientLocale(ws);
+        if (typeof locale === 'string' && locale.trim()) {
+          this.clientLocales.set(ws, effectiveLocale);
+        }
 
         if (sessionId) {
           this.subscribeSession(ws, sessionId);
@@ -507,12 +544,15 @@ export class WebSocketHandler {
 
         if (provider === 'openai' && !effectiveApiKey && this.dbService) {
           try {
-            const session = await OpenAIAuthPage.ensureSession(this.dbService);
+            const session = await OpenAIAuthPage.ensureSession(this.dbService, effectiveLocale);
             if (session) {
               effectiveApiKey = session.accessToken;
               openaiAccountId = session.accountId;
               openaiOAuth = true;
-              const subscriptionModels = await OpenAIAuthPage.fetchSubscriptionModels(session);
+              const subscriptionModels = await OpenAIAuthPage.fetchSubscriptionModels(
+                session,
+                effectiveLocale,
+              );
               if (!effectiveModel || !subscriptionModels.some((item) => item.id === effectiveModel)) {
                 effectiveModel = subscriptionModels[0]!.id;
                 console.log(`[WS] Selected OpenAI model is unavailable; using ${effectiveModel}.`);
@@ -572,6 +612,7 @@ export class WebSocketHandler {
             sessionId,
             attachments,
             mode: normalizeAgentMode(mode),
+            locale: effectiveLocale,
             provider,
             model: effectiveModel,
             apiKey: effectiveApiKey,
@@ -741,7 +782,7 @@ export class WebSocketHandler {
         if (!sessionId || typeof content !== 'string' || !content.trim()) {
           this.send(ws, 'error', {
             code: 'SWARM_POST_ERROR',
-            message: 'Missing sessionId or message content',
+            message: st(this.getClientLocale(ws), 'ws.swarmPostMissingFields'),
             sessionId,
           });
           break;
@@ -758,7 +799,7 @@ export class WebSocketHandler {
         if (!sessionId || !name || !model) {
           this.send(ws, 'error', {
             code: 'SWARM_MODEL_ERROR',
-            message: 'Missing sessionId, member name, or model',
+            message: st(this.getClientLocale(ws), 'ws.swarmModelMissingFields'),
             sessionId,
           });
           break;
@@ -793,7 +834,7 @@ export class WebSocketHandler {
         if (!sessionId || !subagentId || (action !== 'merge' && action !== 'discard')) {
           this.send(ws, 'error', {
             code: 'SWARM_WORKTREE_ERROR',
-            message: 'Invalid swarm:worktree payload',
+            message: st(this.getClientLocale(ws), 'ws.swarmWorktreeInvalidPayload'),
             sessionId,
           });
           break;
@@ -834,7 +875,7 @@ export class WebSocketHandler {
         if (!sessionId || !plan || typeof plan !== 'object') {
           this.send(ws, 'error', {
             code: 'SWARM_PLAN_ERROR',
-            message: 'Missing sessionId or plan payload',
+            message: st(this.getClientLocale(ws), 'ws.swarmPlanMissingFields'),
             sessionId,
           });
           break;
@@ -884,22 +925,28 @@ export class WebSocketHandler {
           const terminalId = ('terminalId' in msg.payload && msg.payload.terminalId) || `term_${Date.now()}`;
           const existingSubs = this.terminalSubscribers.get(terminalId);
           if (existingSubs && existingSubs.size > 0 && !existingSubs.has(ws)) {
-            throw new Error(`Terminal '${terminalId}' is already owned by another client`);
+            throw new Error(
+              st(this.getClientLocale(ws), 'ws.terminalAlreadyOwned', { terminalId }),
+            );
           }
 
           let validatedShell: string | undefined;
           if ('shell' in msg.payload && msg.payload.shell !== undefined) {
             if (typeof msg.payload.shell !== 'string') {
-              throw new Error('Invalid shell parameter');
+              throw new Error(st(this.getClientLocale(ws), 'ws.invalidShellParam'));
             }
             const trimmedShell = msg.payload.shell.trim();
             if (trimmedShell.length > 0) {
               if (trimmedShell.includes('\0')) {
-                throw new Error(`Invalid shell path: '${trimmedShell}'`);
+                throw new Error(
+                  st(this.getClientLocale(ws), 'ws.invalidShellPath', { shell: trimmedShell }),
+                );
               }
               const shellBase = path.win32.basename(trimmedShell).toLowerCase();
               if (!ALLOWED_SHELL_BASENAMES.has(shellBase)) {
-                throw new Error(`Shell '${trimmedShell}' is not in the allowed shell allowlist`);
+                throw new Error(
+                  st(this.getClientLocale(ws), 'ws.shellNotAllowed', { shell: trimmedShell }),
+                );
               }
               validatedShell = trimmedShell;
             }

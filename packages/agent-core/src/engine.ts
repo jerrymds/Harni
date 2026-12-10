@@ -33,6 +33,7 @@ import type {
   AgentMode,
   AgentStatus,
   AntigravityExecutionMode,
+  AppLocale,
   AutoTestConfig,
   ChatMessage,
   FileAttachment,
@@ -86,6 +87,7 @@ export interface AgentEngineConfig {
   workspaceRoot: string;
   defaultProvider?: LLMProviderType;
   defaultModel?: string;
+  locale?: AppLocale;
   apiKey?: string;
   baseURL?: string;
   customInstructions?: string;
@@ -156,6 +158,7 @@ interface SessionTask {
   worktreeBranch?: string;
   subagentsEnabled: boolean;
   strictOrchestration: boolean;
+  locale?: AppLocale;
   modelTierMap?: Partial<Record<SubagentModelTier, string>>;
   anthropicOAuth?: boolean;
   openaiOAuth?: boolean;
@@ -179,6 +182,7 @@ export class AgentCoreEngine extends EventEmitter {
   private workspaceRoot: string;
   private defaultProvider: LLMProviderType;
   private defaultModel?: string;
+  private defaultLocale?: AppLocale;
   private apiKey?: string;
   private baseURL?: string;
   private customInstructions?: string;
@@ -310,6 +314,7 @@ export class AgentCoreEngine extends EventEmitter {
     this.workspaceRoot = config.workspaceRoot;
     this.defaultProvider = config.defaultProvider ?? 'anthropic';
     this.defaultModel = config.defaultModel;
+    this.defaultLocale = config.locale;
     this.apiKey = config.apiKey;
     this.baseURL = config.baseURL;
     this.customInstructions = config.customInstructions;
@@ -361,6 +366,7 @@ export class AgentCoreEngine extends EventEmitter {
       mainWorkspaceRoot: config.workspaceRoot,
       defaultProvider: this.defaultProvider,
       defaultModel: this.defaultModel,
+      locale: this.defaultLocale,
       apiKey: this.apiKey,
       baseURL: this.baseURL,
       maxDepth: config.maxSubagentDepth ?? 2,
@@ -1668,6 +1674,7 @@ export class AgentCoreEngine extends EventEmitter {
     options: {
       sessionId?: string;
       mode?: AgentMode;
+      locale?: AppLocale;
       provider?: LLMProviderType;
       model?: string;
       apiKey?: string;
@@ -1770,6 +1777,7 @@ export class AgentCoreEngine extends EventEmitter {
         worktreeBranch: undefined,
         subagentsEnabled: effectiveSubagents,
         strictOrchestration: effectiveStrictOrchestration,
+        locale: options.locale ?? this.defaultLocale,
         modelTierMap: options.modelTierMap,
         anthropicOAuth: options.anthropicOAuth,
         openaiOAuth: options.openaiOAuth,
@@ -1840,6 +1848,11 @@ export class AgentCoreEngine extends EventEmitter {
       sessionTask.experienceSaved = false;
       sessionTask.subagentsEnabled = effectiveSubagents;
       sessionTask.strictOrchestration = effectiveStrictOrchestration;
+      if (options.locale !== undefined) {
+        sessionTask.locale = options.locale;
+      } else if (sessionTask.locale === undefined) {
+        sessionTask.locale = this.defaultLocale;
+      }
       sessionTask.modelTierMap = options.modelTierMap;
       sessionTask.anthropicOAuth = options.anthropicOAuth;
       sessionTask.openaiOAuth = options.openaiOAuth;
@@ -2159,6 +2172,7 @@ export class AgentCoreEngine extends EventEmitter {
       const systemPrompt = SystemPromptBuilder.build({
         workspaceRoot: sessionTask.workspaceRoot,
         mode: sessionTask.taskState.mode,
+        locale: sessionTask.locale,
         customInstructions: this.customInstructions,
         tools: allDefinitions,
         pluginSections,
@@ -2450,6 +2464,7 @@ export class AgentCoreEngine extends EventEmitter {
       depth: 0,
       provider: sessionTask.taskState.provider,
       model: sessionTask.taskState.model,
+      locale: sessionTask.locale,
       modelTierMap: sessionTask.modelTierMap,
       apiKey: provider.getApiKey() || this.apiKey,
       baseURL: provider.getBaseURL() || this.baseURL,

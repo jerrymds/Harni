@@ -11,6 +11,7 @@ import {
   type SubagentModelTier,
   type WorkspaceFolder,
 } from '@harni/types';
+import { getCurrentLocale, t } from '../i18n/index.js';
 
 const ACTIVE_TRANSIENT_STATUSES: ReadonlySet<AgentStatus> = new Set<AgentStatus>([
   'thinking',
@@ -106,6 +107,17 @@ export const getAuthHeaders = (existingHeaders?: HeadersInit): Record<string, st
     } else {
       Object.assign(headers, existingHeaders);
     }
+  }
+  const hasHeader = (name: string): boolean => {
+    const lower = name.toLowerCase();
+    return Object.keys(headers).some((k) => k.toLowerCase() === lower);
+  };
+  const currentLocale = getCurrentLocale();
+  if (!hasHeader('X-Harni-Locale')) {
+    headers['X-Harni-Locale'] = currentLocale;
+  }
+  if (!hasHeader('Accept-Language')) {
+    headers['Accept-Language'] = currentLocale;
   }
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
@@ -235,7 +247,7 @@ export function loadSavedFolders(): WorkspaceFolder[] {
         return parsed.map((f) => ({
           ...f,
           id: f.id || `folder_${Date.now()}`,
-          name: f.name || 'Project Folder',
+          name: f.name || t('notifications.defaults.projectFolderFallback'),
           createdAt: typeof f.createdAt === 'number' && !isNaN(f.createdAt) ? f.createdAt : Date.now(),
           isCollapsed: Boolean(f.isCollapsed),
         }));
@@ -247,7 +259,7 @@ export function loadSavedFolders(): WorkspaceFolder[] {
 
   const defaultFolder: WorkspaceFolder = {
     id: 'folder_default',
-    name: '預設工作目錄 (Default Project)',
+    name: t('notifications.defaults.defaultProjectFolder'),
     createdAt: Date.now(),
     isCollapsed: false,
   };
@@ -333,7 +345,7 @@ export function loadSavedSessions(
             ...s,
             id: s.id || `session_${Date.now()}_${Math.random()}`,
             folderId: s.folderId || defaultFolderId,
-            title: s.title || 'Conversation',
+            title: s.title || t('notifications.defaults.conversation'),
             createdAt: typeof s.createdAt === 'number' && !isNaN(s.createdAt) ? s.createdAt : Date.now(),
             updatedAt: typeof s.updatedAt === 'number' && !isNaN(s.updatedAt) ? s.updatedAt : Date.now(),
             messageCount: Array.isArray(s.messages) ? s.messages.length : (s.messageCount || 0),
@@ -379,7 +391,7 @@ export function loadSavedSessions(
   const defaultSession: ChatSession = {
     id: defaultId,
     folderId: defaultFolderId,
-    title: 'Current Task',
+    title: t('notifications.defaults.currentTask'),
     createdAt: Date.now(),
     updatedAt: Date.now(),
     messageCount: 0,

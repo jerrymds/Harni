@@ -12,6 +12,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import type { FileNode } from '@harni/types';
+import { useI18n } from '../../i18n/useI18n.js';
 import { useAgentStore } from '../../store/useAgentStore.js';
 
 interface TreeNodeProps {
@@ -115,6 +116,7 @@ const TreeNode: React.FC<TreeNodeProps> = memo(({ node, level }) => {
 TreeNode.displayName = 'TreeNode';
 
 export const FileTree: React.FC = () => {
+  const { t } = useI18n();
   const fileTree = useAgentStore((s) => s.fileTree);
   const ws = useAgentStore((s) => s.ws);
 
@@ -129,12 +131,13 @@ export const FileTree: React.FC = () => {
       <div className="flex h-8 items-center justify-between border-b border-ag-border px-3 bg-ag-panel text-[11px] font-semibold text-ag-textMuted tracking-wider uppercase shadow-soft">
         <div className="flex items-center space-x-1.5 text-ag-textPrimary">
           <FolderTree className="h-3.5 w-3.5 text-ag-primary" />
-          <span>Files</span>
+          <span>{t('sidebar.files.title')}</span>
         </div>
         <button
           onClick={handleRefresh}
           className="rounded-md p-1 text-ag-textMuted hover:bg-ag-sidebar hover:text-ag-textPrimary transition-colors cursor-pointer"
-          title="Refresh Directory Tree"
+          title={t('sidebar.files.refreshTree')}
+          aria-label={t('sidebar.files.refreshTree')}
         >
           <RefreshCw className="h-3.5 w-3.5" />
         </button>
@@ -143,7 +146,7 @@ export const FileTree: React.FC = () => {
       <div className="flex-1 overflow-y-auto py-1.5">
         {fileTree.length === 0 ? (
           <div className="p-4 text-center text-xs text-ag-textMuted">
-            No files in workspace
+            {t('sidebar.files.empty')}
           </div>
         ) : (
           fileTree.map((node) => (

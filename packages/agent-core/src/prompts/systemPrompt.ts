@@ -1,10 +1,11 @@
-import type { AgentMode, AgentSkill, ToolDefinition, HarnessExperience, SystemPromptSection } from '@harni/types';
+import type { AgentMode, AgentSkill, AppLocale, ToolDefinition, HarnessExperience, SystemPromptSection } from '@harni/types';
 import { formatExperiencesForPrompt } from '../harness/experienceFormat.js';
 
 export interface SystemPromptOptions {
   workspaceRoot: string;
   osName?: string;
   mode?: AgentMode;
+  locale?: AppLocale;
   customInstructions?: string;
   tools?: ToolDefinition[];
   skillsFormatted?: string;
@@ -22,6 +23,7 @@ export class SystemPromptBuilder {
       workspaceRoot,
       osName = process.platform,
       mode = 'code',
+      locale,
       customInstructions,
       tools = [],
       skillsFormatted,
@@ -48,6 +50,11 @@ export class SystemPromptBuilder {
 
     // 3. Mode Instructions
     sections.push(this.getModeInstructions(mode));
+
+    // 3.5 Response Language
+    if (locale) {
+      sections.push(this.getLanguageSection(locale));
+    }
 
     // 4. Tools Overview & Guidelines
     if (tools.length > 0) {
@@ -86,7 +93,7 @@ export class SystemPromptBuilder {
 
     // 6. Planning Mode & Implementation Plan Section
     if (!isSubagent && mode !== 'ask') {
-      sections.push(this.getPlanningModeSection(effectiveStrictOrchestration));
+      sections.push(this.getPlanningModeSection(effectiveStrictOrchestration, locale));
     }
 
     // 7. Skills Integration Section
@@ -186,6 +193,24 @@ export class SystemPromptBuilder {
     return lines.join('\n');
   }
 
+  private static getLanguageSection(locale: AppLocale): string {
+    switch (locale) {
+      case 'zh-TW':
+        return `==== RESPONSE LANGUAGE ====
+- Respond by default in Traditional Chinese (繁體中文，台灣慣用技術術語) unless the user explicitly asks to respond in another language.
+- Keep code identifiers, file paths, and command names exact.`;
+      case 'zh-CN':
+        return `==== RESPONSE LANGUAGE ====
+- Respond by default in Simplified Chinese (简体中文，中国大陆常用技术术语) unless the user explicitly asks to respond in another language.
+- Keep code identifiers, file paths, and command names exact.`;
+      case 'en':
+      default:
+        return `==== RESPONSE LANGUAGE ====
+- Respond by default in clear, natural English unless the user explicitly asks to respond in another language.
+- Keep code identifiers, file paths, and command names exact.`;
+    }
+  }
+
   private static getModeInstructions(mode: AgentMode): string {
     switch (mode) {
       case 'ask':
@@ -253,7 +278,13 @@ You MUST orchestrate all technical work by delegating subtasks to specialized su
 6. **Coordinator Role**: Use \`ask_question\` when user clarification or plan approval is needed, synthesize subagent outputs, and ensure end-to-end verification before concluding.`;
   }
 
-  private static getPlanningModeSection(strictOrchestration = false): string {
+  private static getPlanningModeSection(strictOrchestration = false, locale?: AppLocale): string {
+    const askQuestionExample =
+      locale === 'en'
+        ? 'e.g., `question: "Research and implementation/verification plan are ready. Do you approve proceeding with execution?", options: ["(Recommended) Proceed with Plan", "Adjust Plan"]`'
+        : locale === 'zh-CN'
+          ? 'e.g., `question: "已完成调研并制定实现与测试计划，请确认是否批准执行？", options: ["(Recommended) 批准执行 (Proceed with Plan)", "需要调整计划 (Adjust Plan)"]`'
+          : 'e.g., `question: "已完成調研並制定實作與測試計劃，請確認是否批准執行？", options: ["(Recommended) 批准執行 (Proceed with Plan)", "需要調整計畫 (Adjust Plan)"]`';
     const researchStep = strictOrchestration
       ? `1. **Research (調研階段)**:
    - Delegate codebase exploration and file inspection to \`researcher\` via \`invoke_subagent\` (and \`architect\` for complex structural analysis if needed).
@@ -308,7 +339,7 @@ ${researchStep}
 3. **Obtain User Approval (暫停等待使用者批准)**:
    - CRITICAL: STOP and wait for explicit user approval before modifying any code.
    - If the \`ask_question\` tool is available, invoke \`ask_question\` to provide convenient options:
-     e.g., \`question: "已完成調研並制定實作與測試計劃，請確認是否批准執行？", options: ["(Recommended) 批准執行 (Proceed with Plan)", "需要調整計畫 (Adjust Plan)"]\`
+     ${askQuestionExample}
    - If \`ask_question\` is not available, explicitly ask the user to review and confirm the plan before continuing.
 ${executeStep}
 ${verifyStep}`;

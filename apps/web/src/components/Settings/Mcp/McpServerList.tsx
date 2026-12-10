@@ -1,5 +1,6 @@
 import React from 'react';
 import { Plus, Server } from 'lucide-react';
+import { useI18n } from '../../../i18n/useI18n.js';
 import { McpServerCard, type McpServerLiveStatus, type McpServerLiveTool } from './McpServerCard.js';
 import type { McpServerEntry } from './McpEditModal.js';
 
@@ -32,16 +33,17 @@ export const McpServerList: React.FC<McpServerListProps> = ({
   onToggleServer,
   onDuplicateServer,
 }) => {
+  const { t } = useI18n();
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between">
         <label className="font-semibold text-ag-textPrimary flex items-center space-x-1.5 text-[12.5px]">
           <Server className="h-4 w-4 text-ag-primary" />
-          <span>已設定伺服器清單 ({filteredServerIds.length})</span>
+          <span>{t('mcp.list.heading', { count: filteredServerIds.length })}</span>
         </label>
         {configuredCount > 0 && (
           <span className="text-[11px] text-ag-textMuted">
-            已啟用 {activeCount} 個 / 共有 {configuredCount} 個
+            {t('mcp.list.summary', { active: activeCount, total: configuredCount })}
           </span>
         )}
       </div>
@@ -53,12 +55,10 @@ export const McpServerList: React.FC<McpServerListProps> = ({
           </div>
           <div>
             <p className="font-semibold text-ag-textPrimary text-xs">
-              {searchQuery ? '找不到符合搜尋條件的 MCP 伺服器' : '尚未設定任何 MCP 伺服器'}
+              {searchQuery ? t('mcp.list.emptySearchTitle') : t('mcp.list.emptyTitle')}
             </p>
             <p className="text-[11px] text-ag-textMuted mt-1">
-              {searchQuery
-                ? '請嘗試更換搜尋關鍵字，或新增自訂伺服器。'
-                : '您可以點擊下方「推薦市集套件」一鍵加入常用工具，或手動自訂新增。'}
+              {searchQuery ? t('mcp.list.emptySearchDesc') : t('mcp.list.emptyDesc')}
             </p>
           </div>
           {!searchQuery && (
@@ -68,7 +68,7 @@ export const McpServerList: React.FC<McpServerListProps> = ({
               className="inline-flex items-center space-x-1.5 px-4 py-2 rounded-2xl bg-ag-primary text-white font-medium hover:opacity-90 transition-all cursor-pointer shadow-soft"
             >
               <Plus className="h-3.5 w-3.5" />
-              <span>新增自訂 MCP 伺服器</span>
+              <span>{t('mcp.list.addCustomButton')}</span>
             </button>
           )}
         </div>

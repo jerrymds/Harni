@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, Search, X } from 'lucide-react';
 import type { ModelInfo } from '@harni/types';
+import { useI18n } from '../../../i18n/useI18n.js';
 
 export interface SearchableModelSelectProps {
   value: string;
@@ -19,6 +20,7 @@ export const SearchableModelSelect: React.FC<SearchableModelSelectProps> = ({
   placeholder,
   ariaLabel,
 }) => {
+  const { t } = useI18n();
   const [isOpen, setIsOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [highlightedIndex, setHighlightedIndex] = useState(0);
@@ -67,7 +69,7 @@ export const SearchableModelSelect: React.FC<SearchableModelSelectProps> = ({
     ? selectedModel.name && selectedModel.name !== selectedModel.id
       ? `${selectedModel.name} (${selectedModel.id})`
       : selectedModel.id
-    : value || placeholder || '選擇或搜尋模型...';
+    : value || placeholder || t('models.select.defaultPlaceholder');
 
   const closeDropdown = () => {
     setIsOpen(false);
@@ -172,7 +174,7 @@ export const SearchableModelSelect: React.FC<SearchableModelSelectProps> = ({
       <button
         ref={triggerRef}
         type="button"
-        aria-label={ariaLabel || '選擇模型'}
+        aria-label={ariaLabel || t('models.select.defaultAriaLabel')}
         aria-haspopup="listbox"
         aria-expanded={isOpen}
         disabled={disabled}
@@ -217,8 +219,8 @@ export const SearchableModelSelect: React.FC<SearchableModelSelectProps> = ({
             <input
               ref={searchInputRef}
               type="text"
-              aria-label="搜尋模型"
-              placeholder="搜尋模型名稱或 ID..."
+              aria-label={t('models.select.searchAriaLabel')}
+              placeholder={t('models.select.searchPlaceholder')}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               className="w-full bg-transparent text-xs text-ag-textPrimary placeholder:text-ag-textMuted outline-none"
@@ -226,7 +228,7 @@ export const SearchableModelSelect: React.FC<SearchableModelSelectProps> = ({
             {search && (
               <button
                 type="button"
-                aria-label="清除搜尋"
+                aria-label={t('models.select.clearSearchAriaLabel')}
                 onClick={() => {
                   setSearch('');
                   searchInputRef.current?.focus();
@@ -292,13 +294,13 @@ export const SearchableModelSelect: React.FC<SearchableModelSelectProps> = ({
                     : 'text-ag-textSecondary hover:bg-ag-sidebar'
                 }`}
               >
-                <span className="truncate">{`使用自訂模型 ID：「${trimmedSearch}」`}</span>
+                <span className="truncate">{t('models.select.useCustomModelId', { id: trimmedSearch })}</span>
               </button>
             )}
 
             {filteredModels.length === 0 && !trimmedSearch && (
               <div className="px-3 py-2 text-xs text-ag-textMuted">
-                尚無模型清單，可輸入 Model ID 或點擊重新整理
+                {t('models.select.emptyList')}
               </div>
             )}
           </div>

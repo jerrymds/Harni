@@ -1,4 +1,5 @@
 import type { McpServerEntry } from './McpEditModal.js';
+import { t } from '../../../i18n/index.js';
 
 export interface McpValidationInput {
   id: string;
@@ -31,21 +32,21 @@ export function validateAndBuildMcpServer(input: McpValidationInput): McpValidat
   if (!cleanId) {
     return {
       isValid: false,
-      error: '請輸入合法的伺服器識別名稱',
+      error: t('mcp.validation.invalidId'),
     };
   }
 
   if (!input.isEditing && input.existingIds.includes(cleanId)) {
     return {
       isValid: false,
-      error: `已存在同名的伺服器「${cleanId}」，請使用其他名稱`,
+      error: t('mcp.validation.duplicateId', { id: cleanId }),
     };
   }
 
   if (input.isEditing && input.oldId && cleanId !== input.oldId && input.existingIds.includes(cleanId)) {
     return {
       isValid: false,
-      error: `已存在同名的伺服器「${cleanId}」，請使用其他名稱`,
+      error: t('mcp.validation.duplicateId', { id: cleanId }),
     };
   }
 
@@ -59,7 +60,7 @@ export function validateAndBuildMcpServer(input: McpValidationInput): McpValidat
     if (!trimmedUrl) {
       return {
         isValid: false,
-        error: '請輸入 SSE 伺服器端點 URL',
+        error: t('mcp.validation.sseUrlRequired'),
       };
     }
     newConfig.serverUrl = trimmedUrl;
@@ -68,7 +69,7 @@ export function validateAndBuildMcpServer(input: McpValidationInput): McpValidat
     if (!trimmedCommand) {
       return {
         isValid: false,
-        error: '請輸入欲執行的指令 (Command)',
+        error: t('mcp.validation.commandRequired'),
       };
     }
     newConfig.command = trimmedCommand;

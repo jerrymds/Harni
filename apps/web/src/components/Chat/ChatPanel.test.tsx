@@ -150,12 +150,30 @@ describe('ChatPanel Component - Image Paste and File Upload', () => {
 
     fireEvent.click(toggleBtn);
     expect(useAgentStore.getState().strictOrchestration).toBe(true);
-    expect(screen.getByRole('button', { name: '🎯 強制調度' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '強制調度' })).toBeInTheDocument();
 
     useAgentStore.setState({ subagentsEnabled: false });
     rerender(<ChatPanel />);
-    expect(screen.queryByRole('button', { name: '🎯 強制調度' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '強制調度' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '彈性調度' })).not.toBeInTheDocument();
+  });
+
+  it('renders clean labels without emoji/English suffixes on autoApprove and subagents toggle buttons', () => {
+    render(<ChatPanel />);
+
+    const autoApproveBtn = screen.getByRole('button', { name: '手動審批' });
+    expect(autoApproveBtn).toBeInTheDocument();
+    expect(autoApproveBtn.textContent).toBe('手動審批');
+
+    fireEvent.click(autoApproveBtn);
+    expect(useAgentStore.getState().autoApprove).toBe(true);
+    const autoApproveOnBtn = screen.getByRole('button', { name: '全自動審批' });
+    expect(autoApproveOnBtn).toBeInTheDocument();
+    expect(autoApproveOnBtn.textContent).toBe('全自動審批');
+
+    const subagentsBtn = screen.getByRole('button', { name: 'Subagents 開啟' });
+    expect(subagentsBtn).toBeInTheDocument();
+    expect(subagentsBtn.textContent).toBe('Subagents 開啟');
   });
 
   it('toggles between Send and Stop buttons based on agent busy status and calls cancelTask', () => {

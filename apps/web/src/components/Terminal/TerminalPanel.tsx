@@ -4,9 +4,11 @@ import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import '@xterm/xterm/css/xterm.css';
 import { Terminal as TermIcon, Trash2 } from 'lucide-react';
+import { useI18n } from '../../i18n/useI18n.js';
 import { useAgentStore, useShallow } from '../../store/useAgentStore.js';
 
 export const TerminalPanel: React.FC = () => {
+  const { t } = useI18n();
   const containerRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<XTerm | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
@@ -111,16 +113,17 @@ export const TerminalPanel: React.FC = () => {
       <div className="flex h-8 items-center justify-between border-b border-[#334155] px-3.5 bg-[#1E293B] text-xs text-slate-400">
         <div className="flex items-center space-x-2 font-mono text-[11.5px] text-slate-200">
           <TermIcon className="h-3.5 w-3.5 text-[#93C5FD]" />
-          <span className="font-semibold text-slate-100">Terminal</span>
+          <span className="font-semibold text-slate-100">{t('editor.terminal.title')}</span>
           <span className="rounded bg-[#0F172A] px-1.5 py-0.2 text-[10px] text-[#93C5FD] border border-[#334155] font-medium">
-            PTY Shell
+            {t('editor.terminal.ptyBadge')}
           </span>
         </div>
         <div className="flex items-center space-x-2">
           <button
             onClick={handleClear}
             className="rounded-md p-1 text-slate-400 hover:bg-[#0F172A] hover:text-slate-200 transition-colors cursor-pointer"
-            title="Clear Terminal"
+            title={t('editor.terminal.clear')}
+            aria-label={t('editor.terminal.clear')}
           >
             <Trash2 className="h-3.5 w-3.5" />
           </button>

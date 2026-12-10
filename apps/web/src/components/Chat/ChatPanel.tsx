@@ -80,6 +80,7 @@ import {
   groupMessagesIntoTurns,
   resolveActiveTurnIndex,
 } from '../../utils/chatTurns.js';
+import { useI18n } from '../../i18n/useI18n.js';
 
 // --- Welcome Card Component (Memoized) ---
 interface WelcomeCardProps {
@@ -87,11 +88,24 @@ interface WelcomeCardProps {
 }
 
 const WelcomeCard: React.FC<WelcomeCardProps> = memo(({ onSelectPrompt }) => {
+  const { t } = useI18n();
   const starterSkills = [
-    { title: '🏗️ 專案架構審查 (Skill)', prompt: '請使用 architecture_audit 技能幫我分析專案結構、模組相依與資料流程說明' },
-    { title: '🧪 執行測試套件 (Skill)', prompt: '請使用 run_test_suite 技能執行專案測試，並回報詳細結果' },
-    { title: '🛡️ 全面代碼審查 (Skill)', prompt: '請使用 code_review 技能審查現有代碼的安全性、型別與最佳實踐' },
-    { title: '📦 Git 智慧提交 (Skill)', prompt: '請使用 git_smart_commit 技能檢查當前 Git 異動並生成標準 Commit Message，不要執行測試' },
+    {
+      title: t('chat.welcome.starterSkills.archTitle'),
+      prompt: t('chat.welcome.starterSkills.archPrompt'),
+    },
+    {
+      title: t('chat.welcome.starterSkills.testTitle'),
+      prompt: t('chat.welcome.starterSkills.testPrompt'),
+    },
+    {
+      title: t('chat.welcome.starterSkills.reviewTitle'),
+      prompt: t('chat.welcome.starterSkills.reviewPrompt'),
+    },
+    {
+      title: t('chat.welcome.starterSkills.commitTitle'),
+      prompt: t('chat.welcome.starterSkills.commitPrompt'),
+    },
   ];
 
   return (
@@ -100,10 +114,10 @@ const WelcomeCard: React.FC<WelcomeCardProps> = memo(({ onSelectPrompt }) => {
         <Zap className="h-8 w-8 fill-ag-primary text-ag-primary" />
       </div>
       <h2 className="text-xl font-bold tracking-tight text-ag-textPrimary">
-        Coding Agent Workspace
+        {t('chat.welcome.title')}
       </h2>
       <p className="text-sm text-ag-textSecondary mt-2 max-w-md leading-relaxed">
-        全自主 Coding Agent。支援多輪代碼生成、檔案讀寫修改、CLI 終端執行與架構推理，為您提供護眼舒適的開發體驗。
+        {t('chat.welcome.subtitle')}
       </p>
 
       {/* Starter Quick Actions with Skills */}
@@ -146,6 +160,7 @@ const ContextUsageBadge: React.FC<ContextUsageBadgeProps> = memo(({
   availableModels,
   customContextWindow,
 }) => {
+  const { t } = useI18n();
   const liveModels = availableModels[selectedProvider] || [];
   const currentModelInfo = liveModels.find((m) => m.id === selectedModel);
 
@@ -185,7 +200,13 @@ const ContextUsageBadge: React.FC<ContextUsageBadgeProps> = memo(({
             ? 'border-amber-300/80 bg-amber-50/80 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300'
             : 'border-ag-border bg-ag-sidebar/60 text-ag-textSecondary hover:text-ag-textPrimary'
       }`}
-      title={`Context 用量詳細資訊:\n• 當前 Context: ${totalContextTokens.toLocaleString()} tokens\n• 輸入 (Prompt): ${promptTokens.toLocaleString()} tokens\n• 輸出 (Completion): ${completionTokens.toLocaleString()} tokens\n• 模型上限 (Max Window): ${maxContextWindow.toLocaleString()} tokens\n• 使用率: ${usagePercent.toFixed(1)}%`}
+      title={t('chat.composer.contextBadgeTitle', {
+        total: totalContextTokens.toLocaleString(),
+        prompt: promptTokens.toLocaleString(),
+        completion: completionTokens.toLocaleString(),
+        max: maxContextWindow.toLocaleString(),
+        percent: usagePercent.toFixed(1),
+      })}
     >
       <div
         className={`h-1.5 w-1.5 rounded-full ${
@@ -197,7 +218,7 @@ const ContextUsageBadge: React.FC<ContextUsageBadgeProps> = memo(({
         }`}
       />
       <span>
-        Context: <span className="font-semibold text-ag-textPrimary">{formatTokenCount(totalContextTokens)}</span> / {formatTokenCount(maxContextWindow)} ({usagePercent < 1 && usagePercent > 0 ? usagePercent.toFixed(1) : Math.round(usagePercent)}%)
+        {t('chat.composer.contextLabel')} <span className="font-semibold text-ag-textPrimary">{formatTokenCount(totalContextTokens)}</span> / {formatTokenCount(maxContextWindow)} ({usagePercent < 1 && usagePercent > 0 ? usagePercent.toFixed(1) : Math.round(usagePercent)}%)
       </span>
     </div>
   );
@@ -231,16 +252,17 @@ const ChatHeaderBar: React.FC<ChatHeaderBarProps> = memo(({
   onOpenDiffReview,
   onClear,
 }) => {
+  const { t } = useI18n();
   return (
     <div className="flex h-10 items-center justify-between border-b border-ag-border px-6 bg-ag-panel/70 text-xs select-none backdrop-blur-xs">
       <div className="flex items-center space-x-2 text-ag-textSecondary">
         <Sparkles className="h-3.5 w-3.5 text-amber-500" />
         <span className="font-semibold text-ag-textPrimary">
-          {selectedProvider.toUpperCase()} / {selectedModel || 'Default Model'}
+          {selectedProvider.toUpperCase()} / {selectedModel || t('chat.header.defaultModel')}
         </span>
         <span className="text-ag-border">|</span>
         <span className="capitalize font-mono text-[11px] text-ag-primary font-medium">
-          {selectedMode} Mode
+          {t('chat.header.modeSuffix', { mode: selectedMode })}
         </span>
       </div>
 
@@ -250,10 +272,10 @@ const ChatHeaderBar: React.FC<ChatHeaderBarProps> = memo(({
           onClick={onOpenDiffReview}
           data-testid="diff-review-trigger-btn"
           className="flex items-center space-x-1.5 px-2.5 py-1 rounded-lg border border-ag-border bg-ag-panel hover:border-ag-primary/50 hover:bg-ag-sidebar text-ag-textSecondary hover:text-ag-textPrimary text-[11px] font-medium transition-all cursor-pointer shadow-soft"
-          title="開啟 Git 工作區變更總覽 (Diff Review)"
+          title={t('chat.header.diffReviewTitle')}
         >
           <GitCompare className="h-3 w-3 text-ag-primary" />
-          <span>變更總覽</span>
+          <span>{t('chat.header.diffReview')}</span>
         </button>
 
         {checkpoints.length > 0 && (
@@ -271,7 +293,7 @@ const ChatHeaderBar: React.FC<ChatHeaderBarProps> = memo(({
             onClick={onClear}
             className="text-[11px] text-ag-textMuted hover:text-rose-600 transition-colors cursor-pointer"
           >
-            清空訊息 (Clear)
+            {t('chat.header.clear')}
           </button>
         )}
       </div>
@@ -283,6 +305,7 @@ ChatHeaderBar.displayName = 'ChatHeaderBar';
 
 // --- Main ChatPanel Component ---
 export const ChatPanel: React.FC = () => {
+  const { t, locale } = useI18n();
   // Fine-grained Zustand selectors with useShallow
   const messages = useAgentStore((s) => s.messages);
   const activeThinking = useAgentStore((s) => s.activeThinking);
@@ -403,7 +426,7 @@ export const ChatPanel: React.FC = () => {
       {
         id: 'builtin-swarm',
         command: '/swarm',
-        description: '啟動多代理人 Swarm 協作團隊',
+        description: t('chat.palettes.commands.swarmDesc'),
         icon: <Users className="h-3.5 w-3.5 text-indigo-500 shrink-0" />,
         onSelect: () => {
           setSlashDismissed(true);
@@ -415,7 +438,7 @@ export const ChatPanel: React.FC = () => {
       {
         id: 'builtin-compact',
         command: '/compact',
-        description: '壓縮對話上下文並自動搶救長期記憶',
+        description: t('chat.palettes.commands.compactDesc'),
         icon: <Minimize2 className="h-3.5 w-3.5 text-amber-500 shrink-0" />,
         onSelect: () => {
           compactSession();
@@ -427,7 +450,7 @@ export const ChatPanel: React.FC = () => {
       {
         id: 'builtin-clear',
         command: '/clear',
-        description: '清空當前對話紀錄',
+        description: t('chat.palettes.commands.clearDesc'),
         icon: <Trash2 className="h-3.5 w-3.5 text-rose-500 shrink-0" />,
         onSelect: () => {
           clearMessages();
@@ -439,7 +462,7 @@ export const ChatPanel: React.FC = () => {
       {
         id: 'builtin-code',
         command: '/code',
-        description: '切換至自主開發模式',
+        description: t('chat.palettes.commands.codeDesc'),
         icon: <Code2 className="h-3.5 w-3.5 text-emerald-500 shrink-0" />,
         onSelect: () => {
           setMode('code');
@@ -451,7 +474,7 @@ export const ChatPanel: React.FC = () => {
       {
         id: 'builtin-ask',
         command: '/ask',
-        description: '切換至唯讀諮詢模式',
+        description: t('chat.palettes.commands.askDesc'),
         icon: <HelpCircle className="h-3.5 w-3.5 text-sky-500 shrink-0" />,
         onSelect: () => {
           setMode('ask');
@@ -463,7 +486,7 @@ export const ChatPanel: React.FC = () => {
       {
         id: 'builtin-memory',
         command: '/memory',
-        description: '開啟長期記憶管理介面',
+        description: t('chat.palettes.commands.memoryDesc'),
         icon: <Brain className="h-3.5 w-3.5 text-purple-500 shrink-0" />,
         onSelect: () => {
           openSettingsTab('memory');
@@ -476,18 +499,19 @@ export const ChatPanel: React.FC = () => {
 
     const seenCommands = new Set(builtins.map((b) => b.command.toLowerCase()));
     const skillItems: SlashPaletteItem[] = [];
-    for (const skill of getAvailableSkills(skills)) {
+    for (const skill of getAvailableSkills(skills, locale)) {
       const cmd = `/${skill.name}`;
       if (seenCommands.has(cmd.toLowerCase())) continue;
       seenCommands.add(cmd.toLowerCase());
       skillItems.push({
         id: `skill-${skill.name}`,
         command: cmd,
-        description: skill.description || `使用 ${skill.name} 技能`,
-        badge: 'Skill',
+        description:
+          skill.description || t('chat.palettes.commands.skillFallbackDesc', { name: skill.name }),
+        badge: t('chat.palettes.skillBadge'),
         icon: <span className="text-xs shrink-0 select-none">{getSkillIcon(skill.name, skill.category)}</span>,
         onSelect: () => {
-          const prompt = getSkillPrompt(skill);
+          const prompt = getSkillPrompt(skill, locale);
           setSlashDismissed(true);
           setInputPrompt(prompt);
           setCursorPos(prompt.length);
@@ -497,7 +521,7 @@ export const ChatPanel: React.FC = () => {
     }
 
     return [...builtins, ...skillItems];
-  }, [skills, compactSession, clearMessages, setMode, openSettingsTab]);
+  }, [skills, compactSession, clearMessages, setMode, openSettingsTab, t, locale]);
 
   const matchingSlashCommands = useMemo(() => {
     if (!/^\/\S*$/.test(trimmedLeadingPrompt)) return [];
@@ -603,7 +627,7 @@ export const ChatPanel: React.FC = () => {
       clearTimeout(programmaticJumpTimerRef.current);
       programmaticJumpTimerRef.current = null;
     }
-  }, []);
+  }, [locale, t]);
 
   // Keep activeTurnIndex clamped and synced when turns.length changes
   useEffect(() => {
@@ -666,7 +690,7 @@ export const ChatPanel: React.FC = () => {
         cancelAnimationFrame(scrollSyncRafRef.current);
       }
     };
-  }, []);
+  }, [locale, t]);
 
   const handleScroll = useCallback(() => {
     if (scrollSyncRafRef.current !== null) {
@@ -806,7 +830,7 @@ export const ChatPanel: React.FC = () => {
             id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
             name: file.name && file.name !== 'image.png'
               ? file.name
-              : `貼上圖片_${new Date().toLocaleTimeString('zh-TW', { hour12: false }).replace(/:/g, '')}.png`,
+              : `${t('chat.composer.pastedImagePrefix')}_${new Date().toLocaleTimeString(locale === 'en' ? 'en-US' : locale, { hour12: false }).replace(/:/g, '')}.png`,
             size: file.size,
             type: file.type || 'image/png',
             dataUrl,
@@ -850,7 +874,7 @@ export const ChatPanel: React.FC = () => {
         }
       }
     }
-  }, []);
+  }, [locale, t]);
 
   const handlePaste = useCallback((e: React.ClipboardEvent<HTMLTextAreaElement>) => {
     const items = e.clipboardData?.items;
@@ -879,17 +903,17 @@ export const ChatPanel: React.FC = () => {
 
   const removeAttachment = useCallback((id: string) => {
     setAttachments((prev) => prev.filter((a) => a.id !== id));
-  }, []);
+  }, [locale, t]);
 
   const handleDragOver = useCallback((e: React.DragEvent) => {
     e.preventDefault();
     setIsDragging(true);
-  }, []);
+  }, [locale, t]);
 
   const handleDragLeave = useCallback((e: React.DragEvent) => {
     e.preventDefault();
     setIsDragging(false);
-  }, []);
+  }, [locale, t]);
 
   const handleDrop = useCallback((e: React.DragEvent) => {
     e.preventDefault();
@@ -920,7 +944,7 @@ export const ChatPanel: React.FC = () => {
 
   const removeReferencedFile = useCallback((filePath: string) => {
     setReferencedFiles((prev) => prev.filter((p) => p !== filePath));
-  }, []);
+  }, [locale, t]);
 
   const handleSubmit = useCallback((e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -1018,7 +1042,7 @@ export const ChatPanel: React.FC = () => {
   const handleSelectPrompt = useCallback((prompt: string) => {
     setInputPrompt(prompt);
     textareaRef.current?.focus();
-  }, []);
+  }, [locale, t]);
 
   const handleRollback = useCallback(
     (checkpointId: string) => {
@@ -1134,7 +1158,7 @@ export const ChatPanel: React.FC = () => {
                     <div className="flex flex-col space-y-0.5">
                       <div className="flex items-center space-x-2">
                         <span className="font-semibold text-ag-textPrimary text-xs tracking-wide">
-                          AI 思考與推理中 (Reasoning)...
+                          {t('chat.thinking.streaming')}
                         </span>
                         <span className="flex h-2 w-2 relative">
                           <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-ag-primary opacity-75" />
@@ -1142,7 +1166,7 @@ export const ChatPanel: React.FC = () => {
                         </span>
                       </div>
                       <span className="text-[11px] text-ag-textSecondary font-mono">
-                        Agent 正在分析上下文與構思方案...
+                        {t('chat.thinking.beaconHint')}
                       </span>
                     </div>
                   </div>
@@ -1183,12 +1207,12 @@ export const ChatPanel: React.FC = () => {
           <button
             type="button"
             data-testid="scroll-to-bottom-btn"
-            aria-label="回到底部"
+            aria-label={t('chat.navigation.scrollToBottom')}
             onClick={handleScrollToBottom}
             className="absolute bottom-3 right-6 z-20 flex items-center space-x-1.5 rounded-full border border-ag-border bg-ag-panel/95 px-3 py-1.5 text-xs font-medium text-ag-textPrimary shadow-card backdrop-blur-md hover:border-ag-primary/50 hover:text-ag-primary transition-all cursor-pointer"
           >
             <ArrowDown className="h-3.5 w-3.5" />
-            <span>回到底部</span>
+            <span>{t('chat.navigation.scrollToBottom')}</span>
           </button>
         )}
       </div>
@@ -1203,10 +1227,12 @@ export const ChatPanel: React.FC = () => {
                 <GitBranch className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
                 <div className="flex flex-col">
                   <span className="font-semibold text-ag-textPrimary">
-                    Worktree 隔離環境中作業
+                    {t('chat.worktree.bannerTitle')}
                   </span>
                   <span className="text-[11px] text-ag-textSecondary font-mono">
-                    分支: {currentWorktree.branch || 'agent-worktree'} (不影響主工作區)
+                    {t('chat.worktree.bannerBranch', {
+                      branch: currentWorktree.branch || 'agent-worktree',
+                    })}
                   </span>
                 </div>
               </div>
@@ -1216,20 +1242,20 @@ export const ChatPanel: React.FC = () => {
                   onClick={() => mergeWorktree(currentSessionId)}
                   disabled={isBusy}
                   className="flex items-center space-x-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-medium transition-all shadow-xs cursor-pointer disabled:opacity-50"
-                  title="將 Worktree 中的變更合併回主工作目錄"
+                  title={t('chat.worktree.mergeTitle')}
                 >
                   <GitMerge className="h-3 w-3" />
-                  <span>合併 (Merge)</span>
+                  <span>{t('chat.worktree.merge')}</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => discardWorktree(currentSessionId)}
                   disabled={isBusy}
                   className="flex items-center space-x-1 px-2.5 py-1 rounded-lg border border-ag-border bg-ag-panel hover:bg-rose-500/10 hover:border-rose-400 text-ag-textSecondary hover:text-rose-600 font-medium transition-all shadow-xs cursor-pointer disabled:opacity-50"
-                  title="放棄 Worktree 分支並移除，不影響主目錄"
+                  title={t('chat.worktree.discardTitle')}
                 >
                   <Trash2 className="h-3 w-3" />
-                  <span>放棄 (Discard)</span>
+                  <span>{t('chat.worktree.discard')}</span>
                 </button>
               </div>
             </div>
@@ -1250,14 +1276,14 @@ export const ChatPanel: React.FC = () => {
             {isAtPaletteOpen && (
               <div
                 role="listbox"
-                aria-label="檔案參照選單"
+                aria-label={t('chat.palettes.atAria')}
                 data-testid="at-mention-palette"
                 className="absolute bottom-full left-0 mb-2 w-96 max-w-full rounded-2xl border border-ag-border bg-ag-panel p-1.5 shadow-card z-30 backdrop-blur-md"
               >
                 <div className="flex items-center justify-between px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-ag-textMuted border-b border-ag-border/60 mb-1">
-                  <span>工作區檔案參照 (@)</span>
+                  <span>{t('chat.palettes.atTitle')}</span>
                   <span className="font-mono text-[10px] text-ag-primary">
-                    {matchingAtMentions.length} 項符合
+                    {t('chat.palettes.atCount', { count: matchingAtMentions.length })}
                   </span>
                 </div>
                 <div className="max-h-60 overflow-y-auto space-y-1 custom-scrollbar">
@@ -1293,7 +1319,9 @@ export const ChatPanel: React.FC = () => {
                           </div>
                         </div>
                         <span className="shrink-0 rounded-md border border-ag-border bg-ag-sidebar px-1.5 py-0.5 font-mono text-[10px] text-ag-textMuted">
-                          {item.type === 'directory' ? 'Dir' : 'File'}
+                          {item.type === 'directory'
+                            ? t('chat.palettes.dirBadge')
+                            : t('chat.palettes.fileBadge')}
                         </span>
                       </button>
                     );
@@ -1306,13 +1334,15 @@ export const ChatPanel: React.FC = () => {
             {isSlashPaletteOpen && (
               <div
                 role="listbox"
-                aria-label="Slash 指令選單"
+                aria-label={t('chat.palettes.slashAria')}
                 data-testid="slash-command-palette"
                 className="absolute bottom-full left-0 mb-2 w-96 max-w-full rounded-2xl border border-ag-border bg-ag-panel p-1.5 shadow-card z-30 backdrop-blur-md"
               >
                 <div className="flex items-center justify-between px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-ag-textMuted border-b border-ag-border/60 mb-1">
-                  <span>Slash 指令與技能</span>
-                  <span className="font-mono text-[10px] text-ag-textMuted">↑↓ 選擇 • Tab / Enter</span>
+                  <span>{t('chat.palettes.slashTitle')}</span>
+                  <span className="font-mono text-[10px] text-ag-textMuted">
+                    {t('chat.palettes.slashHint')}
+                  </span>
                 </div>
                 <div className="max-h-64 overflow-y-auto space-y-1 custom-scrollbar">
                   {matchingSlashCommands.map((cmd, idx) => {
@@ -1350,7 +1380,7 @@ export const ChatPanel: React.FC = () => {
                           </div>
                         </div>
                         <span className="shrink-0 rounded-md border border-ag-border bg-ag-sidebar px-1.5 py-0.5 font-mono text-[10px] text-ag-textMuted">
-                          Tab / Enter
+                          {t('chat.palettes.slashKeyHint')}
                         </span>
                       </button>
                     );
@@ -1368,14 +1398,14 @@ export const ChatPanel: React.FC = () => {
                 <div className="flex items-center justify-between px-1">
                   <span className="inline-flex items-center space-x-1.5 font-semibold text-ag-primary text-[11px]">
                     <ListOrdered className="h-3.5 w-3.5" />
-                    <span>後續排隊佇列 ({sessionQueue.length})</span>
+                    <span>{t('chat.queue.panelTitle', { count: sessionQueue.length })}</span>
                   </span>
                   <button
                     type="button"
                     onClick={() => clearQueuedPrompts(currentSessionId)}
                     className="text-[10.5px] text-ag-textMuted hover:text-rose-600 transition-colors cursor-pointer"
                   >
-                    清空佇列
+                    {t('chat.queue.clearAll')}
                   </button>
                 </div>
                 <div className="space-y-1 max-h-36 overflow-y-auto custom-scrollbar">
@@ -1418,7 +1448,7 @@ export const ChatPanel: React.FC = () => {
                                 }
                                 setEditingQueueId(null);
                               }}
-                              aria-label="儲存排隊訊息"
+                              aria-label={t('chat.queue.saveAria')}
                               className="p-0.5 text-emerald-600 hover:text-emerald-500 cursor-pointer"
                             >
                               <Check className="h-3.5 w-3.5" />
@@ -1426,7 +1456,10 @@ export const ChatPanel: React.FC = () => {
                           </div>
                         ) : (
                           <span className="flex-1 truncate text-ag-textPrimary" title={item.prompt}>
-                            {item.prompt || `(附件 ${item.attachments?.length || 0} 個)`}
+                            {item.prompt ||
+                              t('chat.queue.attachmentsCount', {
+                                count: item.attachments?.length || 0,
+                              })}
                           </span>
                         )}
                         <div className="flex items-center space-x-1 shrink-0">
@@ -1437,8 +1470,8 @@ export const ChatPanel: React.FC = () => {
                                 setEditingQueueId(item.id);
                                 setEditingQueueText(item.prompt);
                               }}
-                              aria-label="編輯排隊訊息"
-                              title="編輯排隊訊息"
+                              aria-label={t('chat.queue.editAria')}
+                              title={t('chat.queue.editAria')}
                               className="p-0.5 text-ag-textMuted hover:text-ag-primary transition-colors cursor-pointer"
                             >
                               <Edit2 className="h-3 w-3" />
@@ -1447,8 +1480,8 @@ export const ChatPanel: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => removeQueuedPrompt(currentSessionId, item.id)}
-                            aria-label="移除排隊項目"
-                            title="移除排隊項目"
+                            aria-label={t('chat.queue.removeAria')}
+                            title={t('chat.queue.removeAria')}
                             className="p-0.5 text-ag-textMuted hover:text-rose-500 transition-colors cursor-pointer"
                           >
                             <X className="h-3.5 w-3.5" />
@@ -1480,8 +1513,8 @@ export const ChatPanel: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => removeReferencedFile(filePath)}
-                        aria-label={`移除參照檔案 ${filePath}`}
-                        title="移除參照檔案"
+                        aria-label={t('chat.composer.removeReferencedFileAria', { path: filePath })}
+                        title={t('chat.composer.removeReferencedFileTitle')}
                         className="rounded-full p-0.5 hover:bg-ag-primary/20 text-ag-primary/80 hover:text-ag-primary transition-colors cursor-pointer"
                       >
                         <X className="h-2.5 w-2.5" />
@@ -1500,10 +1533,10 @@ export const ChatPanel: React.FC = () => {
               >
                 <span className="inline-flex items-center gap-1.5 font-medium">
                   <Users className="h-3.5 w-3.5 text-indigo-500" />
-                  <span>Swarm 多代理人協作模式</span>
+                  <span>{t('chat.composer.swarmBadgeTitle')}</span>
                 </span>
                 <span className="font-mono text-[10px] text-indigo-600/80 dark:text-indigo-300/80">
-                  自動啟用 Subagents
+                  {t('chat.composer.swarmBadgeHint')}
                 </span>
               </div>
             )}
@@ -1551,7 +1584,7 @@ export const ChatPanel: React.FC = () => {
                       type="button"
                       onClick={() => removeAttachment(att.id)}
                       className="flex h-5 w-5 items-center justify-center rounded-full bg-ag-panel hover:bg-rose-500 hover:text-white text-ag-textMuted border border-ag-border transition-all cursor-pointer shadow-2xs"
-                      title="移除附件"
+                      title={t('chat.composer.removeAttachment')}
                     >
                       <X className="h-3 w-3" />
                     </button>
@@ -1580,8 +1613,8 @@ export const ChatPanel: React.FC = () => {
               onPaste={handlePaste}
               placeholder={
                 isBusy
-                  ? 'Agent 執行中 — 輸入後續指示可加入排隊佇列 (Enter 加入佇列，Shift+Enter 換行)...'
-                  : '輸入指令、代碼重構要求或問題 (輸入 @ 參照檔案、/ 呼叫指令，Enter 發送，Shift+Enter 換行)...'
+                  ? t('chat.composer.busyPlaceholder')
+                  : t('chat.composer.idlePlaceholder')
               }
               className="w-full resize-none bg-transparent p-2 text-sm text-ag-textPrimary placeholder-slate-400 outline-none font-sans leading-relaxed"
             />
@@ -1594,8 +1627,8 @@ export const ChatPanel: React.FC = () => {
                   onClick={() => fileInputRef.current?.click()}
                   disabled={isBusy}
                   className="flex items-center justify-center h-6 w-6 rounded-lg border border-ag-border bg-ag-sidebar/60 text-ag-textSecondary hover:text-ag-primary hover:border-ag-primary/50 hover:bg-ag-primaryLight transition-all cursor-pointer shrink-0 shadow-xs disabled:opacity-40"
-                  title="上傳檔案或圖片 (可選多檔案，支援圖片與代碼文檔)"
-                  aria-label="上傳檔案"
+                  title={t('chat.composer.uploadFileTitle')}
+                  aria-label={t('chat.composer.uploadFileAria')}
                 >
                   <Plus className="h-3.5 w-3.5" />
                 </button>
@@ -1620,10 +1653,12 @@ export const ChatPanel: React.FC = () => {
                       ? 'border-ag-primary/40 bg-ag-primaryLight text-ag-primary shadow-soft font-semibold'
                       : 'border-ag-border bg-ag-sidebar/60 text-ag-textMuted hover:text-ag-textPrimary'
                   }`}
-                  title="切換是否自動審批所有操作 (包含終端指令)"
+                  title={t('chat.composer.autoApproveTitle')}
                 >
                   <Zap className={`h-3 w-3 ${autoApprove ? 'text-ag-primary fill-ag-primary/25' : 'text-ag-textMuted'}`} />
-                  <span>{autoApprove ? '⚡ 全自動審批 (All Approve)' : '手動審批 (Ask on Action)'}</span>
+                  <span>
+                    {autoApprove ? t('chat.composer.autoApproveOn') : t('chat.composer.autoApproveOff')}
+                  </span>
                 </button>
 
                 <span className="text-ag-border shrink-0">•</span>
@@ -1636,10 +1671,12 @@ export const ChatPanel: React.FC = () => {
                       ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 shadow-soft font-semibold'
                       : 'border-ag-border bg-ag-sidebar/60 text-ag-textMuted hover:text-ag-textPrimary'
                   }`}
-                  title="切換是否在獨立的 Git Worktree 隔離目錄中作業，完成後再合併回主工作目錄"
+                  title={t('chat.composer.worktreeTitle')}
                 >
                   <GitBranch className={`h-3 w-3 ${worktreeIsolationEnabled ? 'text-emerald-600 dark:text-emerald-400' : 'text-ag-textMuted'}`} />
-                  <span>{worktreeIsolationEnabled ? '🌿 Worktree 隔離' : '主目錄直作'}</span>
+                  <span>
+                    {worktreeIsolationEnabled ? t('chat.composer.worktreeOn') : t('chat.composer.worktreeOff')}
+                  </span>
                 </button>
 
                 <span className="text-ag-border shrink-0">•</span>
@@ -1652,10 +1689,12 @@ export const ChatPanel: React.FC = () => {
                       ? 'border-purple-500/50 bg-purple-500/15 text-purple-800 dark:text-purple-300 shadow-soft font-semibold'
                       : 'border-ag-border bg-ag-sidebar/60 text-ag-textMuted hover:text-ag-textPrimary'
                   }`}
-                  title="切換是否啟用多子代理人 (Subagents) 並行調度與任務拆解"
+                  title={t('chat.composer.subagentsTitle')}
                 >
                   <Bot className={`h-3 w-3 ${subagentsEnabled ? 'text-purple-600 dark:text-purple-400' : 'text-ag-textMuted'}`} />
-                  <span>{subagentsEnabled ? '🤖 Subagents 開啟' : '單一 Agent'}</span>
+                  <span>
+                    {subagentsEnabled ? t('chat.composer.subagentsOn') : t('chat.composer.subagentsOff')}
+                  </span>
                 </button>
 
                 {subagentsEnabled && (
@@ -1667,10 +1706,14 @@ export const ChatPanel: React.FC = () => {
                         ? 'border-amber-500/50 bg-amber-500/15 text-amber-800 dark:text-amber-300 shadow-soft font-semibold'
                         : 'border-ag-border bg-ag-sidebar/60 text-ag-textMuted hover:text-ag-textPrimary'
                     }`}
-                    title="強制調度模式：開啟後主代理人只負責規劃協調，所有讀寫與執行指令強制派發給 Researcher / Coder / Reviewer"
+                    title={t('chat.composer.strictOrchestrationTitle')}
                   >
                     <Layers className={`h-3 w-3 ${strictOrchestration ? 'text-amber-600 dark:text-amber-400' : 'text-ag-textMuted'}`} />
-                    <span>{strictOrchestration ? '🎯 強制調度' : '彈性調度'}</span>
+                    <span>
+                      {strictOrchestration
+                        ? t('chat.composer.strictOrchestrationOn')
+                        : t('chat.composer.strictOrchestrationOff')}
+                    </span>
                   </button>
                 )}
 
@@ -1700,7 +1743,7 @@ export const ChatPanel: React.FC = () => {
                       className="flex items-center space-x-1.5 rounded-xl bg-ag-primary px-3 py-2 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed shadow-soft transition-all cursor-pointer"
                     >
                       <ListOrdered className="h-3.5 w-3.5" />
-                      <span>加入佇列</span>
+                      <span>{t('chat.composer.enqueueShort')}</span>
                     </button>
                     <button
                       type="button"
@@ -1708,7 +1751,7 @@ export const ChatPanel: React.FC = () => {
                       className="flex items-center space-x-1.5 rounded-xl border border-rose-300 bg-rose-50 px-4 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 transition-all shadow-soft cursor-pointer"
                     >
                       <Square className="h-3 w-3 fill-rose-500 text-rose-500" />
-                      <span>停止</span>
+                      <span>{t('chat.composer.stop')}</span>
                     </button>
                   </>
                 ) : (
@@ -1717,7 +1760,7 @@ export const ChatPanel: React.FC = () => {
                     disabled={!inputPrompt.trim() && attachments.length === 0 && referencedFiles.length === 0}
                     className="flex items-center space-x-2 rounded-xl bg-ag-primary px-5 py-2 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed shadow-soft transition-all duration-150 active:scale-98 cursor-pointer"
                   >
-                    <span>發送</span>
+                    <span>{t('chat.composer.send')}</span>
                     <CornerDownLeft className="h-3.5 w-3.5" />
                   </button>
                 )}

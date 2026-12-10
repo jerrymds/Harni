@@ -1,28 +1,29 @@
 import type { Router } from './router.js';
 import { readJsonBody, sendJsonError, sendJsonResponse } from '../utils/http.js';
+import { st } from '../i18n/index.js';
 
 export function registerSwarmRoutes(router: Router): void {
   // GET /api/swarm/:sessionId - Return current swarm board state
-  router.get('/api/swarm/:sessionId', ({ res, params, ctx }) => {
+  router.get('/api/swarm/:sessionId', ({ res, params, ctx, locale }) => {
     try {
       const sessionId = params.sessionId || '';
       if (!sessionId) {
-        sendJsonResponse(res, 400, { error: 'Missing sessionId' });
+        sendJsonResponse(res, 400, { error: st(locale, 'common.missingSessionId') });
         return;
       }
       const board = ctx.engine.getSwarmBoardService().getBoardState(sessionId);
       sendJsonResponse(res, 200, board);
     } catch (err: unknown) {
-      sendJsonError(res, err);
+      sendJsonError(res, err, 500, undefined, locale);
     }
   });
 
   // POST /api/swarm/:sessionId/messages - Post a user message to the swarm board
-  router.post('/api/swarm/:sessionId/messages', async ({ req, res, params, ctx }) => {
+  router.post('/api/swarm/:sessionId/messages', async ({ req, res, params, ctx, locale }) => {
     try {
       const sessionId = params.sessionId || '';
       if (!sessionId) {
-        sendJsonResponse(res, 400, { error: 'Missing sessionId' });
+        sendJsonResponse(res, 400, { error: st(locale, 'common.missingSessionId') });
         return;
       }
       let body: { content?: unknown; channel?: unknown };
@@ -30,14 +31,14 @@ export function registerSwarmRoutes(router: Router): void {
         body = await readJsonBody<{ content?: unknown; channel?: unknown }>(req, ctx.readBodyOpts);
       } catch (err: unknown) {
         if (err instanceof SyntaxError) {
-          sendJsonResponse(res, 400, { error: 'Invalid JSON request body' });
+          sendJsonResponse(res, 400, { error: st(locale, 'http.invalidJsonBody') });
           return;
         }
         throw err;
       }
 
       if (!body || typeof body.content !== 'string' || !body.content.trim()) {
-        sendJsonResponse(res, 400, { error: 'Missing or invalid message content' });
+        sendJsonResponse(res, 400, { error: st(locale, 'swarm.invalidMessageContent') });
         return;
       }
       const channel = typeof body.channel === 'string' && body.channel.trim()
@@ -47,16 +48,16 @@ export function registerSwarmRoutes(router: Router): void {
       const message = ctx.engine.postUserSwarmMessage(sessionId, body.content, channel);
       sendJsonResponse(res, 200, { success: true, message });
     } catch (err: unknown) {
-      sendJsonError(res, err);
+      sendJsonError(res, err, 500, undefined, locale);
     }
   });
 
   // POST /api/swarm/:sessionId/model - Switch model for a swarm member
-  router.post('/api/swarm/:sessionId/model', async ({ req, res, params, ctx }) => {
+  router.post('/api/swarm/:sessionId/model', async ({ req, res, params, ctx, locale }) => {
     try {
       const sessionId = params.sessionId || '';
       if (!sessionId) {
-        sendJsonResponse(res, 400, { success: false, message: 'Missing sessionId' });
+        sendJsonResponse(res, 400, { success: false, message: st(locale, 'common.missingSessionId') });
         return;
       }
       let body: { name?: unknown; model?: unknown };
@@ -64,7 +65,7 @@ export function registerSwarmRoutes(router: Router): void {
         body = await readJsonBody<{ name?: unknown; model?: unknown }>(req, ctx.readBodyOpts);
       } catch (err: unknown) {
         if (err instanceof SyntaxError) {
-          sendJsonResponse(res, 400, { success: false, message: 'Invalid JSON request body' });
+          sendJsonResponse(res, 400, { success: false, message: st(locale, 'http.invalidJsonBody') });
           return;
         }
         throw err;
@@ -79,7 +80,7 @@ export function registerSwarmRoutes(router: Router): void {
       ) {
         sendJsonResponse(res, 400, {
           success: false,
-          message: 'Both name and model must be non-empty strings',
+          message: st(locale, 'swarm.invalidModelPayload'),
         });
         return;
       }
@@ -91,16 +92,16 @@ export function registerSwarmRoutes(router: Router): void {
       );
       sendJsonResponse(res, result.success ? 200 : 400, result);
     } catch (err: unknown) {
-      sendJsonError(res, err, 500, { success: false });
+      sendJsonError(res, err, 500, { success: false }, locale);
     }
   });
 
   // POST /api/swarm/:sessionId/worktree - Merge or discard a swarm member's worktree
-  router.post('/api/swarm/:sessionId/worktree', async ({ req, res, params, ctx }) => {
+  router.post('/api/swarm/:sessionId/worktree', async ({ req, res, params, ctx, locale }) => {
     try {
       const sessionId = params.sessionId || '';
       if (!sessionId) {
-        sendJsonResponse(res, 400, { success: false, message: 'Missing sessionId' });
+        sendJsonResponse(res, 400, { success: false, message: st(locale, 'common.missingSessionId') });
         return;
       }
       let body: { subagentId?: unknown; action?: unknown; commitMessage?: unknown };
@@ -112,7 +113,7 @@ export function registerSwarmRoutes(router: Router): void {
         }>(req, ctx.readBodyOpts);
       } catch (err: unknown) {
         if (err instanceof SyntaxError) {
-          sendJsonResponse(res, 400, { success: false, message: 'Invalid JSON request body' });
+          sendJsonResponse(res, 400, { success: false, message: st(locale, 'http.invalidJsonBody') });
           return;
         }
         throw err;
@@ -126,7 +127,7 @@ export function registerSwarmRoutes(router: Router): void {
       ) {
         sendJsonResponse(res, 400, {
           success: false,
-          message: "Invalid payload: requires subagentId and action ('merge' | 'discard')",
+          message: st(locale, 'swarm.invalidWorktreePayload'),
         });
         return;
       }
@@ -143,7 +144,7 @@ export function registerSwarmRoutes(router: Router): void {
       );
       sendJsonResponse(res, result.success ? 200 : 400, result);
     } catch (err: unknown) {
-      sendJsonError(res, err, 500, { success: false });
+      sendJsonError(res, err, 500, { success: false }, locale);
     }
   });
 }

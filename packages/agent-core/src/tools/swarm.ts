@@ -741,6 +741,7 @@ export class SwarmTool extends BaseTool<SwarmToolParams> {
       depth: (context.depth ?? 0) + 1,
       model: params.model,
       parentModel: context.model,
+      locale: context.locale,
       modelTierMap: context.modelTierMap,
       provider: context.provider,
       apiKey: context.apiKey,

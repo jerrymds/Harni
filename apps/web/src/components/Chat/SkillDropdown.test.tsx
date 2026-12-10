@@ -1,13 +1,15 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, act } from '@testing-library/react';
 import {
   SkillDropdown,
+  getDefaultBuiltinSkills,
   getSkillPrompt,
   getSkillIcon,
   getSkillDisplayName,
   isAntigravitySkill,
 } from './SkillDropdown.js';
+import { setCurrentLocale } from '../../i18n/index.js';
 import { useAgentStore } from '../../store/useAgentStore.js';
 import type { AgentSkill } from '@harni/types';
 
@@ -288,6 +290,45 @@ describe('SkillDropdown Helper Functions', () => {
         instructions: '',
       })
     ).toBe('決策訪談 (grill-me)');
+  });
+
+  it('resolves localized fallback builtin skill descriptions and updates live on locale change', () => {
+    const zhTwDefaults = getDefaultBuiltinSkills('zh-TW');
+    expect(zhTwDefaults.find((s) => s.name === 'find-skills')?.description).toBe(
+      '尋找與探索所需的 Agent 技能',
+    );
+    expect(zhTwDefaults.find((s) => s.name === 'skill-creator')?.description).toBe(
+      '建立與設計全新客製化 Agent 技能',
+    );
+
+    const prevFetchSkills = useAgentStore.getState().fetchSkills;
+    try {
+      useAgentStore.setState({
+        skills: [],
+        fetchSkills: vi.fn().mockResolvedValue(undefined),
+        locale: 'en',
+      });
+      setCurrentLocale('en');
+
+      render(<SkillDropdown onSelectPrompt={vi.fn()} />);
+      fireEvent.click(screen.getByRole('button', { name: /Skills/i }));
+      expect(
+        screen.getByText('Search and discover Agent skills you need'),
+      ).toBeInTheDocument();
+
+      act(() => {
+        setCurrentLocale('zh-CN');
+        useAgentStore.setState({ locale: 'zh-CN' });
+      });
+
+      expect(screen.getByText('查找与探索所需的 Agent 技能')).toBeInTheDocument();
+    } finally {
+      setCurrentLocale('zh-TW');
+      useAgentStore.setState({
+        locale: 'zh-TW',
+        fetchSkills: prevFetchSkills,
+      });
+    }
   });
 });
 

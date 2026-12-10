@@ -1,4 +1,5 @@
 import type {
+  AppLocale,
   ChatMessage,
   FileDiff,
   FileDiagnosticsResult,
@@ -24,6 +25,7 @@ export interface SpawnSubagentParams {
   depth?: number;
   model?: string;
   parentModel?: string;
+  locale?: AppLocale;
   modelTierMap?: Partial<Record<SubagentModelTier, string>>;
   provider?: LLMProviderType;
   workspaceRoot?: string;

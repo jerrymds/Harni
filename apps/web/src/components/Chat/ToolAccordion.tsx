@@ -16,6 +16,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import type { ChatMessage, ToolResult } from '@harni/types';
+import { useI18n } from '../../i18n/useI18n.js';
 
 interface ToolAccordionProps {
   msg: ChatMessage;
@@ -28,6 +29,7 @@ export const ToolAccordion: React.FC<ToolAccordionProps> = memo(({
 }) => {
   const [isOpen, setIsOpen] = useState(defaultOpen);
   const [isCopied, setIsCopied] = useState(false);
+  const { t } = useI18n();
 
   const toolResult = msg.toolResult;
   const isError = toolResult?.isError;
@@ -40,21 +42,21 @@ export const ToolAccordion: React.FC<ToolAccordionProps> = memo(({
     toolResult?.summary ||
     (msg.content && msg.content.length > 0
       ? msg.content.slice(0, 45)
-      : 'Tool Execution Result');
+      : t('chat.tool.defaultSummary'));
 
   // Determine friendly tool name & icon
   const getToolInfo = () => {
     const toolNameLower = (msg.name || '').toLowerCase();
     const summaryLower = summary.toLowerCase();
     if (summaryLower.includes('ask_question') || summaryLower.includes('使用者已回答') || summaryLower.includes('提問')) {
-      return { label: 'ask_question (提問回覆)', icon: <HelpCircle className="h-3.5 w-3.5 text-ag-primary" /> };
+      return { label: t('chat.tool.labels.askQuestion'), icon: <HelpCircle className="h-3.5 w-3.5 text-ag-primary" /> };
     }
     if (
       toolNameLower.includes('memory_search') ||
       summaryLower.includes('memory_search') ||
       summaryLower.includes('memory item(s)')
     ) {
-      return { label: 'memory_search (搜尋記憶)', icon: <Brain className="h-3.5 w-3.5 text-ag-primary" /> };
+      return { label: t('chat.tool.labels.memorySearch'), icon: <Brain className="h-3.5 w-3.5 text-ag-primary" /> };
     }
     if (
       toolNameLower.includes('memory_save') ||
@@ -62,7 +64,7 @@ export const ToolAccordion: React.FC<ToolAccordionProps> = memo(({
       summaryLower.startsWith('memory created') ||
       summaryLower.startsWith('memory updated')
     ) {
-      return { label: 'memory_save (儲存記憶)', icon: <Brain className="h-3.5 w-3.5 text-emerald-600" /> };
+      return { label: t('chat.tool.labels.memorySave'), icon: <Brain className="h-3.5 w-3.5 text-emerald-600" /> };
     }
     if (
       toolNameLower.includes('memory_forget') ||
@@ -70,7 +72,7 @@ export const ToolAccordion: React.FC<ToolAccordionProps> = memo(({
       summaryLower.startsWith('deleted memory') ||
       summaryLower.includes('explicit id required to delete')
     ) {
-      return { label: 'memory_forget (刪除記憶)', icon: <Brain className="h-3.5 w-3.5 text-amber-600" /> };
+      return { label: t('chat.tool.labels.memoryForget'), icon: <Brain className="h-3.5 w-3.5 text-amber-600" /> };
     }
     if (
       toolNameLower.includes('mcp_harni_memory_') ||
@@ -129,18 +131,18 @@ export const ToolAccordion: React.FC<ToolAccordionProps> = memo(({
           {isError ? (
             <span className="flex items-center space-x-1 text-rose-700 text-[10.5px] font-medium bg-rose-50 border border-rose-200 rounded-full px-2 py-0.5">
               <AlertCircle className="h-3 w-3 text-rose-500" />
-              <span>Failed</span>
+              <span>{t('chat.accordion.failed')}</span>
             </span>
           ) : (
             <span className="flex items-center space-x-1 text-emerald-800 text-[10.5px] font-medium bg-emerald-50 border border-emerald-200 rounded-full px-2 py-0.5">
               <CheckCircle2 className="h-3 w-3 text-emerald-600" />
-              <span>Executed</span>
+              <span>{t('chat.accordion.executed')}</span>
             </span>
           )}
 
           <div className="flex items-center space-x-1 text-ag-textMuted hover:text-ag-textPrimary">
             <span className="text-[10px] hidden sm:inline">
-              {isOpen ? '收合' : '展開'}
+              {isOpen ? t('chat.accordion.collapse') : t('chat.accordion.expand')}
             </span>
             {isOpen ? (
               <ChevronDown className="h-3.5 w-3.5 text-ag-textMuted" />
@@ -158,24 +160,24 @@ export const ToolAccordion: React.FC<ToolAccordionProps> = memo(({
             <button
               onClick={handleCopy}
               className="flex items-center space-x-1 rounded-md border border-ag-border bg-ag-panel px-2 py-1 text-[10px] text-ag-textSecondary hover:text-ag-textPrimary hover:bg-ag-sidebar shadow-soft cursor-pointer transition-colors"
-              title="複製輸出內容"
+              title={t('chat.tool.copyOutputTitle')}
             >
               {isCopied ? (
                 <>
                   <Check className="h-3 w-3 text-emerald-600" />
-                  <span className="text-emerald-600 font-medium">已複製</span>
+                  <span className="text-emerald-600 font-medium">{t('chat.tool.copied')}</span>
                 </>
               ) : (
                 <>
                   <Copy className="h-3 w-3 text-ag-textMuted" />
-                  <span>複製</span>
+                  <span>{t('chat.tool.copy')}</span>
                 </>
               )}
             </button>
           </div>
 
           <pre className="max-h-60 overflow-y-auto whitespace-pre-wrap text-ag-textPrimary text-[11.5px] leading-relaxed select-text font-mono pr-8 custom-scrollbar">
-            {outputStr || '(無輸出內容)'}
+            {outputStr || t('chat.tool.noOutput')}
           </pre>
         </div>
       )}

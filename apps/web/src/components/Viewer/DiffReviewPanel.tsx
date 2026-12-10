@@ -16,41 +16,44 @@ import type {
   GitFileRevertResult,
   GitWorkingTreeChangesResponse,
 } from '@harni/types';
+import { useI18n } from '../../i18n/useI18n.js';
+import type { TranslationKey } from '../../i18n/types.js';
 import { useAgentStore, useShallow } from '../../store/useAgentStore.js';
 import { apiFetch } from '../../store/utils.js';
 
 const STATUS_BADGE_MAP: Record<
   GitChangedFileStatus,
-  { label: string; badgeClass: string; title: string }
+  { label: string; badgeClass: string; titleKey: TranslationKey }
 > = {
   modified: {
     label: 'M',
     badgeClass: 'border-amber-400/50 bg-amber-500/15 text-amber-700 dark:text-amber-300',
-    title: 'Modified',
+    titleKey: 'editor.diff.statusLabels.modified',
   },
   added: {
     label: 'A',
     badgeClass: 'border-emerald-400/50 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
-    title: 'Added',
+    titleKey: 'editor.diff.statusLabels.added',
   },
   deleted: {
     label: 'D',
     badgeClass: 'border-rose-400/50 bg-rose-500/15 text-rose-700 dark:text-rose-300',
-    title: 'Deleted',
+    titleKey: 'editor.diff.statusLabels.deleted',
   },
   renamed: {
     label: 'R',
     badgeClass: 'border-sky-400/50 bg-sky-500/15 text-sky-700 dark:text-sky-300',
-    title: 'Renamed',
+    titleKey: 'editor.diff.statusLabels.renamed',
   },
   untracked: {
     label: '?',
     badgeClass: 'border-purple-400/50 bg-purple-500/15 text-purple-700 dark:text-purple-300',
-    title: 'Untracked',
+    titleKey: 'editor.diff.statusLabels.untracked',
   },
 };
 
 export const DiffReviewPanel: React.FC = () => {
+  const { t } = useI18n();
   const {
     isDiffReviewOpen,
     setDiffReviewOpen,
@@ -113,16 +116,16 @@ export const DiffReviewPanel: React.FC = () => {
       const res = await apiFetch(`/api/git/changes${query ? `?${query}` : ''}`);
       if (!res.ok) {
         const errBody = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(errBody.error || `讀取 Git 變更失敗 (${res.status})`);
+        throw new Error(errBody.error || t('editor.diff.fetchChangesErrorStatus', { status: res.status }));
       }
       const data = (await res.json()) as GitWorkingTreeChangesResponse;
       setChanges(data);
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : '讀取 Git 變更失敗');
+      setErrorMsg(err instanceof Error ? err.message : t('editor.diff.fetchChangesError'));
     } finally {
       setIsLoading(false);
     }
-  }, [workspaceRoot]);
+  }, [workspaceRoot, t]);
 
   useEffect(() => {
     if (isDiffReviewOpen) {
@@ -154,14 +157,14 @@ export const DiffReviewPanel: React.FC = () => {
       const res = await apiFetch(`/api/git/file-diff?${params.toString()}`);
       if (!res.ok) {
         const errBody = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(errBody.error || `讀取檔案差異失敗 (${res.status})`);
+        throw new Error(errBody.error || t('editor.diff.fetchFileDiffErrorStatus', { status: res.status }));
       }
       const diff = (await res.json()) as FileDiff;
       setActiveDiff(diff);
       setDocumentViewerOpen(true);
       setDiffReviewOpen(false);
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : '讀取檔案差異失敗');
+      setErrorMsg(err instanceof Error ? err.message : t('editor.diff.fetchFileDiffError'));
     } finally {
       setOpeningPath(null);
     }
@@ -181,13 +184,13 @@ export const DiffReviewPanel: React.FC = () => {
       });
       const result = (await res.json().catch(() => ({}))) as Partial<GitFileRevertResult>;
       if (!res.ok || !result.success) {
-        throw new Error(result.message || `還原檔案 ${filePath} 失敗`);
+        throw new Error(result.message || t('editor.diff.revertFileErrorPath', { path: filePath }));
       }
       setConfirmingPath(null);
       loadDirectory('');
       await fetchChanges();
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : '還原檔案失敗');
+      setErrorMsg(err instanceof Error ? err.message : t('editor.diff.revertFileError'));
     } finally {
       setRevertingPath(null);
     }
@@ -196,9 +199,7 @@ export const DiffReviewPanel: React.FC = () => {
   const handleAiGenerateCommit = () => {
     if (isBusy) return;
     setDiffReviewOpen(false);
-    sendPrompt(
-      '請使用 git_smart_commit 技能檢查當前 Git 異動並生成標準 Commit Message，不要執行測試',
-    );
+    sendPrompt(t('editor.diff.aiCommitPrompt'));
   };
 
   if (!isDiffReviewOpen) {
@@ -214,7 +215,7 @@ export const DiffReviewPanel: React.FC = () => {
       data-testid="diff-review-panel"
       role="dialog"
       aria-modal="true"
-      aria-label="Git 變更總覽"
+      aria-label={t('editor.diff.title')}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 backdrop-blur-xs p-4"
       onClick={() => setDiffReviewOpen(false)}
     >
@@ -230,12 +231,12 @@ export const DiffReviewPanel: React.FC = () => {
             </div>
             <div className="flex items-center space-x-2 min-w-0">
               <h2 className="text-sm font-bold text-ag-textPrimary truncate">
-                Git 變更總覽
+                {t('editor.diff.title')}
               </h2>
               {changes?.isGitRepo && (
                 <div className="flex items-center space-x-1.5 font-mono text-[11px]">
                   <span className="rounded-md border border-ag-border bg-ag-panel px-2 py-0.5 text-ag-textSecondary">
-                    {files.length} 個檔案
+                    {t('editor.diff.fileCount', { count: files.length })}
                   </span>
                   <span className="rounded-md border border-emerald-400/40 bg-emerald-500/10 px-1.5 py-0.5 text-emerald-700 dark:text-emerald-300 font-semibold">
                     +{totalAdditions}
@@ -253,8 +254,8 @@ export const DiffReviewPanel: React.FC = () => {
               type="button"
               onClick={() => void fetchChanges()}
               disabled={isLoading}
-              aria-label="重新整理"
-              title="重新整理"
+              aria-label={t('editor.diff.refresh')}
+              title={t('editor.diff.refresh')}
               className="rounded-lg border border-ag-border bg-ag-panel p-1.5 text-ag-textSecondary hover:bg-ag-sidebar hover:text-ag-textPrimary transition-colors cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin' : ''}`} />
@@ -262,8 +263,8 @@ export const DiffReviewPanel: React.FC = () => {
             <button
               type="button"
               onClick={() => setDiffReviewOpen(false)}
-              aria-label="關閉"
-              title="關閉"
+              aria-label={t('editor.diff.close')}
+              title={t('editor.diff.close')}
               className="rounded-lg border border-ag-border bg-ag-panel p-1.5 text-ag-textSecondary hover:bg-ag-sidebar hover:text-ag-textPrimary transition-colors cursor-pointer"
             >
               <X className="h-3.5 w-3.5" />
@@ -282,15 +283,15 @@ export const DiffReviewPanel: React.FC = () => {
 
           {isLoading && !changes ? (
             <div className="py-12 text-center text-xs text-ag-textMuted">
-              正在掃描 Git 工作區變更...
+              {t('editor.diff.scanning')}
             </div>
           ) : changes && !changes.isGitRepo ? (
             <div className="py-12 text-center text-xs text-ag-textMuted">
-              目前工作目錄不是 Git 儲存庫。
+              {t('editor.diff.notGitRepo')}
             </div>
           ) : files.length === 0 ? (
             <div className="py-12 text-center text-xs text-ag-textMuted">
-              目前工作區乾淨無任何未提交變更。
+              {t('editor.diff.cleanWorkspace')}
             </div>
           ) : (
             files.map((file) => {
@@ -312,7 +313,7 @@ export const DiffReviewPanel: React.FC = () => {
                 >
                   <div className="flex items-center space-x-2.5 min-w-0 flex-1">
                     <span
-                      title={badge.title}
+                      title={t(badge.titleKey)}
                       className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border font-mono text-[10px] font-bold ${badge.badgeClass}`}
                     >
                       {badge.label}
@@ -323,7 +324,7 @@ export const DiffReviewPanel: React.FC = () => {
                     </span>
                     {isOpening && (
                       <span className="text-[10px] text-ag-primary font-mono shrink-0">
-                        開啟中...
+                        {t('editor.diff.opening')}
                       </span>
                     )}
                   </div>
@@ -350,7 +351,7 @@ export const DiffReviewPanel: React.FC = () => {
                           className="flex items-center space-x-1 rounded-lg bg-rose-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-rose-700 transition-colors cursor-pointer disabled:opacity-50"
                         >
                           <Check className="h-3 w-3" />
-                          <span>{isReverting ? '還原中...' : '確認還原'}</span>
+                          <span>{isReverting ? t('editor.diff.reverting') : t('editor.diff.confirmRevert')}</span>
                         </button>
                         <button
                           type="button"
@@ -358,7 +359,7 @@ export const DiffReviewPanel: React.FC = () => {
                           onClick={() => setConfirmingPath(null)}
                           className="rounded-lg border border-ag-border bg-ag-panel px-2 py-1 text-[11px] text-ag-textSecondary hover:text-ag-textPrimary transition-colors cursor-pointer"
                         >
-                          取消
+                          {t('editor.diff.cancel')}
                         </button>
                       </div>
                     ) : (
@@ -366,10 +367,10 @@ export const DiffReviewPanel: React.FC = () => {
                         type="button"
                         onClick={() => setConfirmingPath(file.path)}
                         className="flex items-center space-x-1 rounded-lg border border-ag-border bg-ag-panel px-2 py-1 text-[11px] font-medium text-ag-textSecondary hover:border-rose-400 hover:bg-rose-500/10 hover:text-rose-600 transition-colors cursor-pointer"
-                        title={`還原 ${file.path}`}
+                        title={t('editor.diff.revertTitle', { path: file.path })}
                       >
                         <RotateCcw className="h-3 w-3" />
-                        <span>還原</span>
+                        <span>{t('editor.diff.revert')}</span>
                       </button>
                     )}
                   </div>
@@ -382,7 +383,7 @@ export const DiffReviewPanel: React.FC = () => {
         {/* Footer */}
         <div className="flex items-center justify-between border-t border-ag-border bg-ag-sidebar/50 px-5 py-3">
           <span className="text-[11px] text-ag-textMuted">
-            點擊檔案可開啟 Monaco Diff 檢視器對比變更
+            {t('editor.diff.footerHint')}
           </span>
           <button
             type="button"
@@ -391,7 +392,7 @@ export const DiffReviewPanel: React.FC = () => {
             className="flex items-center space-x-1.5 rounded-xl bg-ag-primary px-3.5 py-1.5 text-xs font-semibold text-white shadow-soft hover:opacity-90 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <Sparkles className="h-3.5 w-3.5" />
-            <span>🤖 AI 生成 Commit</span>
+            <span>{t('editor.diff.aiGenerateCommit')}</span>
           </button>
         </div>
       </div>

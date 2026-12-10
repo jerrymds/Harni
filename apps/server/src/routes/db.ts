@@ -2,6 +2,7 @@ import type { ChatMessage, ChatSession, WorkspaceFolder } from '@harni/types';
 import type { Router } from './router.js';
 import { readJsonBody, sendJsonError, sendJsonResponse } from '../utils/http.js';
 import { assertValidFolderPath } from '../utils/workspaceSecurity.js';
+import { st } from '../i18n/index.js';
 
 function validateFolderPathInRecord(
   folder: unknown,
@@ -45,7 +46,7 @@ export function registerDbRoutes(router: Router): void {
   });
 
   // 3. Save/update session(s)
-  router.post('/api/db/sessions', async ({ req, res, ctx }) => {
+  router.post('/api/db/sessions', async ({ req, res, ctx, locale }) => {
     try {
       const body = await readJsonBody<ChatSession | ChatSession[]>(req, ctx.readBodyOpts);
       if (Array.isArray(body)) {
@@ -55,12 +56,12 @@ export function registerDbRoutes(router: Router): void {
       }
       sendJsonResponse(res, 200, { success: true });
     } catch (err: unknown) {
-      sendJsonError(res, err);
+      sendJsonError(res, err, 500, undefined, locale);
     }
   });
 
   // 4. Save or append messages to session
-  router.post('/api/db/sessions/:id/messages', async ({ req, res, params, ctx }) => {
+  router.post('/api/db/sessions/:id/messages', async ({ req, res, params, ctx, locale }) => {
     try {
       const sessionId = params.id;
       const body = await readJsonBody<ChatMessage | ChatMessage[]>(req, ctx.readBodyOpts);
@@ -71,30 +72,30 @@ export function registerDbRoutes(router: Router): void {
       }
       sendJsonResponse(res, 200, { success: true });
     } catch (err: unknown) {
-      sendJsonError(res, err);
+      sendJsonError(res, err, 500, undefined, locale);
     }
   });
 
   // 5. Clear messages for session
-  router.delete('/api/db/sessions/:id/messages', ({ res, params, ctx }) => {
+  router.delete('/api/db/sessions/:id/messages', ({ res, params, ctx, locale }) => {
     try {
       const sessionId = params.id;
       ctx.dbService.clearSessionMessages(sessionId);
       sendJsonResponse(res, 200, { success: true });
     } catch (err: unknown) {
-      sendJsonError(res, err);
+      sendJsonError(res, err, 500, undefined, locale);
     }
   });
 
   // 6. Single session details (with messages)
-  router.get('/api/db/sessions/:id', ({ res, params, ctx }) => {
+  router.get('/api/db/sessions/:id', ({ res, params, ctx, locale }) => {
     try {
       const sessionId = params.id;
       const session = ctx.dbService.getSession(sessionId);
       if (session) {
         sendJsonResponse(res, 200, session);
       } else {
-        sendJsonResponse(res, 404, { error: 'Session not found' });
+        sendJsonResponse(res, 404, { error: st(locale, 'db.sessionNotFound') });
       }
     } catch (err: unknown) {
       const errorMsg = err instanceof Error ? err.message : String(err);
@@ -103,29 +104,29 @@ export function registerDbRoutes(router: Router): void {
   });
 
   // 7. Delete session
-  router.delete('/api/db/sessions/:id', async ({ res, params, ctx }) => {
+  router.delete('/api/db/sessions/:id', async ({ res, params, ctx, locale }) => {
     try {
       const sessionId = params.id;
       ctx.dbService.deleteSession(sessionId);
       await ctx.engine.deleteSessionGitArtifacts(sessionId);
       sendJsonResponse(res, 200, { success: true });
     } catch (err: unknown) {
-      sendJsonError(res, err);
+      sendJsonError(res, err, 500, undefined, locale);
     }
   });
 
   // 8. Folders list
-  router.get('/api/db/folders', ({ res, ctx }) => {
+  router.get('/api/db/folders', ({ res, ctx, locale }) => {
     try {
       const folders = ctx.dbService.getFolders();
       sendJsonResponse(res, 200, { folders });
     } catch (err: unknown) {
-      sendJsonError(res, err);
+      sendJsonError(res, err, 500, undefined, locale);
     }
   });
 
   // 9. Save folder(s)
-  router.post('/api/db/folders', async ({ req, res, ctx }) => {
+  router.post('/api/db/folders', async ({ req, res, ctx, locale }) => {
     try {
       const body = await readJsonBody<WorkspaceFolder | WorkspaceFolder[]>(req, ctx.readBodyOpts);
       if (Array.isArray(body)) {
@@ -139,32 +140,32 @@ export function registerDbRoutes(router: Router): void {
       }
       sendJsonResponse(res, 200, { success: true });
     } catch (err: unknown) {
-      sendJsonError(res, err);
+      sendJsonError(res, err, 500, undefined, locale);
     }
   });
 
   // 10. Delete folder
-  router.delete('/api/db/folders/:id', ({ res, params, ctx }) => {
+  router.delete('/api/db/folders/:id', ({ res, params, ctx, locale }) => {
     try {
       const folderId = params.id;
       ctx.dbService.deleteFolder(folderId);
       sendJsonResponse(res, 200, { success: true });
     } catch (err: unknown) {
-      sendJsonError(res, err);
+      sendJsonError(res, err, 500, undefined, locale);
     }
   });
 
   // 11. Settings get & set
-  router.get('/api/db/settings', ({ res, ctx }) => {
+  router.get('/api/db/settings', ({ res, ctx, locale }) => {
     try {
       const settings = ctx.dbService.getSettings();
       sendJsonResponse(res, 200, { settings });
     } catch (err: unknown) {
-      sendJsonError(res, err);
+      sendJsonError(res, err, 500, undefined, locale);
     }
   });
 
-  router.post('/api/db/settings', async ({ req, res, ctx }) => {
+  router.post('/api/db/settings', async ({ req, res, ctx, locale }) => {
     try {
       const body = await readJsonBody<Record<string, string>>(req, ctx.readBodyOpts);
       if (body && typeof body === 'object' && !Array.isArray(body)) {
@@ -207,12 +208,12 @@ export function registerDbRoutes(router: Router): void {
       }
       sendJsonResponse(res, 200, { success: true });
     } catch (err: unknown) {
-      sendJsonError(res, err);
+      sendJsonError(res, err, 500, undefined, locale);
     }
   });
 
   // 12. Legacy Data Import (e.g. from localStorage)
-  router.post('/api/db/import', async ({ req, res, ctx }) => {
+  router.post('/api/db/import', async ({ req, res, ctx, locale }) => {
     try {
       const body = await readJsonBody<{
         folders?: WorkspaceFolder[];
@@ -227,7 +228,7 @@ export function registerDbRoutes(router: Router): void {
       const result = ctx.dbService.importLegacyData(body || {});
       sendJsonResponse(res, 200, { success: true, ...result });
     } catch (err: unknown) {
-      sendJsonError(res, err);
+      sendJsonError(res, err, 500, undefined, locale);
     }
   });
 }

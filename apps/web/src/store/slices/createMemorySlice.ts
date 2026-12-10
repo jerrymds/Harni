@@ -17,6 +17,7 @@ import type {
 } from '@harni/types';
 import type { AgentStoreState, MemorySlice } from '../types.js';
 import { apiFetch } from '../utils.js';
+import { t } from '../../i18n/index.js';
 
 const INITIAL_MEMORY_STATS: MemoryStats = {
   total: 0,
@@ -155,7 +156,7 @@ export const createMemorySlice: StateCreator<AgentStoreState, [], [], MemorySlic
       const qs = params.toString();
       const res = await apiFetch(qs ? `/api/memories?${qs}` : '/api/memories');
       if (!res.ok) {
-        const message = await readApiErrorMessage(res, `載入記憶失敗 (${res.status})`);
+        const message = await readApiErrorMessage(res, t('notifications.memory.fetchFailed', { status: res.status }));
         set({ memoryError: message });
         return;
       }
@@ -183,7 +184,7 @@ export const createMemorySlice: StateCreator<AgentStoreState, [], [], MemorySlic
         };
       });
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : '無法載入記憶';
+      const message = err instanceof Error ? err.message : t('notifications.memory.fetchError');
       set({ memoryError: message });
     } finally {
       set({ isLoadingMemories: false });
@@ -208,7 +209,7 @@ export const createMemorySlice: StateCreator<AgentStoreState, [], [], MemorySlic
       });
 
       if (!res.ok) {
-        const message = await readApiErrorMessage(res, `建立記憶失敗 (${res.status})`);
+        const message = await readApiErrorMessage(res, t('notifications.memory.createFailedStatus', { status: res.status }));
         set({ memoryError: message });
         return null;
       }
@@ -229,7 +230,7 @@ export const createMemorySlice: StateCreator<AgentStoreState, [], [], MemorySlic
       });
       return created;
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : '建立記憶失敗';
+      const message = err instanceof Error ? err.message : t('notifications.memory.createFailed');
       set({ memoryError: message });
       return null;
     }
@@ -253,7 +254,7 @@ export const createMemorySlice: StateCreator<AgentStoreState, [], [], MemorySlic
       });
 
       if (!res.ok) {
-        const message = await readApiErrorMessage(res, `更新記憶失敗 (${res.status})`);
+        const message = await readApiErrorMessage(res, t('notifications.memory.updateFailedStatus', { status: res.status }));
         set({ memoryError: message });
         return null;
       }
@@ -270,7 +271,7 @@ export const createMemorySlice: StateCreator<AgentStoreState, [], [], MemorySlic
       });
       return updated;
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : '更新記憶失敗';
+      const message = err instanceof Error ? err.message : t('notifications.memory.updateFailed');
       set({ memoryError: message });
       return null;
     }
@@ -284,7 +285,7 @@ export const createMemorySlice: StateCreator<AgentStoreState, [], [], MemorySlic
       });
 
       if (!res.ok) {
-        const message = await readApiErrorMessage(res, `刪除記憶失敗 (${res.status})`);
+        const message = await readApiErrorMessage(res, t('notifications.memory.deleteFailedStatus', { status: res.status }));
         set({ memoryError: message });
         return false;
       }
@@ -300,7 +301,7 @@ export const createMemorySlice: StateCreator<AgentStoreState, [], [], MemorySlic
       });
       return true;
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : '刪除記憶失敗';
+      const message = err instanceof Error ? err.message : t('notifications.memory.deleteFailed');
       set({ memoryError: message });
       return false;
     }
@@ -347,7 +348,7 @@ export const createMemorySlice: StateCreator<AgentStoreState, [], [], MemorySlic
       });
 
       if (!res.ok) {
-        const message = await readApiErrorMessage(res, `儲存記憶學習模式失敗 (${res.status})`);
+        const message = await readApiErrorMessage(res, t('notifications.memory.saveLearningModeFailedStatus', { status: res.status }));
         set({ memoryError: message });
         return false;
       }
@@ -367,7 +368,7 @@ export const createMemorySlice: StateCreator<AgentStoreState, [], [], MemorySlic
       });
       return true;
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : '儲存記憶學習模式失敗';
+      const message = err instanceof Error ? err.message : t('notifications.memory.saveLearningModeFailed');
       set({ memoryError: message });
       return false;
     } finally {
@@ -391,7 +392,7 @@ export const createMemorySlice: StateCreator<AgentStoreState, [], [], MemorySlic
       });
 
       if (!res.ok) {
-        const message = await readApiErrorMessage(res, `儲存語義向量設定失敗 (${res.status})`);
+        const message = await readApiErrorMessage(res, t('notifications.memory.saveEmbeddingFailedStatus', { status: res.status }));
         set({ memoryError: message });
         return false;
       }
@@ -413,7 +414,7 @@ export const createMemorySlice: StateCreator<AgentStoreState, [], [], MemorySlic
       }));
       return true;
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : '儲存語義向量設定失敗';
+      const message = err instanceof Error ? err.message : t('notifications.memory.saveEmbeddingFailed');
       set({ memoryError: message });
       return false;
     } finally {
@@ -431,7 +432,7 @@ export const createMemorySlice: StateCreator<AgentStoreState, [], [], MemorySlic
       });
 
       if (!res.ok) {
-        const message = await readApiErrorMessage(res, `儲存自動反思模型設定失敗 (${res.status})`);
+        const message = await readApiErrorMessage(res, t('notifications.memory.saveReflectionModelFailedStatus', { status: res.status }));
         set({ memoryError: message });
         return false;
       }
@@ -444,7 +445,7 @@ export const createMemorySlice: StateCreator<AgentStoreState, [], [], MemorySlic
       });
       return true;
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : '儲存自動反思模型設定失敗';
+      const message = err instanceof Error ? err.message : t('notifications.memory.saveReflectionModelFailed');
       set({ memoryError: message });
       return false;
     } finally {
@@ -463,7 +464,7 @@ export const createMemorySlice: StateCreator<AgentStoreState, [], [], MemorySlic
       });
 
       if (!res.ok) {
-        const message = await readApiErrorMessage(res, `重建向量索引失敗 (${res.status})`);
+        const message = await readApiErrorMessage(res, t('notifications.memory.reindexFailedStatus', { status: res.status }));
         set({ memoryError: message });
         return null;
       }
@@ -471,7 +472,7 @@ export const createMemorySlice: StateCreator<AgentStoreState, [], [], MemorySlic
       const result = (await res.json()) as { indexedCount: number; failedCount: number };
       return result;
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : '重建向量索引失敗';
+      const message = err instanceof Error ? err.message : t('notifications.memory.reindexFailed');
       set({ memoryError: message });
       return null;
     } finally {
@@ -490,7 +491,7 @@ export const createMemorySlice: StateCreator<AgentStoreState, [], [], MemorySlic
       });
 
       if (!res.ok) {
-        const message = await readApiErrorMessage(res, `檢測記憶過期失敗 (${res.status})`);
+        const message = await readApiErrorMessage(res, t('notifications.memory.checkStalenessFailedStatus', { status: res.status }));
         set({ memoryError: message });
         return null;
       }
@@ -508,7 +509,7 @@ export const createMemorySlice: StateCreator<AgentStoreState, [], [], MemorySlic
       await get().fetchMemories();
       return report;
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : '檢測記憶過期失敗';
+      const message = err instanceof Error ? err.message : t('notifications.memory.checkStalenessFailed');
       set({ memoryError: message });
       return null;
     } finally {
@@ -527,7 +528,7 @@ export const createMemorySlice: StateCreator<AgentStoreState, [], [], MemorySlic
       });
 
       if (!res.ok) {
-        const message = await readApiErrorMessage(res, `確認記憶有效失敗 (${res.status})`);
+        const message = await readApiErrorMessage(res, t('notifications.memory.verifyFailedStatus', { status: res.status }));
         set({ memoryError: message });
         return null;
       }
@@ -540,7 +541,7 @@ export const createMemorySlice: StateCreator<AgentStoreState, [], [], MemorySlic
       }));
       return updated;
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : '確認記憶有效失敗';
+      const message = err instanceof Error ? err.message : t('notifications.memory.verifyFailed');
       set({ memoryError: message });
       return null;
     }
@@ -560,7 +561,7 @@ export const createMemorySlice: StateCreator<AgentStoreState, [], [], MemorySlic
       });
 
       if (!res.ok) {
-        const message = await readApiErrorMessage(res, `晉升記憶失敗 (${res.status})`);
+        const message = await readApiErrorMessage(res, t('notifications.memory.promoteFailedStatus', { status: res.status }));
         set({ memoryError: message });
         return null;
       }
@@ -572,7 +573,7 @@ export const createMemorySlice: StateCreator<AgentStoreState, [], [], MemorySlic
       }));
       return result;
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : '晉升記憶失敗';
+      const message = err instanceof Error ? err.message : t('notifications.memory.promoteFailed');
       set({ memoryError: message });
       return null;
     }
@@ -674,7 +675,7 @@ export const createMemorySlice: StateCreator<AgentStoreState, [], [], MemorySlic
 
       const res = await apiFetch(`/api/memories/episodes?${params.toString()}`);
       if (!res.ok) {
-        const message = await readApiErrorMessage(res, `搜尋歷史對話失敗 (${res.status})`);
+        const message = await readApiErrorMessage(res, t('notifications.memory.searchEpisodesFailedStatus', { status: res.status }));
         set({ memoryError: message });
         return;
       }
@@ -685,7 +686,7 @@ export const createMemorySlice: StateCreator<AgentStoreState, [], [], MemorySlic
         memoryError: null,
       });
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : '搜尋歷史對話失敗';
+      const message = err instanceof Error ? err.message : t('notifications.memory.searchEpisodesFailed');
       set({ memoryError: message });
     } finally {
       set({ isSearchingEpisodes: false });

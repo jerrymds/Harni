@@ -12,6 +12,7 @@ import {
 import { GoogleAuthPage, escapeHtml } from '../services/googleAuthPage.js';
 import { AnthropicAuthPage } from '../services/anthropicAuthPage.js';
 import { OpenAIAuthPage } from '../services/openaiAuthPage.js';
+import { st } from '../i18n/index.js';
 
 const LOCAL_HOST_PATTERN = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
 
@@ -43,7 +44,7 @@ function resolveSafeGoogleRedirectUri(req: http.IncomingMessage): string {
 
 export function registerAuthRoutes(router: Router): void {
   // --- Google OAuth Config Endpoint ---
-  router.post('/api/auth/google/config', async ({ req, res, ctx }) => {
+  router.post('/api/auth/google/config', async ({ req, res, ctx, locale }) => {
     try {
       const body = await readJsonBody<{ clientId?: string; clientSecret?: string }>(req, ctx.readBodyOpts);
       if (body.clientId) {
@@ -54,7 +55,7 @@ export function registerAuthRoutes(router: Router): void {
       }
       sendJsonResponse(res, 200, { success: true });
     } catch (err: unknown) {
-      sendJsonError(res, err);
+      sendJsonError(res, err, 500, undefined, locale);
     }
   });
 
@@ -86,7 +87,7 @@ export function registerAuthRoutes(router: Router): void {
   router.get('/auth/google/login', handleGoogleLogin);
   router.get('/api/auth/google/login', handleGoogleLogin);
 
-  const handleGoogleCallback = async ({ req, res, url, ctx }: RequestContext) => {
+  const handleGoogleCallback = async ({ req, res, url, ctx, locale }: RequestContext) => {
     try {
       let email = '';
       let name = 'Google Antigravity User';
@@ -111,7 +112,7 @@ export function registerAuthRoutes(router: Router): void {
         sendJsonResponse(
           res,
           400,
-          `<h3>Google 官方認證發生錯誤: ${escapeHtml('OAuth state 驗證失敗或已逾時，請重新登入。')}</h3>`,
+          `<h3>${escapeHtml(st(locale, 'auth.google.errorPrefix', { message: st(locale, 'auth.google.stateInvalid') }))}</h3>`,
           'text/html; charset=utf-8',
         );
         return;
@@ -132,7 +133,7 @@ export function registerAuthRoutes(router: Router): void {
           sendJsonResponse(
             res,
             400,
-            `<h3>Google 官方認證發生錯誤: ${escapeHtml('Google OAuth 缺少 clientSecret 設定，無法完成授權碼交換。')}</h3>`,
+            `<h3>${escapeHtml(st(locale, 'auth.google.errorPrefix', { message: st(locale, 'auth.google.missingClientSecret') }))}</h3>`,
             'text/html; charset=utf-8',
           );
           return;
@@ -153,7 +154,7 @@ export function registerAuthRoutes(router: Router): void {
             sendJsonResponse(
               res,
               400,
-              `<h3>Google 官方認證發生錯誤: ${escapeHtml('Google OAuth Token 交換失敗，請重新登入。')}</h3>`,
+              `<h3>${escapeHtml(st(locale, 'auth.google.errorPrefix', { message: st(locale, 'auth.google.tokenExchangeFailed') }))}</h3>`,
               'text/html; charset=utf-8',
             );
             return;
@@ -170,7 +171,7 @@ export function registerAuthRoutes(router: Router): void {
             sendJsonResponse(
               res,
               400,
-              `<h3>Google 官方認證發生錯誤: ${escapeHtml('Google OAuth 未回傳有效的 access_token。')}</h3>`,
+              `<h3>${escapeHtml(st(locale, 'auth.google.errorPrefix', { message: st(locale, 'auth.google.missingAccessToken') }))}</h3>`,
               'text/html; charset=utf-8',
             );
             return;
@@ -195,7 +196,7 @@ export function registerAuthRoutes(router: Router): void {
           sendJsonResponse(
             res,
             502,
-            `<h3>Google 官方認證發生錯誤: ${escapeHtml('無法連線至 Google OAuth 服務，請稍後再試。')}</h3>`,
+            `<h3>${escapeHtml(st(locale, 'auth.google.errorPrefix', { message: st(locale, 'auth.google.networkError') }))}</h3>`,
             'text/html; charset=utf-8',
           );
           return;
@@ -204,7 +205,7 @@ export function registerAuthRoutes(router: Router): void {
         sendJsonResponse(
           res,
           400,
-          `<h3>Google 官方認證發生錯誤: ${escapeHtml('缺少 Google 授權碼 (code) 或帳號資訊，請重新登入。')}</h3>`,
+          `<h3>${escapeHtml(st(locale, 'auth.google.errorPrefix', { message: st(locale, 'auth.google.missingCodeOrAccount') }))}</h3>`,
           'text/html; charset=utf-8',
         );
         return;
@@ -214,7 +215,7 @@ export function registerAuthRoutes(router: Router): void {
         sendJsonResponse(
           res,
           400,
-          `<h3>Google 官方認證發生錯誤: ${escapeHtml('無法取得 Google 帳號 Email，請確認授權範圍後重新登入。')}</h3>`,
+          `<h3>${escapeHtml(st(locale, 'auth.google.errorPrefix', { message: st(locale, 'auth.google.missingEmail') }))}</h3>`,
           'text/html; charset=utf-8',
         );
         return;
@@ -233,7 +234,7 @@ export function registerAuthRoutes(router: Router): void {
       // Encrypt with AES-256-GCM and store in SQLite
       ctx.dbService.setApiKey('antigravity', JSON.stringify(authPayload));
 
-      const callbackHtml = GoogleAuthPage.renderCallbackPage(authPayload);
+      const callbackHtml = GoogleAuthPage.renderCallbackPage(authPayload, { locale });
       sendJsonResponse(res, 200, callbackHtml, 'text/html; charset=utf-8');
     } catch (err: unknown) {
       const maybeStatus =
@@ -243,7 +244,12 @@ export function registerAuthRoutes(router: Router): void {
       const statusCode = typeof maybeStatus === 'number' ? maybeStatus : 500;
       const errorMsg = err instanceof Error ? err.message : String(err);
       if (!res.headersSent && !res.writableEnded) {
-        sendJsonResponse(res, statusCode, `<h3>Google 官方認證發生錯誤: ${escapeHtml(errorMsg)}</h3>`, 'text/html; charset=utf-8');
+        sendJsonResponse(
+          res,
+          statusCode,
+          `<h3>${escapeHtml(st(locale, 'auth.google.errorPrefix', { message: errorMsg }))}</h3>`,
+          'text/html; charset=utf-8',
+        );
       }
     }
   };
@@ -253,7 +259,7 @@ export function registerAuthRoutes(router: Router): void {
   router.get('/api/auth/google/callback', handleGoogleCallback);
   router.post('/api/auth/google/callback', handleGoogleCallback);
 
-  router.get('/api/auth/google/status', ({ res, ctx }) => {
+  router.get('/api/auth/google/status', ({ res, ctx, locale }) => {
     try {
       const encryptedKey = ctx.dbService.getApiKey('antigravity');
       const customClientId = ctx.dbService.getSetting('google_client_id') || undefined;
@@ -286,11 +292,11 @@ export function registerAuthRoutes(router: Router): void {
         });
       }
     } catch (err: unknown) {
-      sendJsonError(res, err, 500, { authenticated: false });
+      sendJsonError(res, err, 500, { authenticated: false }, locale);
     }
   });
 
-  router.post('/api/auth/google', async ({ req, res, ctx }) => {
+  router.post('/api/auth/google', async ({ req, res, ctx, locale }) => {
     try {
       const body = await readJsonBody<{
         email?: string;
@@ -301,7 +307,7 @@ export function registerAuthRoutes(router: Router): void {
       }>(req, ctx.readBodyOpts);
 
       if (!takeOAuthState(body?.state)) {
-        sendJsonResponse(res, 400, { error: 'OAuth state 驗證失敗或已逾時，請重新登入。' });
+        sendJsonResponse(res, 400, { error: st(locale, 'auth.google.stateInvalid') });
         return;
       }
 
@@ -324,18 +330,18 @@ export function registerAuthRoutes(router: Router): void {
         credentials,
       });
     } catch (err: unknown) {
-      sendJsonError(res, err);
+      sendJsonError(res, err, 500, undefined, locale);
     }
   });
 
-  router.delete('/api/auth/google', ({ res, ctx }) => {
+  router.delete('/api/auth/google', ({ res, ctx, locale }) => {
     try {
       ctx.dbService.deleteApiKey('antigravity');
       ctx.dbService.deleteApiKey('google_client_secret');
       const credentials = ctx.dbService.getAllCredentialsStatus();
       sendJsonResponse(res, 200, { success: true, authenticated: false, credentials });
     } catch (err: unknown) {
-      sendJsonError(res, err);
+      sendJsonError(res, err, 500, undefined, locale);
     }
   });
 
@@ -357,18 +363,18 @@ export function registerAuthRoutes(router: Router): void {
   router.get('/auth/anthropic/login', handleAnthropicLogin);
   router.get('/api/auth/anthropic/login', handleAnthropicLogin);
 
-  router.post('/api/auth/anthropic/exchange', async ({ req, res, ctx }) => {
+  router.post('/api/auth/anthropic/exchange', async ({ req, res, ctx, locale }) => {
     try {
       const body = await readJsonBody<{ code?: string; state?: string }>(req, ctx.readBodyOpts);
       const rawCode = (body.code || '').trim();
       if (!rawCode) {
-        sendJsonResponse(res, 400, { error: '缺少授權碼' });
+        sendJsonResponse(res, 400, { error: st(locale, 'auth.anthropic.missingCode') });
         return;
       }
       const state = body.state || (rawCode.includes('#') ? rawCode.split('#')[1] : '') || '';
       const verifier = takePkce(state);
       if (!verifier) {
-        sendJsonResponse(res, 400, { error: '登入階段已逾時或 state 不符，請重新點「使用 Claude 登入」。' });
+        sendJsonResponse(res, 400, { error: st(locale, 'auth.anthropic.invalidState') });
         return;
       }
 
@@ -376,6 +382,7 @@ export function registerAuthRoutes(router: Router): void {
         code: rawCode,
         state,
         codeVerifier: verifier,
+        locale,
       });
       const profile = AnthropicAuthPage.extractProfile(tokens.raw);
 
@@ -404,11 +411,11 @@ export function registerAuthRoutes(router: Router): void {
         credentials,
       });
     } catch (err: unknown) {
-      sendJsonError(res, err);
+      sendJsonError(res, err, 500, undefined, locale);
     }
   });
 
-  router.get('/api/auth/anthropic/status', ({ res, ctx }) => {
+  router.get('/api/auth/anthropic/status', ({ res, ctx, locale }) => {
     try {
       const payload = ctx.dbService.getOAuthPayload('anthropic');
       if (payload && payload.accessToken) {
@@ -423,27 +430,27 @@ export function registerAuthRoutes(router: Router): void {
         sendJsonResponse(res, 200, { authenticated: false });
       }
     } catch (err: unknown) {
-      sendJsonError(res, err, 500, { authenticated: false });
+      sendJsonError(res, err, 500, { authenticated: false }, locale);
     }
   });
 
-  router.delete('/api/auth/anthropic', ({ res, ctx }) => {
+  router.delete('/api/auth/anthropic', ({ res, ctx, locale }) => {
     try {
       ctx.dbService.deleteApiKey('anthropic-oauth');
       const credentials = ctx.dbService.getAllCredentialsStatus();
       sendJsonResponse(res, 200, { success: true, authenticated: false, credentials });
     } catch (err: unknown) {
-      sendJsonError(res, err);
+      sendJsonError(res, err, 500, undefined, locale);
     }
   });
 
   // --- OpenAI ChatGPT Plus/Pro OAuth — Codex compatible loopback flow ---
-  router.get('/api/auth/openai/login', async ({ res, ctx }) => {
+  router.get('/api/auth/openai/login', async ({ res, ctx, locale }) => {
     try {
-      const authUrl = await OpenAIAuthPage.beginLogin(ctx.dbService);
+      const authUrl = await OpenAIAuthPage.beginLogin(ctx.dbService, locale);
       sendJsonResponse(res, 200, { url: authUrl });
     } catch (err) {
-      sendJsonError(res, err);
+      sendJsonError(res, err, 500, undefined, locale);
     }
   });
 

@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import * as fs from 'node:fs';
 import type {
+  AppLocale,
   ChatMessage,
   HarnessExperience,
   LLMProviderType,
@@ -51,6 +52,7 @@ export interface SubagentManagerConfig {
   mainWorkspaceRoot?: string;
   defaultProvider?: LLMProviderType;
   defaultModel?: string;
+  locale?: AppLocale;
   apiKey?: string;
   baseURL?: string;
   maxDepth?: number;
@@ -105,6 +107,7 @@ export class SubagentManager extends EventEmitter {
   private mainWorkspaceRoot?: string;
   private defaultProvider: LLMProviderType;
   private defaultModel?: string;
+  private defaultLocale?: AppLocale;
   private apiKey?: string;
   private baseURL?: string;
   private maxDepth: number;
@@ -155,6 +158,7 @@ export class SubagentManager extends EventEmitter {
     this.mainWorkspaceRoot = config.mainWorkspaceRoot;
     this.defaultProvider = config.defaultProvider ?? 'anthropic';
     this.defaultModel = config.defaultModel;
+    this.defaultLocale = config.locale;
     this.apiKey = config.apiKey;
     this.baseURL = config.baseURL;
     this.maxDepth = config.maxDepth ?? 2;
@@ -690,6 +694,7 @@ export class SubagentManager extends EventEmitter {
           role: params.role || effectiveDefinition.role || effectiveDefinition.name,
           prompt: params.prompt,
           model: resolvedModel,
+          locale: params.locale ?? this.defaultLocale,
           modelTierMap: params.modelTierMap,
           workspaceRoot: workspace,
           mainWorkspaceRoot: this.mainWorkspaceRoot || this.workspaceRoot,

@@ -246,7 +246,7 @@ describe('SecurityService, Vault & Authentication', () => {
     });
     const googleCallbackHtml = await googleCallbackRes.text();
     expect(googleCallbackRes.ok).toBe(true);
-    expect(googleCallbackHtml).toContain('Google 官方帳號認證成功');
+    expect(googleCallbackHtml).toContain('Google Account Authentication Successful!');
     expect(googleCallbackHtml).not.toContain(customClientSecret);
 
     const googleStatusRes = await fetch(`http://localhost:${port}/api/auth/google/status`);

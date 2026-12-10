@@ -1,6 +1,7 @@
 import React, { useState, memo } from 'react';
 import { Check, CheckSquare, HelpCircle, MessageSquare, Send, Square } from 'lucide-react';
 import type { QuestionPrompt } from '@harni/types';
+import { useI18n } from '../../i18n/useI18n.js';
 
 interface QuestionCardProps {
   prompt: QuestionPrompt;
@@ -15,6 +16,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = memo(({
   const [customInput, setCustomInput] = useState('');
   const isMulti = Boolean(prompt.isMultiSelect);
   const allowCustom = prompt.allowCustomInput !== false;
+  const { t } = useI18n();
 
   const toggleOption = (option: string) => {
     if (isMulti) {
@@ -49,10 +51,10 @@ export const QuestionCard: React.FC<QuestionCardProps> = memo(({
       {/* Header */}
       <div className="flex items-center space-x-2 text-xs font-semibold text-ag-primary mb-2">
         <HelpCircle className="h-4 w-4 text-ag-primary" />
-        <span>Agent 提問與釐清：需要您的確認</span>
+        <span>{t('chat.question.headerTitle')}</span>
         {isMulti && (
           <span className="ml-2 rounded-full bg-ag-primary/10 px-2 py-0.5 text-[10.5px] font-normal text-ag-primary">
-            可複選
+            {t('chat.question.multiSelectBadge')}
           </span>
         )}
       </div>
@@ -66,7 +68,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = memo(({
       {prompt.options && prompt.options.length > 0 && (
         <div className="my-3 space-y-1.5">
           <div className="text-[11px] font-medium text-ag-textSecondary mb-1">
-            請選擇選項：
+            {t('chat.question.selectPrompt')}
           </div>
           <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
             {prompt.options.map((option, idx) => {
@@ -112,11 +114,11 @@ export const QuestionCard: React.FC<QuestionCardProps> = memo(({
         <div className="my-2.5">
           <div className="flex items-center space-x-1.5 text-[11px] font-medium text-ag-textSecondary mb-1">
             <MessageSquare className="h-3 w-3 text-ag-textMuted" />
-            <span>補充說明或自訂回答（選填）：</span>
+            <span>{t('chat.question.customInputLabel')}</span>
           </div>
           <input
             type="text"
-            placeholder="請輸入其他補充或特定要求 (按 Enter 送出)..."
+            placeholder={t('chat.question.customInputPlaceholder')}
             value={customInput}
             onChange={(e) => setCustomInput(e.target.value)}
             onKeyDown={handleKeyDown}
@@ -140,12 +142,12 @@ export const QuestionCard: React.FC<QuestionCardProps> = memo(({
           {hasContent ? (
             <>
               <Send className="h-3.5 w-3.5" />
-              <span>送出回答</span>
+              <span>{t('chat.question.submitAnswer')}</span>
             </>
           ) : (
             <>
               <Check className="h-3.5 w-3.5" />
-              <span>請選擇或填寫後送出</span>
+              <span>{t('chat.question.submitPending')}</span>
             </>
           )}
         </button>

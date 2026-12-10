@@ -9,15 +9,22 @@ import { CommandPalette } from './components/Layout/CommandPalette.js';
 import { SettingsModal } from './components/Settings/SettingsModal.js';
 import { useAgentStore } from './store/useAgentStore.js';
 import { useThemeClasses } from './hooks/useThemeClasses.js';
+import { applyDocumentLocale, setCurrentLocale } from './i18n/index.js';
 
 export function App() {
   const connect = useAgentStore((s) => s.connect);
   const activeWorkspaceView = useAgentStore((s) => s.activeWorkspaceView);
+  const locale = useAgentStore((s) => s.locale);
   const combinedClasses = useThemeClasses();
 
   useEffect(() => {
     connect();
   }, [connect]);
+
+  useEffect(() => {
+    setCurrentLocale(locale);
+    applyDocumentLocale(locale);
+  }, [locale]);
 
   return (
     <div className={`flex h-screen w-screen flex-col bg-ag-void text-ag-textPrimary font-sans overflow-hidden transition-colors duration-200 ${combinedClasses}`}>

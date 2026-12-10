@@ -1,9 +1,16 @@
 import type { StateCreator } from 'zustand';
 import {
   normalizeAgentMode,
+  normalizeLocale,
   type ThinkingDepth,
   type WorkflowPluginMetadata,
 } from '@harni/types';
+import {
+  applyDocumentLocale,
+  getInitialLocale,
+  LOCALE_STORAGE_KEY,
+  setCurrentLocale,
+} from '../../i18n/index.js';
 import type { AgentStoreState, SettingsSlice } from '../types.js';
 import {
   apiFetch,
@@ -58,6 +65,7 @@ export const createSettingsSlice: StateCreator<AgentStoreState, [], [], Settings
   isSettingsOpen: false,
   settingsInitialTab: null,
   theme: localStorage.getItem('harni_web_theme') || 'eye-friendly',
+  locale: getInitialLocale(),
   fontSize: localStorage.getItem('harni_web_font_size') || 'sm',
   codeFont: localStorage.getItem('harni_web_code_font') || 'fira',
   compactMode: localStorage.getItem('harni_web_compact_mode') === 'true',
@@ -154,6 +162,19 @@ export const createSettingsSlice: StateCreator<AgentStoreState, [], [], Settings
     safeStorageSet('harni_web_theme', theme);
     set({ theme });
     syncSettingsToDB({ theme });
+  },
+
+  setLocale: (next) => {
+    const normalized = normalizeLocale(next);
+    safeStorageSet(LOCALE_STORAGE_KEY, normalized);
+    setCurrentLocale(normalized);
+    set({ locale: normalized });
+    applyDocumentLocale(normalized);
+    syncSettingsToDB({ locale: normalized });
+    const ws = get().ws;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'locale:set', payload: { locale: normalized } }));
+    }
   },
 
   setFontSize: (fontSize) => {

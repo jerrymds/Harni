@@ -1,6 +1,7 @@
 import React from 'react';
 import { Check, Plus, Sparkles } from 'lucide-react';
-import { MCP_PRESETS, type McpPreset } from './mcpPresets.js';
+import { useI18n } from '../../../i18n/useI18n.js';
+import { getMcpPresets, type McpPreset } from './mcpPresets.js';
 import type { McpServerEntry } from './McpEditModal.js';
 
 interface McpPresetMarketplaceProps {
@@ -12,22 +13,24 @@ export const McpPresetMarketplace: React.FC<McpPresetMarketplaceProps> = ({
   serversMap,
   onApplyPreset,
 }) => {
+  const { t } = useI18n();
+  const presets = getMcpPresets();
   return (
     <div className="space-y-3 pt-3 border-t border-ag-border">
       <div className="flex items-center justify-between">
         <div>
           <label className="font-semibold text-ag-textPrimary flex items-center space-x-1.5 text-[12.5px]">
             <Sparkles className="h-4 w-4 text-ag-primary" />
-            <span>💡 精選推薦 MCP 伺服器市集 (Preset Marketplace)</span>
+            <span>{t('mcp.marketplace.title')}</span>
           </label>
           <p className="text-[11px] text-ag-textMuted mt-0.5">
-            點擊「+ 一鍵加入」即可自動載入標準參數與環境變數模板
+            {t('mcp.marketplace.subtitle')}
           </p>
         </div>
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        {MCP_PRESETS.map((preset) => {
+        {presets.map((preset) => {
           const isAdded = Boolean(serversMap[preset.id]);
           return (
             <div
@@ -67,12 +70,12 @@ export const McpPresetMarketplace: React.FC<McpPresetMarketplaceProps> = ({
                   {isAdded ? (
                     <>
                       <Check className="h-3 w-3 text-emerald-600" />
-                      <span>已加入 (點擊編輯)</span>
+                      <span>{t('mcp.marketplace.addedEdit')}</span>
                     </>
                   ) : (
                     <>
                       <Plus className="h-3 w-3" />
-                      <span>+ 一鍵加入</span>
+                      <span>{t('mcp.marketplace.quickAdd')}</span>
                     </>
                   )}
                 </button>

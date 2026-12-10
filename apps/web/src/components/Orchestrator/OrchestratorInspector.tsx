@@ -30,6 +30,7 @@ import type {
 import { cleanChangedFilePath } from '../../store/utils.js';
 import { useAgentStore, useShallow } from '../../store/useAgentStore.js';
 import type { SwarmAlertItem } from '../../store/types.js';
+import { useI18n } from '../../i18n/useI18n.js';
 
 type InspectorTab = 'files' | 'swarm' | 'schedules';
 
@@ -58,6 +59,7 @@ interface SwarmAlertsBannerProps {
 }
 
 const SwarmAlertsBanner: React.FC<SwarmAlertsBannerProps> = ({ alerts, onDismiss }) => {
+  const { t, locale } = useI18n();
   if (alerts.length === 0) return null;
 
   return (
@@ -77,7 +79,7 @@ const SwarmAlertsBanner: React.FC<SwarmAlertsBannerProps> = ({ alerts, onDismiss
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="inline-flex items-center gap-1 font-semibold uppercase text-[10px]">
                   <AlertTriangle className="h-3 w-3 shrink-0" />
-                  {isQuota ? 'quota' : 'stall'}
+                  {isQuota ? t('orchestrator.swarm.alertsQuota') : t('orchestrator.swarm.alertsStall')}
                 </span>
                 {alert.memberName && (
                   <span className="font-mono text-[10px] font-semibold">@{alert.memberName}</span>
@@ -90,11 +92,11 @@ const SwarmAlertsBanner: React.FC<SwarmAlertsBannerProps> = ({ alerts, onDismiss
                 )}
                 {typeof alert.idleMs === 'number' && (
                   <span className="font-mono text-[10px] opacity-80">
-                    idle {Math.round(alert.idleMs / 1000)}s
+                    {t('orchestrator.swarm.idleSeconds', { seconds: Math.round(alert.idleMs / 1000) })}
                   </span>
                 )}
                 <span className="text-[10px] opacity-70">
-                  {new Date(alert.timestamp).toLocaleTimeString()}
+                  {new Date(alert.timestamp).toLocaleTimeString(locale === 'en' ? 'en-US' : locale)}
                 </span>
               </div>
               <p className="break-words">{alert.message}</p>
@@ -103,8 +105,8 @@ const SwarmAlertsBanner: React.FC<SwarmAlertsBannerProps> = ({ alerts, onDismiss
               type="button"
               onClick={() => onDismiss(alert.sessionId, alert.id)}
               className="shrink-0 rounded p-0.5 opacity-70 hover:opacity-100 cursor-pointer"
-              aria-label="關閉 Swarm 警示"
-              title="關閉警示"
+              aria-label={t('orchestrator.swarm.dismissAlertAria')}
+              title={t('orchestrator.swarm.dismissAlertTitle')}
             >
               <X className="h-3 w-3" />
             </button>
@@ -141,6 +143,7 @@ const SwarmBoardCard: React.FC<SwarmBoardCardProps> = ({
   onSwitchMemberModel,
   onManageWorktree,
 }) => {
+  const { t, locale } = useI18n();
   const [selectedChannel, setSelectedChannel] = useState<string>('all');
   const [composerChannelOverride, setComposerChannelOverride] = useState<string | null>(null);
   const [draftMessage, setDraftMessage] = useState('');
@@ -197,7 +200,7 @@ const SwarmBoardCard: React.FC<SwarmBoardCardProps> = ({
       <div className="flex items-center justify-between gap-2">
         <div className="min-w-0">
           <div className="text-xs font-bold text-ag-textPrimary truncate">
-            {board.title || `Swarm (${sessionTitle})`}
+            {board.title || t('orchestrator.swarm.fallbackTitle', { title: sessionTitle })}
           </div>
           <div className="text-[11px] text-ag-textMuted truncate">{sessionTitle}</div>
         </div>
@@ -208,7 +211,7 @@ const SwarmBoardCard: React.FC<SwarmBoardCardProps> = ({
             </span>
           )}
           <span className="rounded-full bg-indigo-500/15 px-2 py-0.5 text-[10px] font-mono text-indigo-500 dark:text-indigo-300">
-            {board.members.length} 成員
+            {t('orchestrator.swarm.membersCount', { count: board.members.length })}
           </span>
         </div>
       </div>
@@ -275,7 +278,7 @@ const SwarmBoardCard: React.FC<SwarmBoardCardProps> = ({
       {channels.length > 0 && (
         <div
           role="tablist"
-          aria-label={`Swarm 頻道篩選 (${board.sessionId})`}
+          aria-label={t('orchestrator.swarm.channelFilterAria', { sessionId: board.sessionId })}
           className="flex items-center gap-1 flex-wrap pt-0.5"
         >
           <button
@@ -289,7 +292,7 @@ const SwarmBoardCard: React.FC<SwarmBoardCardProps> = ({
                 : 'border border-ag-border bg-ag-panel text-ag-textSecondary hover:text-ag-textPrimary'
             }`}
           >
-            <span>All</span>
+            <span>{t('orchestrator.swarm.allChannels')}</span>
             <span className="font-mono text-[9.5px] opacity-80">({board.messages.length})</span>
           </button>
 
@@ -315,7 +318,7 @@ const SwarmBoardCard: React.FC<SwarmBoardCardProps> = ({
                 {ch.archived && (
                   <span className="inline-flex items-center gap-0.5 text-[9px] no-underline">
                     <Archive className="h-2.5 w-2.5" />
-                    archived
+                    {t('orchestrator.swarm.archivedBadge')}
                   </span>
                 )}
               </button>
@@ -344,7 +347,7 @@ const SwarmBoardCard: React.FC<SwarmBoardCardProps> = ({
                 key={m.subagentId}
                 data-testid={`swarm-member-${m.name}`}
                 className="rounded-lg border border-ag-border bg-ag-panel px-2.5 py-1.5 text-[11px] space-y-1"
-                title={`${m.role}${m.model ? ` · 模型: ${m.model}` : ''}${m.forkedFrom ? ` (forked from ${m.forkedFrom})` : ''}`}
+                title={`${m.role}${m.model ? ` · ${t('orchestrator.swarm.modelPrefix')}: ${m.model}` : ''}${m.forkedFrom ? ` (${t('orchestrator.swarm.forkedFrom', { source: m.forkedFrom })})` : ''}`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-1.5">
                   <div className="flex flex-wrap items-center gap-1.5 min-w-0">
@@ -357,7 +360,7 @@ const SwarmBoardCard: React.FC<SwarmBoardCardProps> = ({
                     )}
                     {typeof m.waitingSinceSeq === 'number' && (
                       <span className="rounded bg-amber-500/15 border border-amber-500/30 px-1.5 py-0.5 font-mono text-[10px] text-amber-700 dark:text-amber-300">
-                        wait #{m.waitingSinceSeq}
+                        {t('orchestrator.swarm.waitSeq', { seq: m.waitingSinceSeq })}
                       </span>
                     )}
                   </div>
@@ -365,7 +368,7 @@ const SwarmBoardCard: React.FC<SwarmBoardCardProps> = ({
                   {/* Inline Model Switcher & Worktree Actions */}
                   <div className="flex flex-wrap items-center gap-1.5">
                     <select
-                      aria-label={`切換 @${m.name} 模型`}
+                      aria-label={t('orchestrator.swarm.switchMemberModelAria', { name: m.name })}
                       data-testid={`swarm-member-model-select-${m.name}`}
                       value={m.model || ''}
                       onChange={(e) => {
@@ -379,13 +382,13 @@ const SwarmBoardCard: React.FC<SwarmBoardCardProps> = ({
                       }}
                       className="rounded-md border border-ag-border bg-ag-sidebar px-1.5 py-0.5 font-mono text-[10px] text-indigo-600 dark:text-indigo-300 outline-none focus:border-ag-primary cursor-pointer"
                     >
-                      {!m.model && <option value="">選擇模型</option>}
+                      {!m.model && <option value="">{t('orchestrator.swarm.selectModelOption')}</option>}
                       {memberModelOptions.map((modelId) => (
                         <option key={modelId} value={modelId}>
                           {modelId}
                         </option>
                       ))}
-                      <option value="__custom__">自訂模型...</option>
+                      <option value="__custom__">{t('orchestrator.swarm.customModelOption')}</option>
                     </select>
 
                     {hasIsolatedWorkspace && (
@@ -393,22 +396,22 @@ const SwarmBoardCard: React.FC<SwarmBoardCardProps> = ({
                         <button
                           type="button"
                           onClick={() => onManageWorktree(board.sessionId, m.subagentId, 'merge')}
-                          aria-label={`合併 @${m.name} Worktree`}
+                          aria-label={t('orchestrator.swarm.mergeWorktreeAria', { name: m.name })}
                           className="inline-flex items-center gap-1 rounded-md bg-emerald-600 hover:bg-emerald-700 px-1.5 py-0.5 text-[10px] font-medium text-white cursor-pointer"
-                          title={`合併 @${m.name} Worktree 變更`}
+                          title={t('orchestrator.swarm.mergeWorktreeTitle', { name: m.name })}
                         >
                           <GitMerge className="h-2.5 w-2.5" />
-                          <span>Merge</span>
+                          <span>{t('orchestrator.swarm.mergeShort')}</span>
                         </button>
                         <button
                           type="button"
                           onClick={() => onManageWorktree(board.sessionId, m.subagentId, 'discard')}
-                          aria-label={`放棄 @${m.name} Worktree`}
+                          aria-label={t('orchestrator.swarm.discardWorktreeAria', { name: m.name })}
                           className="inline-flex items-center gap-1 rounded-md border border-ag-border bg-ag-sidebar hover:bg-rose-500/15 hover:border-rose-400 px-1.5 py-0.5 text-[10px] font-medium text-ag-textSecondary hover:text-rose-600 cursor-pointer"
-                          title={`放棄 @${m.name} Worktree 變更`}
+                          title={t('orchestrator.swarm.discardWorktreeTitle', { name: m.name })}
                         >
                           <Trash2 className="h-2.5 w-2.5" />
-                          <span>Discard</span>
+                          <span>{t('orchestrator.swarm.discardShort')}</span>
                         </button>
                       </>
                     )}
@@ -434,8 +437,8 @@ const SwarmBoardCard: React.FC<SwarmBoardCardProps> = ({
                           handleApplyCustomModel(m.name);
                         }
                       }}
-                      placeholder="輸入模型名稱..."
-                      aria-label={`自訂 @${m.name} 模型`}
+                      placeholder={t('orchestrator.swarm.customModelPlaceholder')}
+                      aria-label={t('orchestrator.swarm.customModelAria', { name: m.name })}
                       className="flex-1 min-w-0 rounded-md border border-ag-border bg-ag-void px-2 py-0.5 font-mono text-[10.5px] text-ag-textPrimary outline-none focus:border-ag-primary"
                     />
                     <button
@@ -443,14 +446,14 @@ const SwarmBoardCard: React.FC<SwarmBoardCardProps> = ({
                       onClick={() => handleApplyCustomModel(m.name)}
                       className="rounded-md bg-ag-primary px-2 py-0.5 text-[10px] font-medium text-white cursor-pointer"
                     >
-                      套用
+                      {t('orchestrator.swarm.apply')}
                     </button>
                     <button
                       type="button"
                       onClick={() => setCustomModelMember(null)}
                       className="rounded-md border border-ag-border px-1.5 py-0.5 text-[10px] text-ag-textMuted cursor-pointer"
                     >
-                      取消
+                      {t('orchestrator.swarm.cancel')}
                     </button>
                   </div>
                 )}
@@ -500,7 +503,7 @@ const SwarmBoardCard: React.FC<SwarmBoardCardProps> = ({
                     </span>
                   </div>
                   <span className="text-[10px] shrink-0">
-                    {new Date(m.timestamp).toLocaleTimeString()}
+                    {new Date(m.timestamp).toLocaleTimeString(locale === 'en' ? 'en-US' : locale)}
                   </span>
                 </div>
 
@@ -521,7 +524,10 @@ const SwarmBoardCard: React.FC<SwarmBoardCardProps> = ({
                         <div className="overflow-hidden rounded border border-ag-border/60 bg-ag-sidebar">
                           <img
                             src={shot.path}
-                            alt={shot.caption || `Screenshot ${idx + 1}`}
+                            alt={
+                              shot.caption ||
+                              t('orchestrator.swarm.screenshotFallbackAlt', { index: idx + 1 })
+                            }
                             className="w-full max-h-32 object-cover"
                           />
                         </div>
@@ -546,7 +552,7 @@ const SwarmBoardCard: React.FC<SwarmBoardCardProps> = ({
         className="flex items-center gap-1.5 pt-2 border-t border-ag-border/60"
       >
         <select
-          aria-label={`發送目標頻道 (${board.sessionId})`}
+          aria-label={t('orchestrator.swarm.targetChannelAria', { sessionId: board.sessionId })}
           value={effectiveComposerChannel}
           onChange={(e) => setComposerChannelOverride(e.target.value)}
           className="rounded-lg border border-ag-border bg-ag-panel px-2 py-1 font-mono text-[10.5px] text-ag-textSecondary outline-none focus:border-ag-primary"
@@ -561,18 +567,18 @@ const SwarmBoardCard: React.FC<SwarmBoardCardProps> = ({
           type="text"
           value={draftMessage}
           onChange={(e) => setDraftMessage(e.target.value)}
-          placeholder="傳送訊息給 @coordinator / @worker..."
-          aria-label={`發送 Swarm 訊息 (${board.sessionId})`}
+          placeholder={t('orchestrator.swarm.messagePlaceholder')}
+          aria-label={t('orchestrator.swarm.messageInputAria', { sessionId: board.sessionId })}
           className="flex-1 min-w-0 rounded-lg border border-ag-border bg-ag-panel px-2.5 py-1 text-[11px] text-ag-textPrimary placeholder-ag-textMuted outline-none focus:border-ag-primary"
         />
         <button
           type="submit"
           disabled={!draftMessage.trim()}
-          aria-label={`送出 Swarm 訊息 (${board.sessionId})`}
+          aria-label={t('orchestrator.swarm.sendMessageAria', { sessionId: board.sessionId })}
           className="inline-flex items-center gap-1 rounded-lg bg-ag-primary px-2.5 py-1 text-[11px] font-medium text-white hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
         >
           <Send className="h-3 w-3" />
-          <span>發送</span>
+          <span>{t('orchestrator.swarm.send')}</span>
         </button>
       </form>
     </div>
@@ -589,6 +595,7 @@ export const OrchestratorInspector: React.FC<OrchestratorInspectorProps> = ({
   wakeupLogs,
   onOpenChangedFile,
 }) => {
+  const { t, locale } = useI18n();
   const [activeTab, setActiveTab] = useState<InspectorTab>('files');
   const {
     folders,
@@ -751,7 +758,7 @@ export const OrchestratorInspector: React.FC<OrchestratorInspectorProps> = ({
 
   return (
     <aside
-      aria-label="跨 Session 詳情檢視"
+      aria-label={t('orchestrator.inspector.asideAria')}
       className="rounded-2xl border border-ag-border bg-ag-panel p-4 shadow-soft flex flex-col min-h-[420px]"
     >
       {/* Inspector Header & Filter Indicator */}
@@ -767,7 +774,7 @@ export const OrchestratorInspector: React.FC<OrchestratorInspectorProps> = ({
             }`}
           >
             <FileCode className="h-3.5 w-3.5" />
-            <span>變更檔案 ({aggregatedFiles.length})</span>
+            <span>{t('orchestrator.inspector.filesTab', { count: aggregatedFiles.length })}</span>
           </button>
           <button
             type="button"
@@ -779,11 +786,11 @@ export const OrchestratorInspector: React.FC<OrchestratorInspectorProps> = ({
             }`}
           >
             <Users className="h-3.5 w-3.5" />
-            <span>Swarm 看板 ({activeBoards.length})</span>
+            <span>{t('orchestrator.inspector.swarmTab', { count: activeBoards.length })}</span>
             {totalSwarmAlertsCount > 0 && (
               <span
                 className="h-2 w-2 rounded-full bg-amber-400"
-                title={`${totalSwarmAlertsCount} 則 Swarm 警示`}
+                title={t('orchestrator.inspector.swarmAlertsTitle', { count: totalSwarmAlertsCount })}
               />
             )}
           </button>
@@ -798,7 +805,9 @@ export const OrchestratorInspector: React.FC<OrchestratorInspectorProps> = ({
           >
             <Clock className="h-3.5 w-3.5" />
             <span>
-              排程與喚醒 ({aggregatedSchedules.length + aggregatedWakeups.length})
+              {t('orchestrator.inspector.schedulesTab', {
+                count: aggregatedSchedules.length + aggregatedWakeups.length,
+              })}
             </span>
           </button>
         </div>
@@ -808,7 +817,7 @@ export const OrchestratorInspector: React.FC<OrchestratorInspectorProps> = ({
             type="button"
             onClick={onClearFilter}
             className="inline-flex items-center gap-1 rounded-lg border border-ag-border bg-ag-sidebar px-2 py-1 text-[11px] text-ag-textSecondary hover:text-ag-textPrimary cursor-pointer"
-            title="切換回檢視全部 Sessions"
+            title={t('orchestrator.inspector.clearFilterTitle')}
           >
             <span className="max-w-[110px] truncate">{getSessionTitle(selectedSessionId)}</span>
             <X className="h-3 w-3" />
@@ -823,9 +832,9 @@ export const OrchestratorInspector: React.FC<OrchestratorInspectorProps> = ({
             {aggregatedFiles.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-12 text-center text-xs text-ag-textMuted">
                 <FileCode className="h-8 w-8 mb-2 opacity-40" />
-                <p>目前尚無記錄到檔案變更</p>
+                <p>{t('orchestrator.inspector.filesEmptyTitle')}</p>
                 <p className="text-[11px] mt-1">
-                  當各 Session 或 Subagent 修改檔案時，將會自動彙整於此
+                  {t('orchestrator.inspector.filesEmptyHint')}
                 </p>
               </div>
             ) : (
@@ -854,15 +863,17 @@ export const OrchestratorInspector: React.FC<OrchestratorInspectorProps> = ({
                           : 'bg-ag-sidebar text-ag-textMuted border border-ag-border'
                       }`}
                     >
-                      {file.diff ? 'Diff' : '檔案'}
+                      {file.diff
+                        ? t('orchestrator.inspector.diffBadge')
+                        : t('orchestrator.inspector.fileBadge')}
                     </span>
                   </div>
                   <div className="mt-1.5 flex items-center justify-between text-[11px] text-ag-textMuted">
                     <span className="truncate">{sessionTitle}</span>
                     <span className="shrink-0">
                       {file.source === 'subagent'
-                        ? `Subagent${file.subagentRole ? `: ${file.subagentRole}` : ''}`
-                        : '主 Agent'}
+                        ? `${t('orchestrator.inspector.subagentSource')}${file.subagentRole ? `: ${file.subagentRole}` : ''}`
+                        : t('orchestrator.inspector.mainAgentSource')}
                     </span>
                   </div>
                 </button>
@@ -879,9 +890,9 @@ export const OrchestratorInspector: React.FC<OrchestratorInspectorProps> = ({
             {activeBoards.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-12 text-center text-xs text-ag-textMuted">
                 <Users className="h-8 w-8 mb-2 opacity-40" />
-                <p>尚無活躍中的 Swarm 協作看板</p>
+                <p>{t('orchestrator.inspector.swarmEmptyTitle')}</p>
                 <p className="text-[11px] mt-1">
-                  當任務啟用 swarm 工具進行多代理人協作時，會顯示成員與討論串
+                  {t('orchestrator.inspector.swarmEmptyHint')}
                 </p>
               </div>
             ) : (
@@ -907,9 +918,9 @@ export const OrchestratorInspector: React.FC<OrchestratorInspectorProps> = ({
             {aggregatedSchedules.length === 0 && aggregatedWakeups.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-12 text-center text-xs text-ag-textMuted">
                 <Clock className="h-8 w-8 mb-2 opacity-40" />
-                <p>目前無排程任務或喚醒紀錄</p>
+                <p>{t('orchestrator.inspector.schedulesEmptyTitle')}</p>
                 <p className="text-[11px] mt-1">
-                  Timer、Cron 排程與背景子代理人喚醒事件會即時記錄於此
+                  {t('orchestrator.inspector.schedulesEmptyHint')}
                 </p>
               </div>
             ) : (
@@ -917,7 +928,9 @@ export const OrchestratorInspector: React.FC<OrchestratorInspectorProps> = ({
                 {aggregatedSchedules.length > 0 && (
                   <div className="space-y-2">
                     <div className="text-[11px] font-semibold text-ag-textSecondary">
-                      作用中排程 ({aggregatedSchedules.length})
+                      {t('orchestrator.inspector.activeSchedulesTitle', {
+                        count: aggregatedSchedules.length,
+                      })}
                     </div>
                     {aggregatedSchedules.map(({ sessionId, sessionTitle, schedule }) => (
                       <div
@@ -933,17 +946,25 @@ export const OrchestratorInspector: React.FC<OrchestratorInspectorProps> = ({
                             )}
                             {schedule.kind === 'cron'
                               ? schedule.cronExpression
-                              : `${schedule.durationSeconds}s Timer`}
+                              : t('orchestrator.inspector.timerLabel', {
+                                  seconds: schedule.durationSeconds ?? 0,
+                                })}
                           </span>
                           <span className="text-[10px] text-ag-textMuted">
-                            已觸發 {schedule.iterations} 次{schedule.isDaemon ? ' · Daemon' : ''}
+                            {t('orchestrator.inspector.triggeredCount', {
+                              count: schedule.iterations,
+                            })}
+                            {schedule.isDaemon ? t('orchestrator.inspector.daemonSuffix') : ''}
                           </span>
                         </div>
                         <p className="text-[11px] text-ag-textPrimary line-clamp-2">
                           {schedule.prompt}
                         </p>
                         <div className="text-[10px] text-ag-textMuted truncate">
-                          Session: {sessionTitle} ({sessionId})
+                          {t('orchestrator.inspector.sessionInfo', {
+                            title: sessionTitle,
+                            id: sessionId,
+                          })}
                         </div>
                       </div>
                     ))}
@@ -953,7 +974,9 @@ export const OrchestratorInspector: React.FC<OrchestratorInspectorProps> = ({
                 {aggregatedWakeups.length > 0 && (
                   <div className="space-y-2">
                     <div className="text-[11px] font-semibold text-ag-textSecondary">
-                      最近喚醒紀錄 ({aggregatedWakeups.length})
+                      {t('orchestrator.inspector.recentWakeupsTitle', {
+                        count: aggregatedWakeups.length,
+                      })}
                     </div>
                     {aggregatedWakeups.slice(0, 15).map(({ sessionTitle, log }, idx) => (
                       <div
@@ -966,7 +989,9 @@ export const OrchestratorInspector: React.FC<OrchestratorInspectorProps> = ({
                             {log.source}
                           </span>
                           <span className="text-[10px] text-ag-textMuted">
-                            {new Date(log.timestamp).toLocaleTimeString()}
+                            {new Date(log.timestamp).toLocaleTimeString(
+                              locale === 'en' ? 'en-US' : locale,
+                            )}
                           </span>
                         </div>
                         <p className="text-[11px] text-ag-textPrimary">{log.summary}</p>

@@ -1,5 +1,7 @@
 import type * as http from 'node:http';
+import type { AppLocale } from '@harni/types';
 import type { ReadBodyOptions } from '../types/server.js';
+import { st } from '../i18n/index.js';
 import { isAllowedOrigin } from './security.js';
 
 /** Default maximum request body size (10MB) to protect against DoS / OOM attacks */
@@ -22,7 +24,7 @@ export function setCorsHeaders(res: http.ServerResponse, req?: http.IncomingMess
     res.setHeader('Vary', 'Origin');
   }
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-API-Key, X-Auth-Token');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-API-Key, X-Auth-Token, X-Harni-Locale, Accept-Language');
 }
 
 export function sendJsonResponse(
@@ -41,6 +43,7 @@ export function sendJsonError(
   err: unknown,
   defaultStatusCode = 500,
   extraPayload?: Record<string, unknown>,
+  locale?: AppLocale,
 ): void {
   if (res.headersSent || res.writableEnded) {
     return;
@@ -51,7 +54,12 @@ export function sendJsonError(
     typeof errRecord?.statusCode === 'number' ? errRecord.statusCode : defaultStatusCode;
   const errorCode =
     typeof errRecord?.code === 'string' ? errRecord.code : undefined;
-  const errorMsg = err instanceof Error ? err.message : String(err);
+  const errorMsg =
+    err instanceof PayloadTooLargeError && locale
+      ? st(locale, 'http.payloadTooLarge')
+      : err instanceof Error
+        ? err.message
+        : String(err);
 
   if (statusCode === 413) {
     res.setHeader('Connection', 'close');

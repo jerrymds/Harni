@@ -1,4 +1,5 @@
 import type { RateLimitInfo } from '@harni/types';
+import { t } from '../i18n/index.js';
 
 /**
  * 判斷錯誤訊息或代碼是否屬於 API 頻率限制 (429 / TPM / RPM / Quota)
@@ -37,12 +38,12 @@ export function parseClientRateLimit(
   model?: string,
   provider?: string,
 ): RateLimitInfo & { formattedContent: string } {
-  const targetModel = (model && model.trim()) || '呼叫模型';
-  const targetProvider = (provider && provider.trim()) || 'AI 服務';
+  const targetModel = (model && model.trim()) || t('notifications.rateLimit.defaultModel');
+  const targetProvider = (provider && provider.trim()) || t('notifications.rateLimit.defaultProvider');
   const lower = (errorMsg || '').toLowerCase();
 
   let limitType: RateLimitInfo['limitType'] = 'RATE_LIMIT';
-  let limitTypeLabel = 'API 頻率限制 (Rate Limit)';
+  let limitTypeLabel = t('notifications.rateLimit.typeRateLimit');
 
   if (
     lower.includes('tokens per minute') ||
@@ -50,14 +51,14 @@ export function parseClientRateLimit(
     lower.includes('tpm')
   ) {
     limitType = 'TPM';
-    limitTypeLabel = 'TPM 超標 (Tokens per minute 每分鐘 Token 數超額)';
+    limitTypeLabel = t('notifications.rateLimit.typeTpm');
   } else if (
     lower.includes('requests per minute') ||
     lower.includes('requestsperminute') ||
     lower.includes('rpm')
   ) {
     limitType = 'RPM';
-    limitTypeLabel = 'RPM 超標 (Requests per minute 每分鐘請求數超額)';
+    limitTypeLabel = t('notifications.rateLimit.typeRpm');
   } else if (
     lower.includes('requests per day') ||
     lower.includes('requestsperday') ||
@@ -65,7 +66,7 @@ export function parseClientRateLimit(
     lower.includes('daily')
   ) {
     limitType = 'RPD';
-    limitTypeLabel = 'RPD 超標 (Requests per day 每日配額上限用罄)';
+    limitTypeLabel = t('notifications.rateLimit.typeRpd');
   } else if (
     lower.includes('5 小時') ||
     lower.includes('5 hours') ||
@@ -73,14 +74,14 @@ export function parseClientRateLimit(
     lower.includes('rolling window')
   ) {
     limitType = 'QUOTA';
-    limitTypeLabel = '5 小時動態滑動額度用罄 (Rolling Window Quota Exhausted)';
+    limitTypeLabel = t('notifications.rateLimit.typeRollingQuota');
   } else if (
     lower.includes('quota') ||
     lower.includes('exhausted') ||
     lower.includes('配額')
   ) {
     limitType = 'QUOTA';
-    limitTypeLabel = '資源配額耗盡 (Resource / Quota Exhausted)';
+    limitTypeLabel = t('notifications.rateLimit.typeQuota');
   }
 
   // 提取重試時間 (Retry-After)
@@ -107,22 +108,27 @@ export function parseClientRateLimit(
     cleanDetails = `${cleanDetails.slice(0, 300)}...`;
   }
 
-  const retryText = retryAfter ? `請等待約 **${retryAfter}** 後重試` : '建議稍候 15~30 秒再試';
+  const retryText = retryAfter
+    ? t('notifications.rateLimit.retryWithWait', { retryAfter })
+    : t('notifications.rateLimit.retryLater');
+  const waitValue = retryAfter
+    ? `\`${retryAfter}\``
+    : t('notifications.rateLimit.suggestedWaitFallback');
 
   const formattedContent = [
-    `### ⚠️ 觸發 API 頻率限制 (Rate Limit / HTTP 429)`,
+    t('notifications.rateLimit.heading'),
     ``,
-    `串接模型 **${targetModel}** (${targetProvider}) 遇到頻率限制或配額暫時用罄：`,
-    `- **限制類型**：\`${limitTypeLabel}\``,
-    `- **建議等待時間**：${retryAfter ? `\`${retryAfter}\`` : '稍候 15~30 秒'}`,
-    `- **錯誤詳情**：${cleanDetails}`,
+    t('notifications.rateLimit.intro', { model: targetModel, provider: targetProvider }),
+    t('notifications.rateLimit.limitTypeField', { limitTypeLabel }),
+    t('notifications.rateLimit.suggestedWaitField', { waitValue }),
+    t('notifications.rateLimit.detailsField', { details: cleanDetails }),
     ``,
     `---`,
-    `#### 💡 建議因應措施：`,
-    `1. **稍候重試**：${retryText}，待 API 配額窗口重置後即可繼續作業。`,
-    `2. **切換輕量模型**：可至模型選單切換至其他輕量或具備更高限額的模型，擁有更高的 TPM/RPM 限額。`,
-    `3. **關閉子代理人**：若目前開啟了多代理人 (Subagents)，可在「⚙️ 設定」中暫時停用，避免多任務並發請求瞬間超標。`,
-    `4. **檢查配額方案**：請至對應 API 服務商控制台檢視當前專案配額與帳單狀態。`,
+    t('notifications.rateLimit.actionsHeading'),
+    t('notifications.rateLimit.actionRetry', { retryText }),
+    t('notifications.rateLimit.actionSwitchModel'),
+    t('notifications.rateLimit.actionDisableSubagents'),
+    t('notifications.rateLimit.actionCheckQuota'),
   ].join('\n');
 
   return {

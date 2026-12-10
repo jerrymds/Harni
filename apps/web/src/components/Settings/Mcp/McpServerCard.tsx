@@ -21,6 +21,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import type { McpServerEntry } from './McpEditModal.js';
+import { useI18n } from '../../../i18n/useI18n.js';
 
 export interface McpServerLiveStatus {
   status: 'connected' | 'connecting' | 'error' | 'disconnected';
@@ -54,6 +55,7 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
   onToggle,
   onDuplicate,
 }) => {
+  const { t } = useI18n();
   const [copied, setCopied] = useState(false);
   const [showTools, setShowTools] = useState(false);
   const isEnabled = !(config.disabled ?? false);
@@ -101,7 +103,7 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
                   : 'bg-blue-50 text-blue-700 border-blue-200'
               }`}
             >
-              {isSse ? 'SSE 遠端' : 'Stdio 本機'}
+              {isSse ? t('mcp.card.sseBadge') : t('mcp.card.stdioBadge')}
             </span>
 
             {/* Connection Status Badge */}
@@ -109,41 +111,41 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
               status.status === 'connected' ? (
                 <span className="px-2 py-0.5 rounded-lg text-[10px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center space-x-1">
                   <CheckCircle2 className="h-3 w-3 text-emerald-600" />
-                  <span>已連線 ({status.toolCount} 工具)</span>
+                  <span>{t('mcp.card.connected', { count: status.toolCount })}</span>
                 </span>
               ) : status.status === 'error' ? (
                 <span
                   className="px-2 py-0.5 rounded-lg text-[10px] font-medium bg-rose-50 text-rose-700 border border-rose-200 flex items-center space-x-1 cursor-help"
-                  title={status.error || '連線錯誤'}
+                  title={status.error || t('mcp.card.errorTooltip')}
                 >
                   <AlertCircle className="h-3 w-3 text-rose-600" />
-                  <span>連線失敗</span>
+                  <span>{t('mcp.card.failed')}</span>
                 </span>
               ) : status.status === 'connecting' ? (
                 <span className="px-2 py-0.5 rounded-lg text-[10px] font-medium bg-amber-50 text-amber-700 border border-amber-200 flex items-center space-x-1">
                   <Loader2 className="h-3 w-3 animate-spin text-amber-600" />
-                  <span>連線中...</span>
+                  <span>{t('mcp.card.connecting')}</span>
                 </span>
               ) : (
                 <span className="px-2 py-0.5 rounded-lg text-[10px] font-medium bg-slate-100 text-slate-500 border border-slate-200 flex items-center space-x-1">
-                  <span>已中斷</span>
+                  <span>{t('mcp.card.disconnected')}</span>
                 </span>
               )
             ) : !isEnabled ? (
               <span className="px-2 py-0.5 rounded-lg text-[10px] font-medium bg-slate-100 text-slate-500 border border-slate-200">
-                已停用
+                {t('mcp.card.disabled')}
               </span>
             ) : null}
 
             {config.requiresApproval ? (
               <span className="px-1.5 py-0.5 rounded-lg text-[10px] bg-amber-50 text-amber-700 border border-amber-200 flex items-center space-x-0.5">
                 <ShieldAlert className="h-2.5 w-2.5" />
-                <span>需審批</span>
+                <span>{t('mcp.card.requiresApproval')}</span>
               </span>
             ) : (
               <span className="px-1.5 py-0.5 rounded-lg text-[10px] bg-slate-100 text-slate-600 border border-slate-200 flex items-center space-x-0.5">
                 <Shield className="h-2.5 w-2.5" />
-                <span>自動核准</span>
+                <span>{t('mcp.card.autoApprove')}</span>
               </span>
             )}
           </div>
@@ -157,7 +159,7 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
             className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
               isEnabled ? 'bg-ag-primary' : 'bg-slate-300'
             }`}
-            title={isEnabled ? '停用此伺服器' : '啟用此伺服器'}
+            title={isEnabled ? t('mcp.card.disableServerTitle') : t('mcp.card.enableServerTitle')}
           >
             <span
               className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
@@ -175,7 +177,7 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
           <div className="rounded-xl border border-rose-200 bg-rose-50/60 p-2.5 text-[11px] text-rose-700 flex items-start space-x-2">
             <AlertCircle className="h-4 w-4 shrink-0 text-rose-600 mt-0.5" />
             <div className="flex-1 overflow-hidden">
-              <span className="font-semibold block mb-0.5">伺服器啟動或通訊異常：</span>
+              <span className="font-semibold block mb-0.5">{t('mcp.card.errorBannerTitle')}</span>
               <p className="font-mono text-[10px] break-all text-rose-800/90 whitespace-pre-wrap">{status.error}</p>
             </div>
           </div>
@@ -197,7 +199,7 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
             >
               <div className="flex items-center space-x-1.5 font-medium">
                 <Wrench className="h-3 w-3 text-ag-primary" />
-                <span>已發現工具 ({tools.length})</span>
+                <span>{t('mcp.card.discoveredTools', { count: tools.length })}</span>
               </div>
               {showTools ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
             </button>
@@ -221,7 +223,7 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
           {config.cwd && (
             <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-lg bg-ag-surface border border-ag-border text-ag-textSecondary font-mono">
               <Folder className="h-3 w-3 text-ag-primary" />
-              <span>目錄: {config.cwd}</span>
+              <span>{t('mcp.card.cwdLabel', { cwd: config.cwd })}</span>
             </span>
           )}
 
@@ -236,7 +238,7 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
               </span>
             ))
           ) : (
-            <span className="text-[10px] text-ag-textMuted">無自訂環境變數</span>
+            <span className="text-[10px] text-ag-textMuted">{t('mcp.card.noEnvVars')}</span>
           )}
         </div>
       </div>
@@ -247,30 +249,30 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
           type="button"
           onClick={handleCopyJson}
           className="px-2.5 py-1 rounded-xl text-[11px] font-medium border border-ag-border bg-ag-surface hover:bg-ag-panel text-ag-textSecondary hover:text-ag-textPrimary transition-colors flex items-center space-x-1 cursor-pointer shadow-soft"
-          title="複製此伺服器 JSON 設定"
+          title={t('mcp.card.copyJsonTitle')}
         >
           {copied ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
-          <span>{copied ? '已複製' : '複製 JSON'}</span>
+          <span>{copied ? t('mcp.card.copied') : t('mcp.card.copyJson')}</span>
         </button>
 
         <button
           type="button"
           onClick={onEdit}
           className="px-2.5 py-1 rounded-xl text-[11px] font-medium border border-ag-border bg-ag-surface hover:bg-ag-panel text-ag-textPrimary transition-colors flex items-center space-x-1 cursor-pointer shadow-soft"
-          title="編輯設定"
+          title={t('mcp.card.editTitle')}
         >
           <Edit2 className="h-3 w-3 text-ag-primary" />
-          <span>編輯</span>
+          <span>{t('mcp.card.edit')}</span>
         </button>
 
         <button
           type="button"
           onClick={onDelete}
           className="px-2.5 py-1 rounded-xl text-[11px] font-medium border border-rose-200/80 bg-rose-50/50 hover:bg-rose-100 text-rose-600 transition-colors flex items-center space-x-1 cursor-pointer"
-          title="刪除此伺服器"
+          title={t('mcp.card.deleteTitle')}
         >
           <Trash2 className="h-3 w-3" />
-          <span>刪除</span>
+          <span>{t('mcp.card.delete')}</span>
         </button>
       </div>
     </div>

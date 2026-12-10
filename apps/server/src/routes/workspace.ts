@@ -6,6 +6,7 @@ import {
   recordApprovedWorkspaceRoot,
   resolveContextWorkspaceRoot,
 } from '../utils/workspaceSecurity.js';
+import { st } from '../i18n/index.js';
 
 export interface WorkspaceFileEntry {
   path: string;
@@ -149,18 +150,18 @@ function rankAndFilterWorkspaceFiles(
 }
 
 export function registerWorkspaceRoutes(router: Router): void {
-  router.get('/api/workspace', async ({ res, url, ctx }) => {
+  router.get('/api/workspace', async ({ res, url, ctx, locale }) => {
     try {
       const queryWorkspaceRoot = url.searchParams.get('workspaceRoot') || undefined;
       const authorizedRoot = resolveContextWorkspaceRoot(ctx, queryWorkspaceRoot);
       const info = await ctx.fsService.getWorkspaceInfo(authorizedRoot);
       sendJsonResponse(res, 200, info);
     } catch (err: unknown) {
-      sendJsonError(res, err);
+      sendJsonError(res, err, 500, undefined, locale);
     }
   });
 
-  router.get('/api/workspace/files', async ({ res, url, ctx }) => {
+  router.get('/api/workspace/files', async ({ res, url, ctx, locale }) => {
     try {
       const queryWorkspaceRoot = url.searchParams.get('workspaceRoot') || undefined;
       const authorizedRoot = resolveContextWorkspaceRoot(ctx, queryWorkspaceRoot);
@@ -176,18 +177,19 @@ export function registerWorkspaceRoutes(router: Router): void {
         truncated: scanned.truncated || hasMore,
       });
     } catch (err: unknown) {
-      sendJsonError(res, err);
+      sendJsonError(res, err, 500, undefined, locale);
     }
   });
 
-  router.get('/api/workspace/browse-directory', async ({ res, ctx }) => {
+  router.get('/api/workspace/browse-directory', async ({ res, ctx, locale }) => {
     try {
       const { exec } = await import('node:child_process');
       const isWin = process.platform === 'win32';
       const isMac = process.platform === 'darwin';
+      const dialogPrompt = st(locale, 'workspace.browseDialogPrompt').replace(/["']/g, '');
 
       if (isWin) {
-        const psCommand = `powershell -NoProfile -Command "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.FolderBrowserDialog; $f.Description = '請選擇專案工作目錄'; $f.ShowNewFolderButton = $true; if ($f.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::WriteLine($f.SelectedPath) }"`;
+        const psCommand = `powershell -NoProfile -Command "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.FolderBrowserDialog; $f.Description = '${dialogPrompt}'; $f.ShowNewFolderButton = $true; if ($f.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::WriteLine($f.SelectedPath) }"`;
         exec(psCommand, { timeout: 60000 }, (_error, stdout) => {
           const selectedPath = (stdout || '').trim().split('\r\n')[0] || '';
           if (selectedPath) {
@@ -200,7 +202,7 @@ export function registerWorkspaceRoutes(router: Router): void {
         });
         return;
       } else if (isMac) {
-        const macCommand = `osascript -e 'POSIX path of (choose folder with prompt "請選擇專案工作目錄")'`;
+        const macCommand = `osascript -e 'POSIX path of (choose folder with prompt "${dialogPrompt}")'`;
         exec(macCommand, { timeout: 60000 }, (_error, stdout) => {
           const selectedPath = (stdout || '').trim();
           if (selectedPath) {
@@ -214,7 +216,7 @@ export function registerWorkspaceRoutes(router: Router): void {
         return;
       } else {
         // Linux (zenity)
-        exec(`zenity --file-selection --directory --title="請選擇專案工作目錄"`, { timeout: 60000 }, (_error, stdout) => {
+        exec(`zenity --file-selection --directory --title="${dialogPrompt}"`, { timeout: 60000 }, (_error, stdout) => {
           const selectedPath = (stdout || '').trim();
           if (selectedPath) {
             recordApprovedWorkspaceRoot(ctx.approvedWorkspaceRoots, selectedPath);

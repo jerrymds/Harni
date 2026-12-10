@@ -27,6 +27,7 @@ import {
 import { redactUrlToken } from '../../utils/url.js';
 import { isRateLimitError, parseClientRateLimit } from '../../utils/rateLimit.js';
 import { sendDesktopNotification } from '../../utils/notifications.js';
+import { t } from '../../i18n/index.js';
 
 const { savedProvider, savedModel } = getInitialSavedProviderAndModel();
 const savedMode = normalizeAgentMode(localStorage.getItem('harni_web_mode'));
@@ -327,6 +328,12 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
         if (s?.id) idsToSubscribe.add(s.id);
       }
       if (ws.readyState === WebSocket.OPEN) {
+        ws.send(
+          JSON.stringify({
+            type: 'locale:set',
+            payload: { locale: get().locale },
+          }),
+        );
         for (const sid of idsToSubscribe) {
           ws.send(
             JSON.stringify({
@@ -414,9 +421,15 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
             if (targetSession) syncSessionToDB(targetSession);
 
             if (wasBusy && (newStatus === 'completed' || newStatus === 'error')) {
-              const sessionTitle = targetSession?.title || prevSession?.title || '當前對話';
+              const sessionTitle =
+                targetSession?.title ||
+                prevSession?.title ||
+                t('notifications.desktop.currentSessionFallback');
               sendDesktopNotification({
-                title: newStatus === 'completed' ? 'Harni：任務執行完成' : 'Harni：任務執行發生錯誤',
+                title:
+                  newStatus === 'completed'
+                    ? t('notifications.desktop.taskCompletedTitle')
+                    : t('notifications.desktop.taskErrorTitle'),
                 body: sessionTitle,
                 tag: `task-${targetSessionId}`,
                 kind: newStatus === 'completed' ? 'completed' : 'error',
@@ -532,7 +545,8 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
             const { sessions, currentSessionId } = get();
             const targetSessionId = msg.payload.sessionId || currentSessionId;
             const targetSession = sessions.find((s) => s.id === targetSessionId);
-            const sessionTitle = targetSession?.title || '當前對話';
+            const sessionTitle =
+              targetSession?.title || t('notifications.desktop.currentSessionFallback');
 
             const updatedSessions = sessions.map((s) =>
               s.id === targetSessionId
@@ -550,8 +564,11 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
             }
 
             sendDesktopNotification({
-              title: 'Harni：等待您的決策回覆',
-              body: `${msg.payload.question} (${sessionTitle})`,
+              title: t('notifications.desktop.questionTitle'),
+              body: t('notifications.desktop.questionBody', {
+                question: msg.payload.question,
+                sessionTitle,
+              }),
               tag: `question-${msg.payload.toolCallId || targetSessionId}`,
               kind: 'attention',
               enabled: get().notificationsEnabled,
@@ -571,7 +588,8 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
 
             if (msg.payload.requiresApproval) {
               const targetSession = sessions.find((s) => s.id === targetSessionId);
-              const sessionTitle = targetSession?.title || '當前對話';
+              const sessionTitle =
+                targetSession?.title || t('notifications.desktop.currentSessionFallback');
               const updatedSessions = sessions.map((s) =>
                 s.id === targetSessionId
                   ? { ...s, pendingApproval: msg.payload, status: 'waiting_approval' as AgentStatus }
@@ -588,8 +606,11 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
               }
 
               sendDesktopNotification({
-                title: 'Harni：需要工具審批',
-                body: `${msg.payload.name} (${sessionTitle})`,
+                title: t('notifications.desktop.toolApprovalTitle'),
+                body: t('notifications.desktop.toolApprovalBody', {
+                  toolName: msg.payload.name,
+                  sessionTitle,
+                }),
                 tag: `approval-${msg.payload.id || targetSessionId}`,
                 kind: 'attention',
                 enabled: get().notificationsEnabled,
@@ -993,7 +1014,7 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
             });
 
             sendDesktopNotification({
-              title: 'Harni：Swarm 協作停滯告警',
+              title: t('notifications.desktop.swarmStallTitle'),
               body: msg.payload.message,
               tag: `swarm-stall-${sid}`,
               kind: 'attention',
@@ -1080,7 +1101,12 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
             const noticeMessage: ChatMessage = {
               id: `compact_notice_${Date.now()}`,
               role: 'assistant',
-              content: `🗜️ 上下文已壓縮：訊息 ${beforeCount} → ${afterCount} 則，估算 Token ${beforeTokens} → ${afterTokens}`,
+              content: t('notifications.chat.compactedNotice', {
+                beforeCount,
+                afterCount,
+                beforeTokens,
+                afterTokens,
+              }),
               timestamp: Date.now(),
             };
             const updatedSessions = sessions.map((s) => {
@@ -1219,7 +1245,10 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
               : {
                   id: `err_${Date.now()}`,
                   role: 'assistant',
-                  content: `❌ **執行發生錯誤 (${msg.payload.code})**:\n\n${msg.payload.message}\n\n*💡 請檢查「⚙️ 設定」中的 API Key 或端點設定。*`,
+                  content: t('notifications.chat.executionError', {
+                    code: msg.payload.code,
+                    message: msg.payload.message,
+                  }),
                   timestamp: Date.now(),
                 };
 
@@ -1271,7 +1300,7 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
     const newId = `folder_${Date.now()}`;
     const newFolder: WorkspaceFolder = {
       id: newId,
-      name: name.trim() || `專案目錄 #${folders.length + 1}`,
+      name: name.trim() || t('notifications.defaults.numberedProjectFolder', { number: folders.length + 1 }),
       path: path?.trim(),
       createdAt: Date.now(),
       isCollapsed: false,
@@ -1679,9 +1708,9 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
         get().loadDirectory('');
         return { success: true, message: data.message };
       }
-      return { success: false, message: data?.message || '切換分支失敗' };
+      return { success: false, message: data?.message || t('notifications.workspace.switchBranchFailed') };
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : '切換分支失敗';
+      const message = err instanceof Error ? err.message : t('notifications.workspace.switchBranchFailed');
       return { success: false, message };
     } finally {
       set({ isSwitchingBranch: false });

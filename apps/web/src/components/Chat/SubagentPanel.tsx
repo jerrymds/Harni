@@ -20,6 +20,8 @@ import {
 import type { SubagentInstanceInfo, SubagentStatus } from '@harni/types';
 import { useAgentStore, useShallow } from '../../store/useAgentStore.js';
 import { cleanChangedFilePath } from '../../store/utils.js';
+import { useI18n } from '../../i18n/useI18n.js';
+import type { TranslationKey } from '../../i18n/types.js';
 
 const getRoleIcon = (typeName: string) => {
   switch (typeName.toLowerCase()) {
@@ -36,48 +38,51 @@ const getRoleIcon = (typeName: string) => {
   }
 };
 
-const getStatusBadge = (status: SubagentStatus) => {
+const getStatusBadge = (
+  status: SubagentStatus,
+  t: (key: TranslationKey) => string,
+) => {
   switch (status) {
     case 'pending':
       return (
         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-amber-500/10 text-amber-400 border border-amber-500/20">
           <Clock className="w-3 h-3" />
-          排隊中
+          {t('chat.subagents.status.pending')}
         </span>
       );
     case 'running':
       return (
         <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium bg-sky-500/10 text-sky-400 border border-sky-500/20 animate-pulse">
           <span className="w-1.5 h-1.5 rounded-full bg-sky-400 animate-ping" />
-          執行中
+          {t('chat.subagents.status.running')}
         </span>
       );
     case 'waiting_for_input':
       return (
         <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium bg-amber-500/20 text-amber-300 border border-amber-500/30 animate-pulse">
           <HelpCircle className="w-3 h-3 text-amber-400" />
-          等待回覆
+          {t('chat.subagents.status.waitingForInput')}
         </span>
       );
     case 'completed':
       return (
         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
           <CheckCircle2 className="w-3 h-3" />
-          已完成
+          {t('chat.subagents.status.completed')}
         </span>
       );
     case 'error':
       return (
         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-rose-500/10 text-rose-400 border border-rose-500/20">
           <AlertCircle className="w-3 h-3" />
-          異常
+          {t('chat.subagents.status.error')}
         </span>
       );
     case 'cancelled':
       return (
         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-zinc-500/10 text-zinc-400 border border-zinc-500/20">
           <XCircle className="w-3 h-3" />
-          已取消
+          {t('chat.subagents.status.cancelled')}
         </span>
       );
     default:
@@ -90,6 +95,7 @@ const getStatusBadge = (status: SubagentStatus) => {
 };
 
 export const SubagentPanel: React.FC = () => {
+  const { t } = useI18n();
   const {
     currentSessionId,
     subagentsMap,
@@ -166,16 +172,16 @@ export const SubagentPanel: React.FC = () => {
           <div className="flex items-center gap-2.5 min-w-0">
             <Users className="w-4 h-4 text-indigo-400 shrink-0" />
             <span className="font-semibold text-indigo-200 truncate">
-              {swarmBoard?.title || 'Swarm 協作中'}
+              {swarmBoard?.title || t('chat.subagents.swarmFallbackTitle')}
             </span>
             <span className="px-2 py-0.5 rounded-full bg-zinc-800/80 text-zinc-300 font-mono text-[11px] shrink-0">
-              成員 {swarmMemberCount}
+              {t('chat.subagents.swarmMembers', { count: swarmMemberCount })}
             </span>
             <span className="px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-300 font-mono text-[11px] shrink-0">
-              執行中 {runningCount}
+              {t('chat.subagents.swarmRunning', { count: runningCount })}
             </span>
             <span className="px-2 py-0.5 rounded-full bg-zinc-800/80 text-zinc-300 font-mono text-[11px] shrink-0">
-              看板訊息 {swarmMessageCount}
+              {t('chat.subagents.swarmMessages', { count: swarmMessageCount })}
             </span>
           </div>
 
@@ -187,7 +193,7 @@ export const SubagentPanel: React.FC = () => {
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-indigo-500/40 bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-200 font-medium transition-colors cursor-pointer"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
-                <span>開啟 Swarm 看板</span>
+                <span>{t('chat.subagents.openSwarmBoard')}</span>
               </button>
             )}
             {subagents.length > 0 && (
@@ -196,7 +202,7 @@ export const SubagentPanel: React.FC = () => {
                 onClick={() => setShowSwarmSubagents((prev) => !prev)}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-zinc-700 bg-zinc-800/80 hover:bg-zinc-700/80 text-zinc-200 font-medium transition-colors cursor-pointer"
               >
-                {showSwarmSubagents ? '隱藏子代理詳情' : '顯示子代理詳情'}
+                {showSwarmSubagents ? t('chat.subagents.hideDetails') : t('chat.subagents.showDetails')}
               </button>
             )}
           </div>
@@ -213,14 +219,14 @@ export const SubagentPanel: React.FC = () => {
         <div className="flex items-center gap-2.5">
           <Bot className="w-4 h-4 text-indigo-400" />
           <span className="text-sm font-semibold text-zinc-200">
-            階層式子代理人編排 (Subagents)
+            {t('chat.subagents.panelTitle')}
           </span>
           <span className="px-2 py-0.5 text-xs rounded-full bg-zinc-700/60 text-zinc-300 font-mono">
             {subagents.length}
           </span>
           {activeCount > 0 && (
             <span className="px-2 py-0.5 text-xs rounded-full bg-sky-500/20 text-sky-400 font-mono animate-pulse">
-              {activeCount} 活躍中
+              {t('chat.subagents.activeCount', { count: activeCount })}
             </span>
           )}
         </div>
@@ -290,14 +296,14 @@ export const SubagentPanel: React.FC = () => {
                   </button>
 
                   <div className="flex items-center gap-2 shrink-0">
-                    {getStatusBadge(sub.status)}
+                    {getStatusBadge(sub.status, t)}
                     {(sub.status === 'running' ||
                       sub.status === 'pending' ||
                       sub.status === 'waiting_for_input') && (
                       <button
                         onClick={() => killSubagent(sub.id)}
                         className="p-1 text-zinc-400 hover:text-rose-400 hover:bg-rose-500/10 rounded transition-colors"
-                        title="終止此子代理人"
+                        title={t('chat.subagents.killTitle')}
                       >
                         <XCircle className="w-4 h-4" />
                       </button>
@@ -312,37 +318,37 @@ export const SubagentPanel: React.FC = () => {
                     <div className="flex flex-wrap items-center gap-3 text-zinc-400 font-mono">
                       <span className="flex items-center gap-1">
                         <Clock className="w-3 h-3 text-zinc-500" />
-                        ID: <span className="text-zinc-300">{sub.id}</span>
+                        {t('chat.subagents.idLabel')} <span className="text-zinc-300">{sub.id}</span>
                       </span>
                       {sub.model && (
                         <span>
-                          模型: <span className="text-zinc-300 font-semibold">{sub.model}</span>
+                          {t('chat.subagents.modelLabel')} <span className="text-zinc-300 font-semibold">{sub.model}</span>
                         </span>
                       )}
                       {sub.tokenUsage && sub.tokenUsage.totalTokens > 0 && (
                         <span>
-                          Tokens: <span className="text-zinc-300">{sub.tokenUsage.totalTokens.toLocaleString()}</span>
+                          {t('chat.subagents.tokensLabel')} <span className="text-zinc-300">{sub.tokenUsage.totalTokens.toLocaleString()}</span>
                         </span>
                       )}
                       {sub.toolCallCount !== undefined && (
                         <span className="flex items-center gap-1">
                           <Wrench className="w-3 h-3 text-zinc-500" />
-                          工具調用: <span className="text-zinc-300">{sub.toolCallCount}</span>
+                          {t('chat.subagents.toolCallsLabel')} <span className="text-zinc-300">{sub.toolCallCount}</span>
                         </span>
                       )}
                       <span>
-                        層級深度: <span className="text-zinc-300">Level {sub.depth}</span>
+                        {t('chat.subagents.depthLabel')} <span className="text-zinc-300">{t('chat.subagents.levelValue', { depth: sub.depth })}</span>
                       </span>
                       {sub.worktreeBranch && (
                         <span className="flex items-center gap-1 text-emerald-400">
-                          分支: <span className="text-zinc-300 font-semibold">{sub.worktreeBranch}</span>
+                          {t('chat.subagents.branchLabel')} <span className="text-zinc-300 font-semibold">{sub.worktreeBranch}</span>
                         </span>
                       )}
                     </div>
 
                     {/* Objective / Prompt */}
                     <div>
-                      <div className="text-zinc-400 font-medium mb-1">任務目標 (Objective):</div>
+                      <div className="text-zinc-400 font-medium mb-1">{t('chat.subagents.objectiveTitle')}</div>
                       <div className="p-2 rounded bg-zinc-950/60 border border-zinc-800 text-zinc-300 whitespace-pre-wrap line-clamp-4">
                         {sub.prompt}
                       </div>
@@ -353,12 +359,12 @@ export const SubagentPanel: React.FC = () => {
                       <div className="space-y-2">
                         <div className="flex items-center gap-1.5 text-zinc-400 font-medium">
                           <Terminal className="w-3.5 h-3.5 text-sky-400" />
-                          <span>即時輸出 (Live Stream):</span>
+                          <span>{t('chat.subagents.liveStreamTitle')}</span>
                           <span className="w-1.5 h-1.5 rounded-full bg-sky-400 animate-pulse ml-1" />
                         </div>
                         {sub.streamingThinking && (
                           <div className="p-2 rounded bg-indigo-950/20 border border-indigo-900/30 text-indigo-300 font-mono text-[11px] max-h-32 overflow-y-auto whitespace-pre-wrap">
-                            <div className="font-semibold text-indigo-400 mb-0.5">思考過程:</div>
+                            <div className="font-semibold text-indigo-400 mb-0.5">{t('chat.subagents.thinkingTitle')}</div>
                             {sub.streamingThinking}
                           </div>
                         )}
@@ -379,7 +385,7 @@ export const SubagentPanel: React.FC = () => {
                           <div>
                             <div className="text-zinc-400 font-medium mb-1 flex items-center gap-1">
                               <FileText className="w-3.5 h-3.5 text-emerald-400" />
-                              <span>修改檔案 ({cleanedModifiedFiles.length}):</span>
+                              <span>{t('chat.subagents.modifiedFilesTitle', { count: cleanedModifiedFiles.length })}</span>
                             </div>
                             <div className="flex flex-wrap gap-1.5">
                               {cleanedModifiedFiles.map((file) => (
@@ -400,7 +406,7 @@ export const SubagentPanel: React.FC = () => {
                           <div>
                             <div className="text-zinc-400 font-medium mb-1 flex items-center gap-1">
                               <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                              <span>驗證結果 (Verification):</span>
+                              <span>{t('chat.subagents.verificationTitle')}</span>
                             </div>
                             <div className="p-2 rounded bg-emerald-950/20 border border-emerald-800/30 text-emerald-300 font-mono text-[11px] whitespace-pre-wrap">
                               {sub.structuredReport.verification}
@@ -413,7 +419,7 @@ export const SubagentPanel: React.FC = () => {
                           <div>
                             <div className="text-zinc-400 font-medium mb-1 flex items-center gap-1">
                               <Search className="w-3.5 h-3.5 text-sky-400" />
-                              <span>關鍵發現 (Findings):</span>
+                              <span>{t('chat.subagents.findingsTitle')}</span>
                             </div>
                             <ul className="list-disc list-inside space-y-0.5 text-zinc-300 pl-1">
                               {sub.structuredReport.findings.map((item, idx) => (
@@ -430,7 +436,7 @@ export const SubagentPanel: React.FC = () => {
                           <div>
                             <div className="text-zinc-400 font-medium mb-1 flex items-center gap-1">
                               <HelpCircle className="w-3.5 h-3.5 text-amber-400" />
-                              <span>待決問題 (Open Questions):</span>
+                              <span>{t('chat.subagents.openQuestionsTitle')}</span>
                             </div>
                             <ul className="list-disc list-inside space-y-0.5 text-amber-300/90 pl-1">
                               {sub.structuredReport.openQuestions.map((item, idx) => (
@@ -447,7 +453,7 @@ export const SubagentPanel: React.FC = () => {
                     {/* Result / Output */}
                     {sub.result && (
                       <div>
-                        <div className="text-zinc-400 font-medium mb-1">執行總結與產出 (Report):</div>
+                        <div className="text-zinc-400 font-medium mb-1">{t('chat.subagents.reportTitle')}</div>
                         <div className="p-2.5 rounded bg-zinc-950/80 border border-emerald-950/40 text-zinc-200 whitespace-pre-wrap max-h-48 overflow-y-auto leading-relaxed font-sans">
                           {sub.result}
                         </div>
@@ -457,7 +463,7 @@ export const SubagentPanel: React.FC = () => {
                     {/* Error message if any */}
                     {sub.error && (
                       <div>
-                        <div className="text-rose-400 font-medium mb-1">錯誤訊息 (Error):</div>
+                        <div className="text-rose-400 font-medium mb-1">{t('chat.subagents.errorTitle')}</div>
                         <div className="p-2 rounded bg-rose-950/20 border border-rose-900/40 text-rose-300 whitespace-pre-wrap">
                           {sub.error}
                         </div>
