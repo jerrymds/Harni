@@ -1,6 +1,19 @@
 import type { ToolDefinition, ToolResult, JSONSchemaProperty } from '@harni/types';
 import { McpClient } from './mcpClient.js';
-import type { McpServerConfig, McpServerStatus, McpToolInfo, McpToolResult } from './mcpTypes.js';
+import {
+  McpAuthRequiredError,
+  StreamableHttpMcpClient,
+} from './streamableHttpMcpClient.js';
+import {
+  resolveMcpServerTransport,
+  type IMcpClient,
+  type McpAuthChallenge,
+  type McpOAuthTokenProvider,
+  type McpServerConfig,
+  type McpServerStatus,
+  type McpToolInfo,
+  type McpToolResult,
+} from './mcpTypes.js';
 
 /** Namespace prefix for MCP-sourced tools exposed to the LLM. */
 const MCP_TOOL_PREFIX = 'mcp__';
@@ -21,6 +34,7 @@ export interface McpManagerConnectResult {
 
 export interface McpManagerOptions {
   workspaceRoot?: string;
+  oauthTokenProvider?: McpOAuthTokenProvider;
 }
 
 /**
@@ -29,13 +43,32 @@ export interface McpManagerOptions {
  */
 export class McpServerManager {
   private workspaceRoot?: string;
+  private oauthTokenProvider?: McpOAuthTokenProvider;
   private configs = new Map<string, McpServerConfig>();
-  private clients = new Map<string, McpClient>();
+  private clients = new Map<string, IMcpClient>();
   private tools = new Map<string, McpToolEntry>();
   private serverErrors = new Map<string, string>();
+  private authChallenges = new Map<string, McpAuthChallenge>();
+  private disconnectedServers = new Set<string>();
 
   constructor(options: McpManagerOptions = {}) {
     this.workspaceRoot = options.workspaceRoot;
+    this.oauthTokenProvider = options.oauthTokenProvider;
+  }
+
+  public setOAuthTokenProvider(provider: McpOAuthTokenProvider | undefined): void {
+    this.oauthTokenProvider = provider;
+  }
+
+  private createClient(serverName: string, config: McpServerConfig): IMcpClient {
+    const transport = resolveMcpServerTransport(config);
+    if (transport === 'http') {
+      return new StreamableHttpMcpClient(serverName, config, this.oauthTokenProvider);
+    }
+    return new McpClient(serverName, {
+      ...config,
+      cwd: config.cwd ?? this.workspaceRoot,
+    });
   }
 
   public getWorkspaceRoot(): string | undefined {
@@ -77,6 +110,8 @@ export class McpServerManager {
     this.configs.clear();
     this.tools.clear();
     this.serverErrors.clear();
+    this.authChallenges.clear();
+    this.disconnectedServers.clear();
 
     const connected: string[] = [];
     const failed: Array<{ name: string; error: string }> = [];
@@ -93,11 +128,14 @@ export class McpServerManager {
         continue;
       }
 
+      const prevClient = this.clients.get(serverName);
+      if (prevClient) {
+        await prevClient.stop();
+        this.clients.delete(serverName);
+      }
+
       try {
-        const client = new McpClient(serverName, {
-          ...config,
-          cwd: config.cwd ?? this.workspaceRoot,
-        });
+        const client = this.createClient(serverName, config);
         await client.start();
         const mcpTools = await client.listTools();
 
@@ -108,6 +146,9 @@ export class McpServerManager {
         }
         connected.push(serverName);
       } catch (err) {
+        if (err instanceof McpAuthRequiredError) {
+          this.authChallenges.set(serverName, err.challenge);
+        }
         const errMsg = err instanceof Error ? err.message : String(err);
         this.serverErrors.set(serverName, errMsg);
         failed.push({
@@ -120,8 +161,80 @@ export class McpServerManager {
     return { connected, failed };
   }
 
+  /**
+   * Reconnect a single configured MCP server without restarting other servers.
+   * Useful after completing an OAuth authorization flow for a remote server.
+   */
+  public async reconnectServer(
+    serverName: string,
+  ): Promise<{ connected: boolean; error?: string; authRequired?: boolean }> {
+    const config = this.configs.get(serverName);
+    if (!config) {
+      return { connected: false, error: `Unknown MCP server '${serverName}'` };
+    }
+
+    this.removeToolsForServer(serverName);
+
+    const existing = this.clients.get(serverName);
+    if (existing) {
+      await existing.stop();
+      this.clients.delete(serverName);
+    }
+
+    this.serverErrors.delete(serverName);
+    this.authChallenges.delete(serverName);
+    this.disconnectedServers.delete(serverName);
+
+    if (config.disabled) {
+      return { connected: false, error: `MCP server '${serverName}' is disabled` };
+    }
+
+    try {
+      const client = this.createClient(serverName, config);
+      await client.start();
+      const mcpTools = await client.listTools();
+
+      this.clients.set(serverName, client);
+      for (const tool of mcpTools) {
+        this.registerTool(client, tool, config);
+      }
+      return { connected: true };
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      this.serverErrors.set(serverName, errMsg);
+      if (err instanceof McpAuthRequiredError) {
+        this.authChallenges.set(serverName, err.challenge);
+        return { connected: false, error: errMsg, authRequired: true };
+      }
+      return { connected: false, error: errMsg, authRequired: false };
+    }
+  }
+
+  /**
+   * Disconnect a single MCP server and clear its registered tools (e.g. on OAuth revocation).
+   */
+  public async disconnectServer(serverName: string): Promise<void> {
+    this.removeToolsForServer(serverName);
+    const existing = this.clients.get(serverName);
+    if (existing) {
+      await existing.stop();
+      this.clients.delete(serverName);
+    }
+    this.serverErrors.delete(serverName);
+    this.authChallenges.delete(serverName);
+    this.disconnectedServers.add(serverName);
+  }
+
+  private removeToolsForServer(serverName: string): void {
+    for (const [key, entry] of this.tools) {
+      if (entry.serverName === serverName) {
+        this.tools.delete(key);
+      }
+    }
+  }
+
   private registerTool(
-    client: McpClient,
+    client: IMcpClient,
     tool: McpToolInfo,
     config: McpServerConfig,
   ): void {
@@ -256,11 +369,21 @@ export class McpServerManager {
   public getStatus(): McpServerStatus[] {
     const statuses: McpServerStatus[] = [];
     for (const [name, config] of this.configs) {
-      if (config.disabled) {
+      const transport = resolveMcpServerTransport(config);
+      const authStatus =
+        transport === 'http'
+          ? this.authChallenges.has(name)
+            ? 'required'
+            : this.oauthTokenProvider?.getAuthStatus?.(name)
+          : undefined;
+
+      if (config.disabled || this.disconnectedServers.has(name)) {
         statuses.push({
           name,
+          transport,
           status: 'disconnected',
           toolCount: 0,
+          ...(authStatus ? { authStatus } : {}),
         });
         continue;
       }
@@ -269,16 +392,31 @@ export class McpServerManager {
       if (client && client.isRunning) {
         statuses.push({
           name,
+          transport,
           status: 'connected',
           toolCount: Array.from(this.tools.values()).filter((t) => t.serverName === name).length,
+          ...(authStatus ? { authStatus } : {}),
+        });
+      } else if (this.authChallenges.has(name)) {
+        const err = this.serverErrors.get(name) || (client ? client.getStderrTail() : undefined);
+        statuses.push({
+          name,
+          transport,
+          status: 'auth_required',
+          toolCount: 0,
+          authStatus: 'required',
+          authChallenge: this.authChallenges.get(name),
+          ...(err ? { error: err } : {}),
         });
       } else {
         const err = this.serverErrors.get(name) || (client ? client.getStderrTail() : undefined);
         statuses.push({
           name,
+          transport,
           status: this.serverErrors.has(name) ? 'error' : (client ? 'disconnected' : 'error'),
           toolCount: 0,
           error: err || (client ? undefined : '連線失敗或未啟動'),
+          ...(authStatus ? { authStatus } : {}),
         });
       }
     }
@@ -298,5 +436,7 @@ export class McpServerManager {
     this.configs.clear();
     this.tools.clear();
     this.serverErrors.clear();
+    this.authChallenges.clear();
+    this.disconnectedServers.clear();
   }
 }

@@ -17,6 +17,9 @@ interface McpServerListProps {
   onDeleteServer: (id: string) => void;
   onToggleServer: (id: string, enabled: boolean) => void;
   onDuplicateServer: (id: string) => void;
+  onAuthorize?: (id: string) => void;
+  onRevokeAuth?: (id: string) => void;
+  authorizingServerId?: string | null;
 }
 
 export const McpServerList: React.FC<McpServerListProps> = ({
@@ -32,6 +35,9 @@ export const McpServerList: React.FC<McpServerListProps> = ({
   onDeleteServer,
   onToggleServer,
   onDuplicateServer,
+  onAuthorize,
+  onRevokeAuth,
+  authorizingServerId,
 }) => {
   const { t } = useI18n();
   return (
@@ -92,6 +98,9 @@ export const McpServerList: React.FC<McpServerListProps> = ({
                 onDelete={() => onDeleteServer(id)}
                 onToggle={(enabled) => onToggleServer(id, enabled)}
                 onDuplicate={() => onDuplicateServer(id)}
+                onAuthorize={onAuthorize ? () => onAuthorize(id) : undefined}
+                onRevokeAuth={onRevokeAuth ? () => onRevokeAuth(id) : undefined}
+                isAuthorizing={authorizingServerId === id}
               />
             );
           })}

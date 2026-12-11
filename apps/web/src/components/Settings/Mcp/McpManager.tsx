@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   Code2,
   Layers,
   Plus,
@@ -7,6 +8,7 @@ import {
   Search,
   Server,
   Sparkles,
+  X,
 } from 'lucide-react';
 import { type McpPreset } from './mcpPresets.js';
 import { useI18n } from '../../../i18n/useI18n.js';
@@ -26,6 +28,41 @@ interface McpManagerProps {
   onMcpConfigChange: (config: string) => void;
   mcpJsonError: string | null;
   setMcpJsonError: (error: string | null) => void;
+}
+
+interface ApiMcpServerStatusItem {
+  name: string;
+  status: McpServerLiveStatus['status'];
+  toolCount?: number;
+  error?: string;
+  transport?: McpServerLiveStatus['transport'];
+  authStatus?: McpServerLiveStatus['authStatus'];
+}
+
+function mapLiveStatuses(items?: ApiMcpServerStatusItem[]): Record<string, McpServerLiveStatus> {
+  const map: Record<string, McpServerLiveStatus> = {};
+  if (Array.isArray(items)) {
+    items.forEach((s) => {
+      map[s.name] = {
+        status: s.status,
+        toolCount: s.toolCount ?? 0,
+        error: s.error,
+        transport: s.transport,
+        authStatus: s.authStatus,
+      };
+    });
+  }
+  return map;
+}
+
+function isAllowedOAuthOrigin(origin: string): boolean {
+  if (origin === window.location.origin) return true;
+  try {
+    const parsed = new URL(origin);
+    return parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+  } catch {
+    return false;
+  }
 }
 
 export const McpManager: React.FC<McpManagerProps> = ({
@@ -50,26 +87,29 @@ export const McpManager: React.FC<McpManagerProps> = ({
   const [liveStatuses, setLiveStatuses] = useState<Record<string, McpServerLiveStatus>>({});
   const [liveTools, setLiveTools] = useState<McpServerLiveTool[]>([]);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [authorizingServerId, setAuthorizingServerId] = useState<string | null>(null);
+  const [oauthFeedback, setOauthFeedback] = useState<{
+    message: string;
+    fallbackUrl?: string;
+  } | null>(null);
+  const popupCheckTimerRef = useRef<number | null>(null);
+
+  const clearPopupMonitor = useCallback(() => {
+    if (popupCheckTimerRef.current !== null) {
+      window.clearInterval(popupCheckTimerRef.current);
+      popupCheckTimerRef.current = null;
+    }
+  }, []);
 
   const fetchStatus = useCallback(async () => {
     try {
       const res = await fetch('/api/mcp/status');
       if (res.ok) {
         const data = (await res.json()) as {
-          servers?: Array<{ name: string; status: McpServerLiveStatus['status']; toolCount?: number; error?: string }>;
+          servers?: ApiMcpServerStatusItem[];
           tools?: McpServerLiveTool[];
         };
-        const map: Record<string, McpServerLiveStatus> = {};
-        if (Array.isArray(data.servers)) {
-          data.servers.forEach((s) => {
-            map[s.name] = {
-              status: s.status,
-              toolCount: s.toolCount ?? 0,
-              error: s.error,
-            };
-          });
-        }
-        setLiveStatuses(map);
+        setLiveStatuses(mapLiveStatuses(data.servers));
         if (Array.isArray(data.tools)) {
           setLiveTools(data.tools);
         }
@@ -85,20 +125,10 @@ export const McpManager: React.FC<McpManagerProps> = ({
       const res = await fetch('/api/mcp/restart', { method: 'POST' });
       if (res.ok) {
         const data = (await res.json()) as {
-          statuses?: Array<{ name: string; status: McpServerLiveStatus['status']; toolCount?: number; error?: string }>;
+          statuses?: ApiMcpServerStatusItem[];
           tools?: McpServerLiveTool[];
         };
-        const map: Record<string, McpServerLiveStatus> = {};
-        if (Array.isArray(data.statuses)) {
-          data.statuses.forEach((s) => {
-            map[s.name] = {
-              status: s.status,
-              toolCount: s.toolCount ?? 0,
-              error: s.error,
-            };
-          });
-        }
-        setLiveStatuses(map);
+        setLiveStatuses(mapLiveStatuses(data.statuses));
         if (Array.isArray(data.tools)) {
           setLiveTools(data.tools);
         }
@@ -113,6 +143,104 @@ export const McpManager: React.FC<McpManagerProps> = ({
   useEffect(() => {
     fetchStatus();
   }, [fetchStatus]);
+
+  useEffect(() => {
+    const handleMessage = (event: MessageEvent) => {
+      if (!isAllowedOAuthOrigin(event.origin)) return;
+      const payload = event.data as {
+        type?: unknown;
+        serverName?: unknown;
+        success?: unknown;
+        error?: unknown;
+      } | null;
+      if (!payload || typeof payload !== 'object' || payload.type !== 'HARNI_MCP_OAUTH_CALLBACK') {
+        return;
+      }
+
+      clearPopupMonitor();
+      setAuthorizingServerId(null);
+      if (payload.success === false && typeof payload.error === 'string' && payload.error) {
+        setOauthFeedback({ message: payload.error });
+      } else {
+        setOauthFeedback(null);
+      }
+      void fetchStatus();
+    };
+
+    window.addEventListener('message', handleMessage);
+    return () => {
+      window.removeEventListener('message', handleMessage);
+      clearPopupMonitor();
+    };
+  }, [fetchStatus, clearPopupMonitor]);
+
+  const handleAuthorize = async (serverId: string) => {
+    clearPopupMonitor();
+    setAuthorizingServerId(serverId);
+    setOauthFeedback(null);
+    try {
+      const res = await fetch(`/api/mcp/oauth/${encodeURIComponent(serverId)}/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ config: serversMap[serverId] }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        authUrl?: string;
+        error?: string;
+        message?: string;
+      };
+      if (!res.ok || !data.authUrl) {
+        setOauthFeedback({
+          message: data.error || data.message || t('mcp.manager.oauthStartFailed'),
+        });
+        setAuthorizingServerId(null);
+        return;
+      }
+
+      const popup = window.open(
+        data.authUrl,
+        'harni-mcp-oauth',
+        'width=560,height=720,noopener=no',
+      );
+      if (!popup || popup.closed) {
+        setOauthFeedback({
+          message: t('mcp.manager.oauthPopupBlocked'),
+          fallbackUrl: data.authUrl,
+        });
+        setAuthorizingServerId(null);
+        return;
+      }
+
+      popupCheckTimerRef.current = window.setInterval(() => {
+        if (popup.closed) {
+          clearPopupMonitor();
+          setAuthorizingServerId((current) => (current === serverId ? null : current));
+        }
+      }, 500);
+    } catch {
+      setOauthFeedback({ message: t('mcp.manager.oauthStartFailed') });
+      setAuthorizingServerId(null);
+    }
+  };
+
+  const handleRevokeAuth = async (serverId: string) => {
+    setOauthFeedback(null);
+    try {
+      const res = await fetch(`/api/mcp/oauth/${encodeURIComponent(serverId)}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
+        setOauthFeedback({
+          message: data.error || data.message || t('mcp.manager.oauthStartFailed'),
+        });
+        return;
+      }
+      await fetchStatus();
+    } catch {
+      setOauthFeedback({ message: t('mcp.manager.oauthStartFailed') });
+    }
+  };
 
   // Parse JSON string into server map when mcpConfig changes
   useEffect(() => {
@@ -247,7 +375,7 @@ export const McpManager: React.FC<McpManagerProps> = ({
       const matchId = id.toLowerCase().includes(q);
       const matchCmd = item?.command?.toLowerCase().includes(q);
       const matchArgs = item?.args?.some((a) => a.toLowerCase().includes(q));
-      const matchUrl = item?.serverUrl?.toLowerCase().includes(q);
+      const matchUrl = (item?.url || item?.serverUrl)?.toLowerCase().includes(q);
       return matchId || matchCmd || matchArgs || matchUrl;
     });
   }, [serversMap, searchQuery]);
@@ -361,6 +489,33 @@ export const McpManager: React.FC<McpManagerProps> = ({
       {/* 3. VISUAL MODE VIEW */}
       {viewMode === 'visual' && (
         <div className="space-y-6">
+          {oauthFeedback && (
+            <div className="flex items-start justify-between gap-2 p-3 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-xs">
+              <div className="flex items-start space-x-2">
+                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <p>{oauthFeedback.message}</p>
+                  {oauthFeedback.fallbackUrl && (
+                    <a
+                      href={oauthFeedback.fallbackUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-block font-mono text-[11px] underline text-rose-800 break-all"
+                    >
+                      {oauthFeedback.fallbackUrl}
+                    </a>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOauthFeedback(null)}
+                className="p-1 rounded-lg hover:bg-rose-100 text-rose-600 cursor-pointer shrink-0"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
           <McpServerList
             filteredServerIds={filteredServerIds}
             serversMap={serversMap}
@@ -374,6 +529,9 @@ export const McpManager: React.FC<McpManagerProps> = ({
             onDeleteServer={handleDeleteServer}
             onToggleServer={handleToggleServer}
             onDuplicateServer={handleDuplicateServer}
+            onAuthorize={handleAuthorize}
+            onRevokeAuth={handleRevokeAuth}
+            authorizingServerId={authorizingServerId}
           />
           <McpPresetMarketplace
             serversMap={serversMap}

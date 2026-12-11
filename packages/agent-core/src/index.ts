@@ -36,6 +36,7 @@ export * from './subagents/subagentManager.js';
 export * from './mcp/mcpClient.js';
 export * from './mcp/mcpServerManager.js';
 export * from './mcp/mcpTypes.js';
+export * from './mcp/streamableHttpMcpClient.js';
 export * from './providers/baseProvider.js';
 export * from './providers/clineProvider.js';
 export * from './providers/anthropicProvider.js';

@@ -1,8 +1,10 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import type {
+  IMcpClient,
   McpServerConfig,
   McpToolInfo,
   McpToolResult,
+  McpTransportType,
 } from './mcpTypes.js';
 import {
   MCP_CLIENT_NAME,
@@ -39,8 +41,9 @@ const DEFAULT_LIST_TIMEOUT_MS = 30_000;
  * Spawns the MCP server as a child process and communicates over stdin/stdout
  * using JSON-RPC 2.0 framed messages (`Content-Length: <n>\r\n\r\n<json>`).
  */
-export class McpClient {
+export class McpClient implements IMcpClient {
   public readonly serverName: string;
+  public readonly transport: McpTransportType = 'stdio';
 
   private config: McpServerConfig;
   private child: ChildProcessWithoutNullStreams | null = null;
@@ -79,6 +82,9 @@ export class McpClient {
    */
   public async start(): Promise<void> {
     if (this.child) return;
+    if (!this.config.command) {
+      throw new Error(`MCP stdio server '${this.serverName}' is missing 'command' in configuration`);
+    }
     this.buffer = '';
     this.stderrTail = '';
 

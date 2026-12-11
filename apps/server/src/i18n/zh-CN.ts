@@ -121,6 +121,16 @@ export const zhCN: ServerMessageCatalog = {
   // Workspace routes
   'workspace.browseDialogPrompt': '请选择项目工作目录',
 
+  // MCP OAuth routes & callback page
+  'mcp.oauth.serverNotFound': "在配置中未找到 MCP 服务器 '{serverName}'",
+  'mcp.oauth.notHttpServer': "MCP 服务器 '{serverName}' 未配置为 HTTP 服务器",
+  'mcp.oauth.invalidState': 'OAuth state 验证失败或已过期，请重新进行授权连接。',
+  'mcp.oauth.callbackTitle': 'MCP 服务器授权',
+  'mcp.oauth.successHeading': 'MCP 服务器授权成功',
+  'mcp.oauth.failureHeading': 'MCP 服务器授权失败',
+  'mcp.oauth.successBody': "已完成 '{serverName}' 的授权，凭证已加密保存。",
+  'mcp.oauth.closeWindowHint': '此窗口将自动关闭，您也可以立即手动关闭。',
+
   // WebSocket errors
   'ws.terminalUnauthorized': "无权限访问终端 '{terminalId}'",
   'ws.terminalNotSubscribed': "此客户端尚未订阅终端 '{terminalId}'",

@@ -12,6 +12,7 @@ import type { AppInstance, ReadBodyOptions, ServerConfig, ServerContext } from '
 import { FSService } from './services/fsService.js';
 import { PTYService } from './services/ptyService.js';
 import { DBService } from './services/dbService.js';
+import { McpOAuthService } from './services/mcpOAuthService.js';
 import { WebSocketHandler } from './ws/wsHandler.js';
 import {
   extractAuthTokenFromRequest,
@@ -72,6 +73,7 @@ export function createApp(config: ServerConfig = {}): AppInstance {
   const dbService = new DBService({
     dbPath: config.dbPath || process.env.HARNI_DB_PATH,
   });
+  const mcpOAuthService = new McpOAuthService(dbService);
 
   const mcpEnabledSetting = dbService.getSetting('mcp_enabled');
   const mcpConfigSetting = dbService.getSetting('mcp_config');
@@ -114,6 +116,7 @@ export function createApp(config: ServerConfig = {}): AppInstance {
     baseURL: config.baseURL,
     mcpEnabled,
     mcpServers,
+    mcpOAuthTokenProvider: mcpOAuthService.createTokenProvider(),
     experienceLearningEnabled: config.experienceLearningEnabled ?? !isTestEnv,
     experienceStorageDir,
     memoryService,
@@ -223,6 +226,7 @@ export function createApp(config: ServerConfig = {}): AppInstance {
     fsService,
     ptyService,
     dbService,
+    mcpOAuthService,
     wsHandler,
   };
 

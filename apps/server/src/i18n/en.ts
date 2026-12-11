@@ -128,6 +128,16 @@ export const en = {
   // Workspace routes
   'workspace.browseDialogPrompt': 'Select project workspace directory',
 
+  // MCP OAuth routes & callback page
+  'mcp.oauth.serverNotFound': "MCP server '{serverName}' not found in configuration",
+  'mcp.oauth.notHttpServer': "MCP server '{serverName}' is not configured as an HTTP server",
+  'mcp.oauth.invalidState': 'OAuth state verification failed or expired. Please try connecting again.',
+  'mcp.oauth.callbackTitle': 'MCP Server Authorization',
+  'mcp.oauth.successHeading': 'MCP Server Authorized',
+  'mcp.oauth.failureHeading': 'MCP Server Authorization Failed',
+  'mcp.oauth.successBody': "Authorization completed for '{serverName}'. Credentials encrypted and saved.",
+  'mcp.oauth.closeWindowHint': 'This window will close automatically, or you may close it now.',
+
   // WebSocket errors
   'ws.terminalUnauthorized': "Not authorized to access terminal '{terminalId}'",
   'ws.terminalNotSubscribed': "Terminal '{terminalId}' is not subscribed by this client",

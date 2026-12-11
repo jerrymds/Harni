@@ -80,7 +80,7 @@ import {
   ExperienceLearningPlugin,
   AutoTestRepairPlugin,
 } from './plugins/index.js';
-import type { McpServerConfig } from './mcp/mcpTypes.js';
+import type { McpOAuthTokenProvider, McpServerConfig } from './mcp/mcpTypes.js';
 import type { McpManagerConnectResult } from './mcp/mcpServerManager.js';
 
 export interface AgentEngineConfig {
@@ -98,6 +98,7 @@ export interface AgentEngineConfig {
   ) => Promise<{ exitCode: number; output: string }>;
   mcpEnabled?: boolean;
   mcpServers?: Record<string, McpServerConfig>;
+  mcpOAuthTokenProvider?: McpOAuthTokenProvider;
   subagentsEnabled?: boolean;
   strictOrchestration?: boolean;
   maxSubagentDepth?: number;
@@ -352,7 +353,10 @@ export class AgentCoreEngine extends EventEmitter {
     this.gitCheckpointService = new GitCheckpointService();
     this.skillRegistry = new SkillRegistry(true);
     this.toolRegistry = new ToolRegistry(true, this.skillRegistry);
-    this.mcpManager = new McpServerManager({ workspaceRoot: config.workspaceRoot });
+    this.mcpManager = new McpServerManager({
+      workspaceRoot: config.workspaceRoot,
+      oauthTokenProvider: config.mcpOAuthTokenProvider,
+    });
     this.schedulerService = new SchedulerService();
     this.swarmBoardService = new SwarmBoardService();
     if (config.swarmPersistenceAdapter) {

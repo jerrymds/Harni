@@ -78,9 +78,11 @@ export class Router {
     const locale = resolveRequestLocale(req, url, ctx.dbService);
     const method = (req.method || 'GET').toUpperCase();
 
-    // 2. Public OAuth redirect callbacks from 3rd-party auth providers (Google OAuth callback browser redirect)
+    // 2. Public OAuth redirect callbacks from 3rd-party auth providers (Google / MCP OAuth browser redirects)
     const isPublicOAuthCallback =
-      (url.pathname === '/auth/google/callback' || url.pathname === '/api/auth/google/callback') &&
+      (url.pathname === '/auth/google/callback' ||
+        url.pathname === '/api/auth/google/callback' ||
+        url.pathname === '/api/mcp/oauth/callback') &&
       req.method === 'GET';
 
     // 3. When authToken is configured, enforce authentication for all protected /api/* and /auth/* routes

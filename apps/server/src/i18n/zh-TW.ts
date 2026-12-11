@@ -121,6 +121,16 @@ export const zhTW: ServerMessageCatalog = {
   // Workspace routes
   'workspace.browseDialogPrompt': '請選擇專案工作目錄',
 
+  // MCP OAuth routes & callback page
+  'mcp.oauth.serverNotFound': "在設定中找不到 MCP 伺服器 '{serverName}'",
+  'mcp.oauth.notHttpServer': "MCP 伺服器 '{serverName}' 未設定為 HTTP 伺服器",
+  'mcp.oauth.invalidState': 'OAuth state 驗證失敗或已過期，請重新進行授權連線。',
+  'mcp.oauth.callbackTitle': 'MCP 伺服器授權',
+  'mcp.oauth.successHeading': 'MCP 伺服器授權成功',
+  'mcp.oauth.failureHeading': 'MCP 伺服器授權失敗',
+  'mcp.oauth.successBody': "已完成 '{serverName}' 的授權，憑證已加密儲存。",
+  'mcp.oauth.closeWindowHint': '此視窗將自動關閉，您也可以立即手動關閉。',
+
   // WebSocket errors
   'ws.terminalUnauthorized': "無權限存取終端機 '{terminalId}'",
   'ws.terminalNotSubscribed': "此用戶端尚未訂閱終端機 '{terminalId}'",

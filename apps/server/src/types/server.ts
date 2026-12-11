@@ -5,6 +5,7 @@ import type { AppLocale, LLMProviderType } from '@harni/types';
 import type { FSService } from '../services/fsService.js';
 import type { PTYService } from '../services/ptyService.js';
 import type { DBService } from '../services/dbService.js';
+import type { McpOAuthService } from '../services/mcpOAuthService.js';
 import type { WebSocketHandler } from '../ws/wsHandler.js';
 
 export interface ServerConfig {
@@ -51,6 +52,7 @@ export interface ServerContext {
   fsService: FSService;
   ptyService: PTYService;
   dbService: DBService;
+  mcpOAuthService: McpOAuthService;
   wsHandler: WebSocketHandler;
 }
 

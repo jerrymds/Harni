@@ -12,6 +12,7 @@ import {
   Globe,
   Key,
   Loader2,
+  Lock,
   Power,
   Server,
   Shield,
@@ -24,9 +25,11 @@ import type { McpServerEntry } from './McpEditModal.js';
 import { useI18n } from '../../../i18n/useI18n.js';
 
 export interface McpServerLiveStatus {
-  status: 'connected' | 'connecting' | 'error' | 'disconnected';
+  status: 'connected' | 'connecting' | 'error' | 'disconnected' | 'auth_required';
   toolCount: number;
   error?: string;
+  transport?: 'stdio' | 'http';
+  authStatus?: 'none' | 'authorized' | 'required' | 'expired';
 }
 
 export interface McpServerLiveTool {
@@ -43,6 +46,9 @@ interface McpServerCardProps {
   onDelete: () => void;
   onToggle: (enabled: boolean) => void;
   onDuplicate: () => void;
+  onAuthorize?: () => void;
+  onRevokeAuth?: () => void;
+  isAuthorizing?: boolean;
 }
 
 export const McpServerCard: React.FC<McpServerCardProps> = ({
@@ -54,18 +60,31 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
   onDelete,
   onToggle,
   onDuplicate,
+  onAuthorize,
+  onRevokeAuth,
+  isAuthorizing = false,
 }) => {
   const { t } = useI18n();
   const [copied, setCopied] = useState(false);
   const [showTools, setShowTools] = useState(false);
   const isEnabled = !(config.disabled ?? false);
-  const isSse = Boolean(config.serverUrl);
+  const isHttp = config.type === 'http' || Boolean((config.url || config.serverUrl) && !config.command);
+  const httpUrl = config.url || config.serverUrl;
 
-  const commandLine = isSse
-    ? config.serverUrl
+  const commandLine = isHttp
+    ? httpUrl
     : [config.command, ...(config.args || [])].filter(Boolean).join(' ');
 
   const envKeys = config.env ? Object.keys(config.env) : [];
+  const headerKeys = config.headers ? Object.keys(config.headers) : [];
+  const isAuthorized = status?.authStatus === 'authorized';
+  const showAuthorize =
+    isHttp &&
+    (status?.status === 'auth_required' ||
+      status?.authStatus === 'required' ||
+      status?.authStatus === 'expired' ||
+      (Boolean(config.oauth?.enabled) && !isAuthorized));
+  const showRevoke = isHttp && isAuthorized;
 
   const handleCopyJson = () => {
     const jsonStr = JSON.stringify({ [id]: config }, null, 2);
@@ -92,18 +111,18 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
                 : 'bg-slate-200 text-slate-500 border-slate-300'
             }`}
           >
-            {isSse ? <Globe className="h-3.5 w-3.5" /> : <Server className="h-3.5 w-3.5" />}
+            {isHttp ? <Globe className="h-3.5 w-3.5" /> : <Server className="h-3.5 w-3.5" />}
           </div>
           <div className="flex items-center space-x-2 truncate">
             <span className="font-semibold text-ag-textPrimary text-xs truncate font-mono">{id}</span>
             <span
               className={`px-2 py-0.5 rounded-lg text-[10px] font-medium border ${
-                isSse
+                isHttp
                   ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                   : 'bg-blue-50 text-blue-700 border-blue-200'
               }`}
             >
-              {isSse ? t('mcp.card.sseBadge') : t('mcp.card.stdioBadge')}
+              {isHttp ? t('mcp.card.httpBadge') : t('mcp.card.stdioBadge')}
             </span>
 
             {/* Connection Status Badge */}
@@ -112,6 +131,11 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
                 <span className="px-2 py-0.5 rounded-lg text-[10px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center space-x-1">
                   <CheckCircle2 className="h-3 w-3 text-emerald-600" />
                   <span>{t('mcp.card.connected', { count: status.toolCount })}</span>
+                </span>
+              ) : status.status === 'auth_required' ? (
+                <span className="px-2 py-0.5 rounded-lg text-[10px] font-medium bg-amber-50 text-amber-700 border border-amber-200 flex items-center space-x-1">
+                  <Lock className="h-3 w-3 text-amber-600" />
+                  <span>{t('mcp.card.authRequired')}</span>
                 </span>
               ) : status.status === 'error' ? (
                 <span
@@ -136,6 +160,13 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
                 {t('mcp.card.disabled')}
               </span>
             ) : null}
+
+            {isAuthorized && (
+              <span className="px-2 py-0.5 rounded-lg text-[10px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center space-x-1">
+                <Lock className="h-2.5 w-2.5 text-emerald-600" />
+                <span>{t('mcp.card.oauthAuthorized')}</span>
+              </span>
+            )}
 
             {config.requiresApproval ? (
               <span className="px-1.5 py-0.5 rounded-lg text-[10px] bg-amber-50 text-amber-700 border border-amber-200 flex items-center space-x-0.5">
@@ -172,6 +203,31 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
 
       {/* Card Body */}
       <div className="p-3.5 space-y-2.5 text-xs">
+        {/* OAuth authorization required banner */}
+        {status?.status === 'auth_required' && (
+          <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-2.5 text-[11px] text-amber-800 flex items-center justify-between gap-2">
+            <div className="flex items-start space-x-2">
+              <Lock className="h-4 w-4 shrink-0 text-amber-600 mt-0.5" />
+              <span>{t('mcp.card.authRequiredBanner')}</span>
+            </div>
+            {onAuthorize && (
+              <button
+                type="button"
+                onClick={onAuthorize}
+                disabled={isAuthorizing}
+                className="px-2.5 py-1 rounded-xl text-[11px] font-medium bg-amber-600 hover:bg-amber-700 text-white transition-colors flex items-center space-x-1 cursor-pointer shrink-0 disabled:opacity-50"
+              >
+                {isAuthorizing ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Key className="h-3 w-3" />
+                )}
+                <span>{isAuthorizing ? t('mcp.card.authorizing') : t('mcp.card.authorize')}</span>
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Error notification if server failed */}
         {status?.status === 'error' && status.error && (
           <div className="rounded-xl border border-rose-200 bg-rose-50/60 p-2.5 text-[11px] text-rose-700 flex items-start space-x-2">
@@ -218,7 +274,7 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
           </div>
         )}
 
-        {/* Info pills: CWD & Env Variables */}
+        {/* Info pills: CWD, Env Variables, & Custom Headers */}
         <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
           {config.cwd && (
             <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-lg bg-ag-surface border border-ag-border text-ag-textSecondary font-mono">
@@ -227,17 +283,27 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
             </span>
           )}
 
-          {envKeys.length > 0 ? (
-            envKeys.map((key) => (
-              <span
-                key={key}
-                className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-lg bg-amber-500/10 border border-amber-500/20 text-amber-800 font-mono"
-              >
-                <Key className="h-2.5 w-2.5 text-amber-600" />
-                <span>{key}: ••••••••</span>
-              </span>
-            ))
-          ) : (
+          {envKeys.map((key) => (
+            <span
+              key={`env-${key}`}
+              className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-lg bg-amber-500/10 border border-amber-500/20 text-amber-800 font-mono"
+            >
+              <Key className="h-2.5 w-2.5 text-amber-600" />
+              <span>{key}: ••••••••</span>
+            </span>
+          ))}
+
+          {headerKeys.map((key) => (
+            <span
+              key={`header-${key}`}
+              className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-lg bg-sky-500/10 border border-sky-500/20 text-sky-800 font-mono"
+            >
+              <Globe className="h-2.5 w-2.5 text-sky-600" />
+              <span>{key}: ••••••••</span>
+            </span>
+          ))}
+
+          {!isHttp && envKeys.length === 0 && headerKeys.length === 0 && (
             <span className="text-[10px] text-ag-textMuted">{t('mcp.card.noEnvVars')}</span>
           )}
         </div>
@@ -245,6 +311,32 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
 
       {/* Card Footer Actions */}
       <div className="px-3.5 py-2 border-t border-ag-border bg-ag-panel/30 flex items-center justify-end space-x-1.5">
+        {showAuthorize && onAuthorize && (
+          <button
+            type="button"
+            onClick={onAuthorize}
+            disabled={isAuthorizing}
+            className="px-2.5 py-1 rounded-xl text-[11px] font-medium border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 transition-colors flex items-center space-x-1 cursor-pointer shadow-soft disabled:opacity-50"
+          >
+            {isAuthorizing ? (
+              <Loader2 className="h-3 w-3 animate-spin" />
+            ) : (
+              <Key className="h-3 w-3 text-amber-600" />
+            )}
+            <span>{isAuthorizing ? t('mcp.card.authorizing') : t('mcp.card.authorize')}</span>
+          </button>
+        )}
+
+        {showRevoke && onRevokeAuth && (
+          <button
+            type="button"
+            onClick={onRevokeAuth}
+            className="px-2.5 py-1 rounded-xl text-[11px] font-medium border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 transition-colors flex items-center space-x-1 cursor-pointer shadow-soft"
+          >
+            <Lock className="h-3 w-3 text-slate-500" />
+            <span>{t('mcp.card.revokeAuth')}</span>
+          </button>
+        )}
         <button
           type="button"
           onClick={handleCopyJson}

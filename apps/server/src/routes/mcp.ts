@@ -1,6 +1,68 @@
+import type * as http from 'node:http';
+import {
+  resolveMcpServerTransport,
+  resolveMcpServerUrl,
+  type McpServerConfig,
+} from '@harni/agent-core';
 import type { Router } from './router.js';
-import type { McpServerConfig } from '@harni/agent-core';
-import { sendJsonResponse } from '../utils/http.js';
+import type { DBService } from '../services/dbService.js';
+import { resolveOAuthOpenerOrigin } from '../services/googleAuthPage.js';
+import { renderCallbackPage } from '../services/mcpOAuthService.js';
+import { readJsonBody, sendJsonError, sendJsonResponse } from '../utils/http.js';
+import { st } from '../i18n/index.js';
+
+const LOCAL_HOST_PATTERN = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
+
+function resolveSafeMcpOAuthRedirectUri(req: http.IncomingMessage): string {
+  if (process.env.MCP_OAUTH_REDIRECT_URI?.trim()) {
+    return process.env.MCP_OAUTH_REDIRECT_URI.trim();
+  }
+  const hostHeader = typeof req.headers.host === 'string' ? req.headers.host.trim() : '';
+  if (hostHeader && LOCAL_HOST_PATTERN.test(hostHeader)) {
+    return `http://${hostHeader}/api/mcp/oauth/callback`;
+  }
+  const extra = [
+    process.env.HARNI_ALLOWED_ORIGINS,
+    process.env.GOOGLE_OAUTH_ALLOWED_ORIGINS,
+    process.env.MCP_OAUTH_ALLOWED_ORIGINS,
+  ]
+    .filter(Boolean)
+    .join(',');
+  if (hostHeader && extra) {
+    for (const origin of extra
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)) {
+      try {
+        const parsed = new URL(origin);
+        if (parsed.host.toLowerCase() === hostHeader.toLowerCase()) {
+          return `${parsed.protocol}//${parsed.host}/api/mcp/oauth/callback`;
+        }
+      } catch {
+        // Ignore malformed configured origin
+      }
+    }
+  }
+  return 'http://127.0.0.1:3001/api/mcp/oauth/callback';
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function loadMcpServerConfig(dbService: DBService, serverName: string): McpServerConfig | null {
+  const raw = dbService.getSetting('mcp_config');
+  if (!raw) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!isPlainRecord(parsed)) return null;
+    const serversMap = isPlainRecord(parsed.mcpServers) ? parsed.mcpServers : parsed;
+    const entry = serversMap[serverName];
+    return isPlainRecord(entry) ? (entry as McpServerConfig) : null;
+  } catch {
+    return null;
+  }
+}
 
 export function registerMcpRoutes(router: Router): void {
   // GET /api/mcp/status - Get current MCP status, active servers, and discovered tools
@@ -60,6 +122,109 @@ export function registerMcpRoutes(router: Router): void {
     } catch (err: unknown) {
       const errorMsg = err instanceof Error ? err.message : String(err);
       sendJsonResponse(res, 500, { error: errorMsg, success: false, connected: [], failed: [] });
+    }
+  });
+
+  // GET /api/mcp/oauth/callback - Browser redirect callback from external OAuth authorization server
+  router.get('/api/mcp/oauth/callback', async ({ res, url, ctx, locale }) => {
+    const code = url.searchParams.get('code');
+    const state = url.searchParams.get('state');
+    const error = url.searchParams.get('error');
+    const errorDescription = url.searchParams.get('error_description');
+
+    const result = await ctx.mcpOAuthService.handleCallback({
+      code,
+      state,
+      error,
+      errorDescription,
+    });
+
+    if (result.success) {
+      try {
+        await ctx.engine.getMcpManager().reconnectServer(result.serverName);
+      } catch (reconnectErr) {
+        console.warn(`[MCP OAuth] Failed to reconnect server '${result.serverName}':`, reconnectErr);
+      }
+    }
+
+    const html = renderCallbackPage({
+      serverName: result.serverName,
+      success: result.success,
+      error: result.invalidState ? st(locale, 'mcp.oauth.invalidState') : result.error,
+      targetOrigin: result.openerOrigin,
+      locale,
+    });
+
+    sendJsonResponse(res, result.invalidState ? 400 : 200, html, 'text/html; charset=utf-8');
+  });
+
+  // POST /api/mcp/oauth/:serverName/start - Begin OAuth 2.1 + PKCE authorization flow for an HTTP MCP server
+  router.post('/api/mcp/oauth/:serverName/start', async ({ req, res, params, ctx, locale }) => {
+    try {
+      const serverName = params.serverName || '';
+      const body = await readJsonBody<{ config?: McpServerConfig }>(req, ctx.readBodyOpts);
+      const savedConfig = loadMcpServerConfig(ctx.dbService, serverName);
+      const overrideConfig =
+        body && isPlainRecord(body.config) ? (body.config as McpServerConfig) : null;
+      const serverConfig = overrideConfig ?? savedConfig;
+
+      if (!serverConfig) {
+        sendJsonResponse(res, 404, {
+          error: st(locale, 'mcp.oauth.serverNotFound', { serverName }),
+        });
+        return;
+      }
+
+      if (
+        resolveMcpServerTransport(serverConfig) !== 'http' ||
+        !resolveMcpServerUrl(serverConfig)
+      ) {
+        sendJsonResponse(res, 400, {
+          error: st(locale, 'mcp.oauth.notHttpServer', { serverName }),
+        });
+        return;
+      }
+
+      const openerOrigin = resolveOAuthOpenerOrigin(req.headers.origin, req.headers.referer);
+      const redirectUri = resolveSafeMcpOAuthRedirectUri(req);
+      const challenge = ctx.engine
+        .getMcpManager()
+        .getStatus()
+        .find((s) => s.name === serverName)?.authChallenge;
+
+      const result = await ctx.mcpOAuthService.startAuthorization({
+        serverName,
+        serverConfig,
+        redirectUri,
+        openerOrigin,
+        challenge,
+      });
+
+      sendJsonResponse(res, 200, result);
+    } catch (err: unknown) {
+      sendJsonError(res, err, 500, undefined, locale);
+    }
+  });
+
+  // GET /api/mcp/oauth/:serverName/status - Return sanitized OAuth status for an MCP server
+  router.get('/api/mcp/oauth/:serverName/status', ({ res, params, ctx, locale }) => {
+    try {
+      const status = ctx.mcpOAuthService.getStatus(params.serverName || '');
+      sendJsonResponse(res, 200, status);
+    } catch (err: unknown) {
+      sendJsonError(res, err, 500, undefined, locale);
+    }
+  });
+
+  // DELETE /api/mcp/oauth/:serverName - Revoke stored OAuth credentials and disconnect server
+  router.delete('/api/mcp/oauth/:serverName', async ({ res, params, ctx, locale }) => {
+    try {
+      const serverName = params.serverName || '';
+      ctx.mcpOAuthService.revoke(serverName);
+      await ctx.engine.getMcpManager().disconnectServer(serverName);
+      sendJsonResponse(res, 200, { success: true });
+    } catch (err: unknown) {
+      sendJsonError(res, err, 500, undefined, locale);
     }
   });
 }

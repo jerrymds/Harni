@@ -1,4 +1,4 @@
-import type { McpServerEntry } from './McpEditModal.js';
+import type { McpOAuthEntry, McpServerEntry } from './McpEditModal.js';
 import { t } from '../../../i18n/index.js';
 
 export interface McpValidationInput {
@@ -6,7 +6,7 @@ export interface McpValidationInput {
   isEditing: boolean;
   oldId?: string;
   existingIds: string[];
-  transport: 'stdio' | 'sse';
+  transport: 'stdio' | 'http' | 'sse';
   command: string;
   args: string[];
   serverUrl: string;
@@ -14,6 +14,13 @@ export interface McpValidationInput {
   requiresApproval: boolean;
   disabled?: boolean;
   envList: Array<{ key: string; value: string }>;
+  headerList?: Array<{ key: string; value: string }>;
+  oauth?: {
+    enabled?: boolean;
+    clientId?: string;
+    clientSecret?: string;
+    scopes?: string;
+  };
 }
 
 export interface McpValidationResult {
@@ -21,6 +28,20 @@ export interface McpValidationResult {
   error: string | null;
   cleanId?: string;
   config?: McpServerEntry;
+}
+
+function buildKeyValueMap(
+  items?: Array<{ key: string; value: string }>,
+): Record<string, string> | undefined {
+  if (!items || items.length === 0) return undefined;
+  const map: Record<string, string> = {};
+  for (const item of items) {
+    const k = item.key.trim();
+    if (k) {
+      map[k] = item.value;
+    }
+  }
+  return Object.keys(map).length > 0 ? map : undefined;
 }
 
 export function cleanServerId(id: string): string {
@@ -55,15 +76,58 @@ export function validateAndBuildMcpServer(input: McpValidationInput): McpValidat
     disabled: input.disabled ?? false,
   };
 
-  if (input.transport === 'sse') {
+  if (input.transport === 'http' || input.transport === 'sse') {
     const trimmedUrl = input.serverUrl.trim();
     if (!trimmedUrl) {
       return {
         isValid: false,
-        error: t('mcp.validation.sseUrlRequired'),
+        error: t('mcp.validation.invalidHttpUrl'),
       };
     }
-    newConfig.serverUrl = trimmedUrl;
+
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(trimmedUrl);
+    } catch {
+      return {
+        isValid: false,
+        error: t('mcp.validation.invalidHttpUrl'),
+      };
+    }
+
+    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+      return {
+        isValid: false,
+        error: t('mcp.validation.invalidHttpUrl'),
+      };
+    }
+
+    newConfig.type = 'http';
+    newConfig.url = trimmedUrl;
+
+    const headersMap = buildKeyValueMap(input.headerList);
+    if (headersMap) {
+      newConfig.headers = headersMap;
+    }
+
+    if (input.oauth) {
+      const clientId = input.oauth.clientId?.trim() || '';
+      const clientSecret = input.oauth.clientSecret?.trim() || '';
+      const scopes = (input.oauth.scopes || '')
+        .split(/[\s,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+      if (input.oauth.enabled || clientId || clientSecret || scopes.length > 0) {
+        const oauthConfig: McpOAuthEntry = {
+          enabled: true,
+        };
+        if (clientId) oauthConfig.clientId = clientId;
+        if (clientSecret) oauthConfig.clientSecret = clientSecret;
+        if (scopes.length > 0) oauthConfig.scopes = scopes;
+        newConfig.oauth = oauthConfig;
+      }
+    }
   } else {
     const trimmedCommand = input.command.trim();
     if (!trimmedCommand) {
@@ -82,15 +146,8 @@ export function validateAndBuildMcpServer(input: McpValidationInput): McpValidat
       newConfig.cwd = input.cwd.trim();
     }
 
-    const envMap: Record<string, string> = {};
-    for (const item of input.envList) {
-      const k = item.key.trim();
-      if (k) {
-        envMap[k] = item.value;
-      }
-    }
-
-    if (Object.keys(envMap).length > 0) {
+    const envMap = buildKeyValueMap(input.envList);
+    if (envMap) {
       newConfig.env = envMap;
     }
   }

@@ -85,7 +85,7 @@ describe('mcpValidation', () => {
       expect(res.error).toBe('請輸入欲執行的指令 (Command)');
     });
 
-    it('successfully validates and builds an sse server entry', () => {
+    it('normalizes legacy sse transport to http type and url', () => {
       const res = validateAndBuildMcpServer({
         ...baseInput,
         transport: 'sse',
@@ -93,20 +93,116 @@ describe('mcpValidation', () => {
       });
       expect(res.isValid).toBe(true);
       expect(res.config).toEqual({
-        serverUrl: 'https://mcp.example.com/sse',
+        type: 'http',
+        url: 'https://mcp.example.com/sse',
         requiresApproval: true,
         disabled: false,
       });
     });
 
-    it('rejects empty serverUrl for sse server', () => {
+    it('rejects empty serverUrl for sse transport', () => {
       const res = validateAndBuildMcpServer({
         ...baseInput,
         transport: 'sse',
         serverUrl: '   ',
       });
       expect(res.isValid).toBe(false);
-      expect(res.error).toBe('請輸入 SSE 伺服器端點 URL');
+      expect(res.error).toBe('請輸入合法的 http:// 或 https:// MCP 伺服器 URL');
+    });
+
+    it('validates and builds an http server with custom headers and oauth config', () => {
+      const res = validateAndBuildMcpServer({
+        ...baseInput,
+        transport: 'http',
+        serverUrl: '  https://mcp.example.com/mcp  ',
+        headerList: [
+          { key: 'Authorization', value: 'Bearer secret-token' },
+          { key: 'X-Custom-Header', value: 'custom-value' },
+          { key: '  ', value: 'ignored' },
+        ],
+        oauth: {
+          enabled: true,
+          clientId: ' my-client-id ',
+          clientSecret: ' my-client-secret ',
+          scopes: 'mcp:tools, read:data  write:data ',
+        },
+      });
+      expect(res.isValid).toBe(true);
+      expect(res.error).toBeNull();
+      expect(res.config).toEqual({
+        type: 'http',
+        url: 'https://mcp.example.com/mcp',
+        headers: {
+          Authorization: 'Bearer secret-token',
+          'X-Custom-Header': 'custom-value',
+        },
+        oauth: {
+          enabled: true,
+          clientId: 'my-client-id',
+          clientSecret: 'my-client-secret',
+          scopes: ['mcp:tools', 'read:data', 'write:data'],
+        },
+        requiresApproval: true,
+        disabled: false,
+      });
+    });
+
+    it('builds oauth entry when enabled for dynamic client registration without client credentials', () => {
+      const res = validateAndBuildMcpServer({
+        ...baseInput,
+        transport: 'http',
+        serverUrl: 'http://localhost:8080/mcp',
+        oauth: {
+          enabled: true,
+          clientId: '',
+          clientSecret: '',
+          scopes: '  ',
+        },
+      });
+      expect(res.isValid).toBe(true);
+      expect(res.config).toEqual({
+        type: 'http',
+        url: 'http://localhost:8080/mcp',
+        oauth: {
+          enabled: true,
+        },
+        requiresApproval: true,
+        disabled: false,
+      });
+    });
+
+    it('omits oauth and headers when disabled and empty', () => {
+      const res = validateAndBuildMcpServer({
+        ...baseInput,
+        transport: 'http',
+        serverUrl: 'https://mcp.example.com/mcp',
+        headerList: [{ key: '  ', value: 'x' }],
+        oauth: {
+          enabled: false,
+          clientId: '  ',
+          clientSecret: '',
+          scopes: '',
+        },
+      });
+      expect(res.isValid).toBe(true);
+      expect(res.config).toEqual({
+        type: 'http',
+        url: 'https://mcp.example.com/mcp',
+        requiresApproval: true,
+        disabled: false,
+      });
+    });
+
+    it('rejects malformed or unsupported protocol URLs for http transport', () => {
+      for (const badUrl of ['', '   ', 'not-a-url', 'javascript:alert(1)', 'ftp://mcp.example.com/mcp']) {
+        const res = validateAndBuildMcpServer({
+          ...baseInput,
+          transport: 'http',
+          serverUrl: badUrl,
+        });
+        expect(res.isValid).toBe(false);
+        expect(res.error).toBe('請輸入合法的 http:// 或 https:// MCP 伺服器 URL');
+      }
     });
   });
 });
