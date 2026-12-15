@@ -9,8 +9,8 @@ export const THEME_CLASS_MAP: Record<string, string> = {
   dark: 'theme-dark',
   charcoal: 'theme-dark',
   slate: 'theme-slate',
-  void: 'theme-eye-friendly',
-  'eye-friendly': 'theme-eye-friendly',
+  void: 'theme-slate',
+  'eye-friendly': 'theme-slate',
 };
 
 export const FONT_SIZE_CLASS_MAP: Record<string, string> = {
@@ -32,7 +32,7 @@ export function computeThemeClasses(
   codeFont: string,
   compactMode: boolean,
 ): string {
-  const themeClass = THEME_CLASS_MAP[theme] || 'theme-eye-friendly';
+  const themeClass = THEME_CLASS_MAP[theme] || 'theme-slate';
   const fontClass = FONT_SIZE_CLASS_MAP[fontSize] || 'font-size-base';
   const codeFontClass = CODE_FONT_CLASS_MAP[codeFont] || 'font-code-fira';
   const compactClass = compactMode ? 'density-compact' : '';

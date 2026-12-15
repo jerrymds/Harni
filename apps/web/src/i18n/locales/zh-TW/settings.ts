@@ -26,10 +26,6 @@ export const settings: DeepStringRecord<typeof EnSettings> = {
     compactMode: '精簡顯示模式',
     themePresetLabel: '主題風格 (Theme Preset - 即時預覽)',
     themes: {
-      eyeFriendly: {
-        name: '晨霧護眼 (Eye-Friendly)',
-        desc: '晨霧灰底與莫蘭迪靛青，沉著低飽和護眼',
-      },
       indigo: {
         name: '恬淡矢車菊 (Cornflower)',
         desc: '天空霧底與澄澈湛藍，清新明亮專注',
@@ -95,6 +91,20 @@ export const settings: DeepStringRecord<typeof EnSettings> = {
     authorizeButton: '授權',
   },
   models: {
+    localOnly: {
+      title: '純本機隱私模式 (Local-Only Mode)',
+      activeBadge: '已鎖定本機',
+      desc: '一鍵強制所有模型推論、子代理人、長期記憶 Embedding 與背景反思僅能連線至本機端點（Ollama、LM Studio、vLLM 或 localhost），硬性攔截任何雲端 API 請求。',
+      toggleAria: '切換 純本機隱私模式',
+      activeBanner: '純本機隱私模式已啟用 — 已鎖定雲端服務商選項，引擎將硬性阻擋所有對外 LLM、Embedding 與背景反思連線。',
+      lockedProviderTitle: '純本機隱私模式下已鎖定（需設定本機 localhost 端點或關閉純本機模式）',
+      lockedProviderBadge: '已鎖定',
+      remoteBaseUrlWarning: '此 Base URL 指向非本機位址，在純本機隱私模式下將被引擎攔截。',
+      scopePrimary: '主對話推論',
+      scopeSubagent: '子代理人／Swarm',
+      scopeEmbedding: '記憶 Embedding',
+      scopeReflection: '背景記憶反思',
+    },
     providersTitle: '模型服務商 ({count})',
     addPresetButton: '新增 / 範本',
     searchProvidersPlaceholder: '篩選服務商...',

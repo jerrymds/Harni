@@ -13,6 +13,8 @@ export interface InvokeSubagentParams {
     isolation?: SwarmWorkspaceMode;
     autoMergeWorktree?: boolean;
     fork?: string;
+    writablePaths?: string[];
+    readonlyPaths?: string[];
   }>;
 }
 
@@ -77,6 +79,18 @@ export class InvokeSubagentTool extends BaseTool<InvokeSubagentParams> {
               description:
                 'Optional conversation history source to fork from: "coordinator", an existing subagentId, or a swarm member name.',
             },
+            writablePaths: {
+              type: 'array',
+              items: { type: 'string' },
+              description:
+                'Optional whitelist of workspace-relative paths or globs this subagent is allowed to modify.',
+            },
+            readonlyPaths: {
+              type: 'array',
+              items: { type: 'string' },
+              description:
+                'Optional blacklist of workspace-relative paths or globs this subagent must never modify (takes precedence over writablePaths).',
+            },
           },
           required: ['typeName', 'role', 'prompt'],
         },
@@ -130,12 +144,15 @@ export class InvokeSubagentTool extends BaseTool<InvokeSubagentParams> {
       anthropicOAuth: context.anthropicOAuth,
       openaiOAuth: context.openaiOAuth,
       openaiAccountId: context.openaiAccountId,
+      localOnlyMode: context.localOnlyMode,
       background: s.background,
       maxTokensBudget: s.maxTokensBudget,
       timeoutMs: s.timeoutMs,
       isolation: s.isolation,
       autoMergeWorktree: s.autoMergeWorktree,
       fork: s.fork,
+      writablePaths: s.writablePaths,
+      readonlyPaths: s.readonlyPaths,
       swarmBoardService: context.swarmBoardService,
       getSessionMessages: context.getSessionMessages,
     }));

@@ -1,6 +1,17 @@
 import type { Router } from './router.js';
+import type { VerificationStageName } from '@harni/types';
+import { VALID_VERIFICATION_STAGES } from '@harni/agent-core';
 import { readJsonBody, sendJsonError, sendJsonResponse } from '../utils/http.js';
 import { st } from '../i18n/index.js';
+
+function parseVerificationStages(raw: unknown): VerificationStageName[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const valid = raw.filter(
+    (s): s is VerificationStageName =>
+      typeof s === 'string' && VALID_VERIFICATION_STAGES.has(s as VerificationStageName),
+  );
+  return valid.length > 0 ? valid : undefined;
+}
 
 export function registerSwarmRoutes(router: Router): void {
   // GET /api/swarm/:sessionId - Return current swarm board state
@@ -104,12 +115,22 @@ export function registerSwarmRoutes(router: Router): void {
         sendJsonResponse(res, 400, { success: false, message: st(locale, 'common.missingSessionId') });
         return;
       }
-      let body: { subagentId?: unknown; action?: unknown; commitMessage?: unknown };
+      let body: {
+        subagentId?: unknown;
+        action?: unknown;
+        commitMessage?: unknown;
+        verifyBeforeMerge?: unknown;
+        force?: unknown;
+        stages?: unknown;
+      };
       try {
         body = await readJsonBody<{
           subagentId?: unknown;
           action?: unknown;
           commitMessage?: unknown;
+          verifyBeforeMerge?: unknown;
+          force?: unknown;
+          stages?: unknown;
         }>(req, ctx.readBodyOpts);
       } catch (err: unknown) {
         if (err instanceof SyntaxError) {
@@ -136,13 +157,34 @@ export function registerSwarmRoutes(router: Router): void {
         typeof body.commitMessage === 'string' && body.commitMessage.trim()
           ? body.commitMessage
           : undefined;
-      const result = await ctx.engine.manageSwarmWorktree(
-        sessionId,
-        body.subagentId.trim(),
-        body.action,
-        commitMessage,
-      );
-      sendJsonResponse(res, result.success ? 200 : 400, result);
+      const hasMergeOptions =
+        body.action === 'merge' &&
+        (typeof body.verifyBeforeMerge === 'boolean' ||
+          typeof body.force === 'boolean' ||
+          Array.isArray(body.stages));
+      const result = hasMergeOptions
+        ? await ctx.engine.manageSwarmWorktree(
+            sessionId,
+            body.subagentId.trim(),
+            body.action,
+            commitMessage,
+            {
+              verifyBeforeMerge:
+                typeof body.verifyBeforeMerge === 'boolean'
+                  ? body.verifyBeforeMerge
+                  : undefined,
+              force: typeof body.force === 'boolean' ? body.force : undefined,
+              stages: parseVerificationStages(body.stages),
+            },
+          )
+        : await ctx.engine.manageSwarmWorktree(
+            sessionId,
+            body.subagentId.trim(),
+            body.action,
+            commitMessage,
+          );
+      const statusCode = result.success ? 200 : result.blockedByVerification ? 422 : 400;
+      sendJsonResponse(res, statusCode, result);
     } catch (err: unknown) {
       sendJsonError(res, err, 500, { success: false }, locale);
     }

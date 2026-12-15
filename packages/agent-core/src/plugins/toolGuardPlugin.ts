@@ -1,5 +1,6 @@
 import {
   PluginPriority,
+  type SystemPromptSection,
   type ToolCallMiddlewareContext,
   type ToolCallNext,
   type ToolDefinition,
@@ -9,6 +10,13 @@ import {
   type WorkflowPluginContext,
 } from '@harni/types';
 import { normalizeToolArguments, resolveCanonicalToolName } from '../tools/toolAdapter.js';
+import {
+  formatFileScopePromptSection,
+  hasActiveFileScope,
+  isFileScopeCheckedTool,
+  isPathWritable,
+} from '../utils/fileScopeGuard.js';
+import { redactSecrets } from '../utils/secretGuard.js';
 
 export class ToolGuardPlugin implements WorkflowPlugin {
   public readonly id = 'harni.tool-guard';
@@ -101,6 +109,21 @@ export class ToolGuardPlugin implements WorkflowPlugin {
     }
 
     return resolved;
+  }
+
+  public onBuildSystemPrompt(ctx: WorkflowPluginContext): SystemPromptSection[] {
+    const policy = ctx.getFileScopePolicy?.();
+    if (!hasActiveFileScope(policy)) {
+      return [];
+    }
+    return [
+      {
+        id: 'harni.file-scope',
+        title: 'File Scope Restrictions',
+        content: formatFileScopePromptSection(policy!),
+        order: 35,
+      },
+    ];
   }
 
   public async onToolCall(
@@ -224,6 +247,34 @@ export class ToolGuardPlugin implements WorkflowPlugin {
       };
     }
 
+    // 2.75. Per-task / per-subagent File Scope Policy pre-flight check
+    const fileScopePolicy = ctx.getFileScopePolicy?.();
+    const canonicalName = resolveCanonicalToolName(toolCtx.canonicalToolName);
+    if (hasActiveFileScope(fileScopePolicy) && isFileScopeCheckedTool(canonicalName)) {
+      const normalizedArgs = normalizeToolArguments(
+        canonicalName,
+        (toolCtx.toolCall.arguments ?? {}) as Record<string, unknown>,
+      );
+      const rawTargetPath = normalizedArgs.path;
+      if (typeof rawTargetPath === 'string' && rawTargetPath.trim().length > 0) {
+        const scopeCheck = isPathWritable(
+          rawTargetPath.trim(),
+          ctx.getWorkspaceRoot(),
+          fileScopePolicy,
+        );
+        if (!scopeCheck.allowed) {
+          return {
+            toolCallId: toolCtx.toolCall.id,
+            isError: true,
+            output:
+              scopeCheck.message ||
+              `File '${scopeCheck.normalizedPath}' is outside the allowed file scope.`,
+            summary: `Blocked ${toolCtx.toolCall.name} outside file scope: ${scopeCheck.normalizedPath}`,
+          };
+        }
+      }
+    }
+
     // 3. User approval check
     if (toolCtx.requiresApproval && ctx.requestToolApproval) {
       const approval = await ctx.requestToolApproval(toolCtx.toolCall);
@@ -239,6 +290,11 @@ export class ToolGuardPlugin implements WorkflowPlugin {
 
     // 4. Execute downstream middleware / core executor
     const result = await next();
+
+    // 4.5. Redact high-risk credentials from tool outputs before truncation
+    if (typeof result.output === 'string') {
+      result.output = redactSecrets(result.output).text;
+    }
 
     // 5. Output truncation for context window protection
     if (ctx.isSubagent) {

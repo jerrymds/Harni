@@ -4,6 +4,8 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type {
   CheckpointInfo,
+  CreatePullRequestParams,
+  CreatePullRequestResult,
   FileDiff,
   WorktreeStatusInfo,
   GitBranchInfo,
@@ -73,6 +75,21 @@ export class GitCheckpointService {
     },
   ): Promise<{ stdout: string; stderr: string }> {
     return execFileAsync('git', args, options);
+  }
+
+  /**
+   * Low-level GitHub CLI (gh) execution using execFile argument array (no shell interpolation)
+   */
+  public async executeGh(
+    args: string[],
+    options: {
+      cwd: string;
+      timeout: number;
+      windowsHide: boolean;
+      maxBuffer: number;
+    },
+  ): Promise<{ stdout: string; stderr: string }> {
+    return execFileAsync('gh', args, options);
   }
 
   /**
@@ -1266,6 +1283,152 @@ export class GitCheckpointService {
       worktreePath: record.worktreePath,
       branch: record.branch,
     };
+  }
+
+  /**
+   * List all active worktrees tracked by this service
+   */
+  public listActiveWorktrees(): WorktreeStatusInfo[] {
+    return Array.from(this.activeWorktrees.values()).map((record) => ({
+      sessionId: record.sessionId,
+      isWorktree: true,
+      worktreePath: record.worktreePath,
+      branch: record.branch,
+    }));
+  }
+
+  /**
+   * Auto-commit dirty changes (if any), push branch to origin, and create a PR via gh CLI
+   */
+  public async createPullRequestFromWorktree(
+    params: CreatePullRequestParams,
+  ): Promise<CreatePullRequestResult> {
+    const workspaceRoot = path.resolve(params.workspaceRoot);
+    const isGit = await this.isGitRepo(workspaceRoot);
+    if (!isGit) {
+      return {
+        success: false,
+        message: '當前工作目錄不是 Git 儲存庫，無法建立 Pull Request',
+      };
+    }
+
+    let branch = params.branch?.trim();
+    if (!branch) {
+      const revRes = await this.runGit(['rev-parse', '--abbrev-ref', 'HEAD'], workspaceRoot);
+      branch = revRes.exitCode === 0 ? revRes.stdout.trim() : '';
+    }
+
+    if (!branch || branch === 'HEAD' || branch.startsWith('-')) {
+      return {
+        success: false,
+        message: '無法取得有效的分支名稱（可能處於 Detached HEAD 狀態）',
+      };
+    }
+
+    const baseBranch = params.baseBranch?.trim();
+    if (baseBranch && baseBranch.startsWith('-')) {
+      return {
+        success: false,
+        branch,
+        message: '無效的基底分支名稱',
+      };
+    }
+
+    // 1. Auto-commit any uncommitted changes in the worktree
+    const status = await this.getStatus(workspaceRoot);
+    if (status.isDirty) {
+      const addRes = await this.runGit(['add', '-A'], workspaceRoot, 120000);
+      if (addRes.exitCode !== 0) {
+        return {
+          success: false,
+          branch,
+          message: `暫存 Worktree 變更失敗: ${addRes.stderr || addRes.stdout}`,
+        };
+      }
+      const commitMessage = params.title?.trim() || `harni: changes from ${branch}`;
+      const commitRes = await this.runGit(['commit', '-m', commitMessage], workspaceRoot, 60000);
+      if (
+        commitRes.exitCode !== 0 &&
+        !/nothing to commit/i.test(commitRes.stdout + commitRes.stderr)
+      ) {
+        return {
+          success: false,
+          branch,
+          message: `提交 Worktree 變更失敗: ${commitRes.stderr || commitRes.stdout}`,
+        };
+      }
+    }
+
+    // 2. Verify origin remote exists before pushing
+    const remoteRes = await this.runGit(['remote', 'get-url', 'origin'], workspaceRoot, 10000);
+    if (remoteRes.exitCode !== 0 || !remoteRes.stdout) {
+      return {
+        success: false,
+        branch,
+        message: '尚未設定遠端 origin（請先設定 git remote add origin <url> 後再建立 PR）',
+      };
+    }
+
+    // 3. Push branch to origin
+    const pushRes = await this.runGit(['push', '-u', 'origin', branch], workspaceRoot, 120000);
+    if (pushRes.exitCode !== 0) {
+      return {
+        success: false,
+        branch,
+        message: `推送分支 ${branch} 至 origin 失敗: ${pushRes.stderr || pushRes.stdout}`,
+      };
+    }
+
+    // 4. Create Pull Request via gh CLI (using execFile array args; no shell interpolation)
+    const prTitle = params.title?.trim() || `feat: ${branch}`;
+    const prBody =
+      params.body?.trim() || `Created from Harni isolated worktree branch \`${branch}\`.`;
+    const ghArgs: string[] = ['pr', 'create', '--title', prTitle, '--body', prBody];
+    if (baseBranch) {
+      ghArgs.push('--base', baseBranch);
+    }
+    if (params.draft) {
+      ghArgs.push('--draft');
+    }
+
+    try {
+      const { stdout, stderr } = await this.executeGh(ghArgs, {
+        cwd: workspaceRoot,
+        timeout: 60000,
+        windowsHide: true,
+        maxBuffer: 10 * 1024 * 1024,
+      });
+      const combined = `${stdout}\n${stderr}`.trim();
+      const urlMatch = combined.match(/https?:\/\/\S+/);
+      const url = urlMatch ? urlMatch[0] : undefined;
+      return {
+        success: true,
+        ...(url ? { url } : {}),
+        branch,
+        message: url
+          ? `已成功建立 Pull Request: ${url}`
+          : `已成功建立 Pull Request（分支: ${branch}）`,
+      };
+    } catch (err: unknown) {
+      const error = err as NodeJS.ErrnoException & { stdout?: string; stderr?: string };
+      if (
+        error.code === 'ENOENT' ||
+        /ENOENT|not recognized|command not found/i.test(error.message || '')
+      ) {
+        return {
+          success: false,
+          missingGhCli: true,
+          branch,
+          message: `分支 ${branch} 已推送至 origin，但系統未安裝 GitHub CLI (gh)。請安裝 gh CLI 或手動至遠端儲存庫建立 Pull Request。`,
+        };
+      }
+      const detail = (error.stderr || error.stdout || error.message || '').trim();
+      return {
+        success: false,
+        branch,
+        message: `建立 Pull Request 失敗: ${detail || '未知錯誤'}`,
+      };
+    }
   }
 
   /**

@@ -388,7 +388,7 @@ export const EditorPanel: React.FC = () => {
                     if (isInline) {
                       return (
                         <code
-                          className="rounded-md bg-ag-primaryLight border border-ag-primary/25 px-1.5 py-0.5 text-xs font-mono text-ag-primary font-semibold inline-block my-0.5 align-baseline select-text"
+                          className="rounded-md bg-ag-codeBg border border-ag-code/25 px-1.5 py-0.5 text-xs font-mono text-ag-code font-semibold inline-block my-0.5 align-baseline select-text"
                           {...props}
                         >
                           {children}

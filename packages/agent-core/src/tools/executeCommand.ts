@@ -1,5 +1,6 @@
 import { exec } from 'node:child_process';
 import { BaseTool, type ToolExecutionContext } from './baseTool.js';
+import { redactSecrets } from '../utils/secretGuard.js';
 import type { ExecuteCommandParams, ToolParametersSchema, ToolResult } from '@harni/types';
 
 export class ExecuteCommandTool extends BaseTool<ExecuteCommandParams> {
@@ -47,10 +48,13 @@ export class ExecuteCommandTool extends BaseTool<ExecuteCommandParams> {
           effectiveCwd,
           context.onTerminalData,
         );
+        const safeOutput = redactSecrets(
+          result.output || `(Command exited with code ${result.exitCode})`,
+        ).text;
         return {
           toolCallId: '',
           isError: result.exitCode !== 0,
-          output: result.output || `(Command exited with code ${result.exitCode})`,
+          output: safeOutput,
           summary: `Executed: ${params.command} (exit code ${result.exitCode})`,
         };
       }
@@ -78,14 +82,16 @@ export class ExecuteCommandTool extends BaseTool<ExecuteCommandParams> {
               resolve({
                 toolCallId: '',
                 isError: true,
-                output: combinedOutput || error.message,
+                output: redactSecrets(combinedOutput || error.message).text,
                 summary: `Command failed: ${params.command}`,
               });
             } else {
               resolve({
                 toolCallId: '',
                 isError: false,
-                output: combinedOutput || '(command executed successfully with no output)',
+                output:
+                  redactSecrets(combinedOutput).text ||
+                  '(command executed successfully with no output)',
                 summary: `Executed: ${params.command}`,
               });
             }
@@ -108,7 +114,7 @@ export class ExecuteCommandTool extends BaseTool<ExecuteCommandParams> {
       return {
         toolCallId: '',
         isError: true,
-        output: `Failed to execute command: ${errorMsg}`,
+        output: redactSecrets(`Failed to execute command: ${errorMsg}`).text,
       };
     }
   }

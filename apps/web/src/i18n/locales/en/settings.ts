@@ -23,10 +23,6 @@ export const settings = {
     compactMode: 'Compact Mode',
     themePresetLabel: 'Theme Preset (Live Preview)',
     themes: {
-      eyeFriendly: {
-        name: 'Morning Mist (Eye-Friendly)',
-        desc: 'Soft mist gray with muted indigo for calm, low-glare focus',
-      },
       indigo: {
         name: 'Cornflower',
         desc: 'Airy sky mist with crisp azure for bright focus',
@@ -92,6 +88,20 @@ export const settings = {
     authorizeButton: 'Authorize',
   },
   models: {
+    localOnly: {
+      title: 'Local-Only Privacy Mode',
+      activeBadge: 'Locked to Local',
+      desc: 'Force all model inference, subagents, memory embeddings, and background reflection to run exclusively on local endpoints (Ollama, LM Studio, vLLM, or localhost). All cloud API calls are hard-blocked.',
+      toggleAria: 'Toggle Local-Only Privacy Mode',
+      activeBanner: 'Local-Only Privacy Mode is active — cloud providers are locked and all external LLM, embedding, and reflection requests are blocked.',
+      lockedProviderTitle: 'Blocked in Local-Only Mode (configure a localhost Base URL or disable Local-Only Mode)',
+      lockedProviderBadge: 'Locked',
+      remoteBaseUrlWarning: 'This Base URL points to a non-local host and will be blocked while Local-Only Mode is active.',
+      scopePrimary: 'Primary Chat',
+      scopeSubagent: 'Subagents & Swarm',
+      scopeEmbedding: 'Memory Embedding',
+      scopeReflection: 'Background Reflection',
+    },
     providersTitle: 'Model Providers ({count})',
     addPresetButton: 'Add / Presets',
     searchProvidersPlaceholder: 'Filter providers...',

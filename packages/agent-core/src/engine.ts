@@ -19,6 +19,10 @@ import { SchedulerService } from './scheduler/schedulerService.js';
 import { extractChannelMentions, SwarmBoardService } from './swarm/swarmBoardService.js';
 import { SwarmStallMonitor } from './swarm/swarmStallMonitor.js';
 import { AutoTestRunner } from './testing/autoTestRunner.js';
+import {
+  VerificationRunner,
+  type RunVerificationOptions,
+} from './testing/verificationRunner.js';
 import { GitCheckpointService } from './git/gitCheckpointService.js';
 import { ExperienceManager } from './harness/experienceManager.js';
 import { ContrastiveProbeRunner } from './harness/contrastiveProbeRunner.js';
@@ -27,6 +31,21 @@ import { MemoryReflector, type ReflectionLlmCaller } from './memory/memoryReflec
 import { MemoryCompactionFlusher } from './memory/memoryCompactionFlusher.js';
 import { MemoryStalenessChecker } from './memory/memoryStaleness.js';
 import { MemoryPromoter } from './memory/memoryPromoter.js';
+import {
+  auditAndRevertOutOfScopeChanges,
+  captureBaselineChangedFiles,
+  formatFileScopePromptSection,
+  formatScopeViolationWarning,
+  hasActiveFileScope,
+  isFileScopeCheckedTool,
+  isPathWritable,
+  mergeFileScopePolicies,
+} from './utils/fileScopeGuard.js';
+import {
+  assertLocalOnlyAllowed,
+  isLocalProviderConfig,
+  LocalOnlyModeError,
+} from './utils/localOnlyGuard.js';
 import { normalizeAgentMode } from '@harni/types';
 import type { ToolExecutionContext } from './tools/baseTool.js';
 import type {
@@ -40,8 +59,11 @@ import type {
   CheckpointInfo,
   ContrastiveProbeParams,
   ContrastiveProbeResult,
+  CreatePullRequestParams,
+  CreatePullRequestResult,
   EpisodicRecallItem,
   FileDiff,
+  FileScopePolicy,
   GitBranchesResponse,
   GitBranchSwitchResult,
   GitFileRevertResult,
@@ -64,12 +86,17 @@ import type {
   SwarmMessage,
   SwarmPersistenceAdapter,
   SwarmPlanOverview,
+  SystemPromptSection,
   TaskState,
   TokenUsage,
   ToolCall,
   ToolCallRequest,
   ToolResult,
+  VerificationReport,
+  VerificationStageName,
+  WorktreeMergeResult,
   WorktreeStatusInfo,
+  WorktreeTargetInfo,
   WorkflowPlugin,
   WorkflowPluginContext,
   ToolCallMiddlewareContext,
@@ -120,6 +147,7 @@ export interface AgentEngineConfig {
   memoryDbPath?: string;
   memoryLearningMode?: MemoryLearningMode;
   reflectionLlmCaller?: ReflectionLlmCaller;
+  localOnlyMode?: boolean;
   swarmPersistenceAdapter?: SwarmPersistenceAdapter;
   swarmStallIdleTimeoutMs?: number;
 }
@@ -177,6 +205,8 @@ interface SessionTask {
   isLoopRunning: boolean;
   lastProvider?: BaseLLMProvider;
   usingCustomProvider?: boolean;
+  fileScopePolicy?: FileScopePolicy;
+  baselineChangedFiles?: Set<string>;
 }
 
 export class AgentCoreEngine extends EventEmitter {
@@ -208,9 +238,12 @@ export class AgentCoreEngine extends EventEmitter {
   private memoryService?: MemoryService;
   private _memoryLearningMode: MemoryLearningMode = 'auto';
   private _memoryReflectionConfig: MemoryReflectionModelConfig = {};
+  private _reflectionBaseUrl?: string;
+  private rawMemoryEmbeddingConfig?: MemoryEmbeddingConfig;
   private reflectionLlmCaller?: ReflectionLlmCaller;
   private memoryReflector?: MemoryReflector;
   private compactionFlusher?: MemoryCompactionFlusher;
+  private localOnlyMode: boolean = false;
 
   public autoApprove: boolean = false;
 
@@ -282,6 +315,7 @@ export class AgentCoreEngine extends EventEmitter {
   private maxTestRetries: number = 5;
 
   private tasksBySession = new Map<string, SessionTask>();
+  private latestVerificationReports = new Map<string, VerificationReport>();
   private subagentApprovalQueues = new Map<string, Promise<void>>();
   private subagentQuestionQueues = new Map<string, Promise<void>>();
   private lastActiveSessionId: string = 'default';
@@ -335,6 +369,7 @@ export class AgentCoreEngine extends EventEmitter {
     this.experienceStorageDir = config.experienceStorageDir;
     this._memoryLearningMode = config.memoryLearningMode ?? 'auto';
     this.reflectionLlmCaller = config.reflectionLlmCaller;
+    this.localOnlyMode = Boolean(config.localOnlyMode);
 
     if (config.memoryService) {
       this.memoryService = config.memoryService;
@@ -383,6 +418,7 @@ export class AgentCoreEngine extends EventEmitter {
       gitCheckpointService: this.gitCheckpointService,
       pluginManager: this.pluginManager,
       memoryService: this.memoryService,
+      localOnlyMode: this.localOnlyMode,
       requestToolApproval: (sessionId, request, signal) =>
         this.handleSubagentToolApproval(sessionId, request, signal),
       askUserQuestion: (sessionId, params, signal) =>
@@ -420,6 +456,7 @@ export class AgentCoreEngine extends EventEmitter {
         getDefaultAutoTestEnabled: () => this.autoTestEnabled,
         getDefaultTestCommand: () => this.defaultTestCommand,
         getDefaultMaxTestRetries: () => this.maxTestRetries,
+        onVerificationReport: (report) => this.recordVerificationReport(report),
         executeTerminalCommand: this.executeTerminalCommand,
         getBaseCustomInstructions: () => this.customInstructions,
         experienceManagersByRoot: this.experienceManagersByRoot,
@@ -525,12 +562,33 @@ export class AgentCoreEngine extends EventEmitter {
     return mgr;
   }
 
+  private isReflectionConfigLocal(): boolean {
+    const cfg = this._memoryReflectionConfig;
+    if (!cfg.provider) {
+      return false;
+    }
+    return isLocalProviderConfig(cfg.provider, this._reflectionBaseUrl);
+  }
+
   private createFastLlmCaller(
     sessionTask: SessionTask,
     provider?: BaseLLMProvider,
   ): ReflectionLlmCaller | undefined {
     if (this.reflectionLlmCaller) {
-      return this.reflectionLlmCaller;
+      if (this.localOnlyMode && !this.isReflectionConfigLocal()) {
+        return undefined;
+      }
+      const caller = this.reflectionLlmCaller;
+      return async (prompt: string, systemPrompt: string): Promise<string> => {
+        if (this.localOnlyMode && !this.isReflectionConfigLocal()) {
+          throw new LocalOnlyModeError({
+            provider: this._memoryReflectionConfig.provider || 'unknown',
+            baseURL: this._reflectionBaseUrl,
+            purpose: 'memory reflection',
+          });
+        }
+        return await caller(prompt, systemPrompt);
+      };
     }
     if (
       sessionTask.usingCustomProvider ||
@@ -541,7 +599,23 @@ export class AgentCoreEngine extends EventEmitter {
       return undefined;
     }
 
+    const effectiveReflectionBaseUrl = provider.getBaseURL() || this.baseURL;
+    if (
+      this.localOnlyMode &&
+      !isLocalProviderConfig(sessionTask.taskState.provider, effectiveReflectionBaseUrl)
+    ) {
+      return undefined;
+    }
+
     return async (prompt: string, systemPrompt: string): Promise<string> => {
+      if (this.localOnlyMode) {
+        assertLocalOnlyAllowed({
+          localOnlyMode: true,
+          provider: sessionTask.taskState.provider,
+          baseURL: effectiveReflectionBaseUrl,
+          purpose: 'memory reflection',
+        });
+      }
       const fastModel = SubagentRegistry.resolveModel({
         explicitModel: 'fast',
         provider: sessionTask.taskState.provider,
@@ -552,7 +626,7 @@ export class AgentCoreEngine extends EventEmitter {
 
       const fastProvider = ProviderFactory.create(sessionTask.taskState.provider, {
         apiKey: provider.getApiKey() || this.apiKey,
-        baseURL: provider.getBaseURL() || this.baseURL,
+        baseURL: effectiveReflectionBaseUrl,
         model: fastModel,
         thinkingDepth: 'low',
         maxTokens: 2048,
@@ -854,6 +928,7 @@ export class AgentCoreEngine extends EventEmitter {
         );
       },
       getAutoTestConfig: () => sessionTask.autoTestConfig,
+      getFileScopePolicy: () => sessionTask.fileScopePolicy,
     };
   }
 
@@ -954,7 +1029,46 @@ export class AgentCoreEngine extends EventEmitter {
     subagentId: string,
     action: 'merge' | 'discard',
     commitMessage?: string,
-  ): Promise<{ success: boolean; message: string }> {
+    options?: {
+      verifyBeforeMerge?: boolean;
+      force?: boolean;
+      stages?: VerificationStageName[];
+    },
+  ): Promise<WorktreeMergeResult> {
+    let verificationReport: VerificationReport | undefined;
+    if (
+      action === 'merge' &&
+      options?.verifyBeforeMerge !== false &&
+      options?.force !== true
+    ) {
+      const instance = this.subagentManager.getInstance(subagentId);
+      const instanceInfo =
+        instance && instance.sessionId === sessionId ? instance.getInfo() : undefined;
+      const memberInfo = this.swarmBoardService
+        .getBoardState(sessionId)
+        .members.find((m) => m.subagentId === subagentId);
+      const wtPath = instanceInfo?.worktreePath || memberInfo?.worktreePath;
+
+      if (wtPath) {
+        verificationReport = await this.runVerification(wtPath, {
+          stages: options?.stages,
+          failFast: true,
+        });
+        if (!verificationReport.passed) {
+          const failedStageLabel = verificationReport.failedStage || 'unknown';
+          const failedSummary = verificationReport.stages.find(
+            (s) => s.status === 'failed',
+          )?.errorSummary;
+          return {
+            success: false,
+            blockedByVerification: true,
+            verificationReport,
+            message: `合併前統一驗證未通過（失敗階段: ${failedStageLabel}），已阻擋 Swarm Worktree 合併。${failedSummary ? `\n${failedSummary}` : ''}`,
+          };
+        }
+      }
+    }
+
     const res =
       action === 'merge'
         ? await this.subagentManager.mergeSubagentWorktree(subagentId, commitMessage, sessionId)
@@ -963,7 +1077,7 @@ export class AgentCoreEngine extends EventEmitter {
     if (res.success) {
       this.swarmBoardService.updateMemberWorktree(sessionId, subagentId, undefined, undefined);
     }
-    return res;
+    return verificationReport ? { ...res, verificationReport } : res;
   }
 
   public setSwarmPlan(sessionId: string, plan: SwarmPlanOverview): SwarmBoardState {
@@ -1039,29 +1153,69 @@ export class AgentCoreEngine extends EventEmitter {
     return this.memoryService.getEmbeddingPublicConfig();
   }
 
+  private applyEffectiveMemoryEmbeddingConfig(): void {
+    if (!this.memoryService || !this.rawMemoryEmbeddingConfig) {
+      return;
+    }
+    const raw = this.rawMemoryEmbeddingConfig;
+    const shouldBlock =
+      this.localOnlyMode &&
+      raw.enabled &&
+      !isLocalProviderConfig(raw.provider, raw.baseURL);
+
+    const effectiveConfig: MemoryEmbeddingConfig = shouldBlock
+      ? { ...raw, enabled: false }
+      : { ...raw };
+
+    this.memoryService.setEmbeddingConfig(effectiveConfig);
+  }
+
+  public setLocalOnlyMode(enabled: boolean): void {
+    this.localOnlyMode = Boolean(enabled);
+    this.subagentManager?.setLocalOnlyMode(this.localOnlyMode);
+    this.applyEffectiveMemoryEmbeddingConfig();
+  }
+
+  public isLocalOnlyMode(): boolean {
+    return this.localOnlyMode;
+  }
+
   public setMemoryEmbeddingConfig(config: MemoryEmbeddingConfig): void {
-    this.memoryService?.setEmbeddingConfig(config);
+    this.rawMemoryEmbeddingConfig = { ...config };
+    this.applyEffectiveMemoryEmbeddingConfig();
   }
 
   public getMemoryReflectionConfig(): MemoryReflectionModelConfig {
     return { ...this._memoryReflectionConfig };
   }
 
-  public setMemoryReflectionConfig(config: MemoryReflectionModelConfig): void {
+  public setMemoryReflectionConfig(
+    config: MemoryReflectionModelConfig & { baseURL?: string },
+  ): void {
     const provider = config.provider?.trim();
     const model = config.model?.trim();
+    const baseURL = config.baseURL?.trim();
     if (!provider) {
       this._memoryReflectionConfig = {};
+      this._reflectionBaseUrl = undefined;
       return;
     }
     this._memoryReflectionConfig = {
       provider,
       ...(model ? { model } : {}),
     };
+    if (config.baseURL !== undefined) {
+      this._reflectionBaseUrl = baseURL || undefined;
+    }
   }
 
-  public setReflectionLlmCaller(caller?: ReflectionLlmCaller): void {
+  public setReflectionLlmCaller(caller?: ReflectionLlmCaller, baseURL?: string): void {
     this.reflectionLlmCaller = caller;
+    if (!caller) {
+      this._reflectionBaseUrl = undefined;
+    } else if (baseURL !== undefined) {
+      this._reflectionBaseUrl = baseURL.trim() || undefined;
+    }
   }
 
   public async reindexMemoryEmbeddings(
@@ -1100,7 +1254,102 @@ export class AgentCoreEngine extends EventEmitter {
         paths.add(path.resolve(inst.worktreePath));
       }
     }
+    for (const wt of this.listActiveWorktrees()) {
+      if (wt.worktreePath) {
+        paths.add(path.resolve(wt.worktreePath));
+      }
+    }
     return Array.from(paths);
+  }
+
+  /**
+   * Aggregate all active session and swarm/subagent worktrees, deduplicated by worktreePath
+   */
+  public listActiveWorktrees(): WorktreeTargetInfo[] {
+    const targets: WorktreeTargetInfo[] = [];
+    const seenPaths = new Set<string>();
+    const seenSubagentIds = new Set<string>();
+
+    // 1. Collect Swarm / Subagent worktrees first so they retain kind: 'swarm' and parent sessionId
+    for (const inst of this.subagentManager.getAllInstances()) {
+      seenSubagentIds.add(inst.id);
+      if (!inst.worktreePath) continue;
+      const resolved = path.resolve(inst.worktreePath);
+      if (seenPaths.has(resolved)) continue;
+      seenPaths.add(resolved);
+      targets.push({
+        id: `swarm:${inst.sessionId}:${inst.id}`,
+        kind: 'swarm',
+        label: inst.alias || inst.role || inst.id,
+        sessionId: inst.sessionId,
+        subagentId: inst.id,
+        branch: inst.worktreeBranch || `harni/task-${inst.id}`,
+        worktreePath: resolved,
+      });
+    }
+
+    for (const board of this.swarmBoardService.listBoards()) {
+      for (const member of board.members) {
+        seenSubagentIds.add(member.subagentId);
+        if (!member.worktreePath) continue;
+        const resolved = path.resolve(member.worktreePath);
+        if (seenPaths.has(resolved)) continue;
+        seenPaths.add(resolved);
+        targets.push({
+          id: `swarm:${board.sessionId}:${member.subagentId}`,
+          kind: 'swarm',
+          label: member.name || member.role || member.subagentId,
+          sessionId: board.sessionId,
+          subagentId: member.subagentId,
+          branch: member.worktreeBranch || `harni/task-${member.subagentId}`,
+          worktreePath: resolved,
+        });
+      }
+    }
+
+    // 2. Collect Session worktrees from GitCheckpointService
+    for (const wt of this.gitCheckpointService.listActiveWorktrees()) {
+      if (!wt.worktreePath) continue;
+      if (seenSubagentIds.has(wt.sessionId)) continue;
+      const resolved = path.resolve(wt.worktreePath);
+      if (seenPaths.has(resolved)) continue;
+      seenPaths.add(resolved);
+      targets.push({
+        id: `session:${wt.sessionId}`,
+        kind: 'session',
+        label: wt.branch || wt.sessionId,
+        sessionId: wt.sessionId,
+        branch: wt.branch || `harni/task-${wt.sessionId}`,
+        worktreePath: resolved,
+      });
+    }
+
+    // 3. Fallback for active session tasks marked as worktree
+    for (const task of this.tasksBySession.values()) {
+      if (!task.isWorktree || !task.workspaceRoot) continue;
+      const resolved = path.resolve(task.workspaceRoot);
+      if (seenPaths.has(resolved)) continue;
+      seenPaths.add(resolved);
+      targets.push({
+        id: `session:${task.sessionId}`,
+        kind: 'session',
+        label: task.worktreeBranch || task.sessionId,
+        sessionId: task.sessionId,
+        branch: task.worktreeBranch || `harni/task-${task.sessionId}`,
+        worktreePath: resolved,
+      });
+    }
+
+    return targets;
+  }
+
+  /**
+   * Create a Pull Request from an isolated worktree
+   */
+  public async createWorktreePullRequest(
+    params: CreatePullRequestParams,
+  ): Promise<CreatePullRequestResult> {
+    return this.gitCheckpointService.createPullRequestFromWorktree(params);
   }
 
   private bindSwarmEvents(): void {
@@ -1704,6 +1953,8 @@ export class AgentCoreEngine extends EventEmitter {
       subagentsEnabled?: boolean;
       modelTierMap?: Partial<Record<SubagentModelTier, string>>;
       strictOrchestration?: boolean;
+      writablePaths?: string[];
+      readonlyPaths?: string[];
       /** @deprecated Antigravity now runs exclusively in ACP mode; ignored. */
   antigravityMode?: AntigravityExecutionMode;
       contextWindow?: number;
@@ -1713,6 +1964,18 @@ export class AgentCoreEngine extends EventEmitter {
     this.lastActiveSessionId = sessionId;
 
     let sessionTask = this.tasksBySession.get(sessionId);
+    const providerType = options.provider ?? (sessionTask?.taskState.provider || this.defaultProvider);
+    const effectiveBaseUrl = options.baseURL || this.baseURL;
+
+    if (this.localOnlyMode && !options.customProvider) {
+      assertLocalOnlyAllowed({
+        localOnlyMode: true,
+        provider: providerType,
+        baseURL: effectiveBaseUrl,
+        purpose: 'primary task',
+      });
+    }
+
     const sessionWorkspaceRoot = options.workspaceRoot
       ? path.resolve(options.workspaceRoot)
       : (sessionTask?.mainWorkspaceRoot || sessionTask?.workspaceRoot || this.workspaceRoot);
@@ -1742,10 +2005,8 @@ export class AgentCoreEngine extends EventEmitter {
     }
 
     const mode = normalizeAgentMode(options.mode ?? sessionTask?.taskState.mode);
-    const providerType = options.provider ?? (sessionTask?.taskState.provider || this.defaultProvider);
     const model = options.model ?? (sessionTask?.taskState.model || this.defaultModel || '');
     const effectiveApiKey = options.apiKey || this.apiKey;
-    const effectiveBaseUrl = options.baseURL || this.baseURL;
     const effectiveMaxTurns = options.maxTurns ?? 100;
     const effectiveAutoTest = options.autoTest !== undefined ? options.autoTest : this.autoTestEnabled;
     const effectiveTestCommand = options.testCommand ?? this.defaultTestCommand;
@@ -1758,6 +2019,14 @@ export class AgentCoreEngine extends EventEmitter {
       options.strictOrchestration !== undefined
         ? options.strictOrchestration
         : this.strictOrchestration;
+    const hasExplicitFileScope =
+      options.writablePaths !== undefined || options.readonlyPaths !== undefined;
+    const explicitFileScopePolicy = hasExplicitFileScope
+      ? mergeFileScopePolicies({
+          writablePaths: options.writablePaths,
+          readonlyPaths: options.readonlyPaths,
+        })
+      : undefined;
 
     const abortController = new AbortController();
     const taskId = sessionTask ? sessionTask.taskState.id : `task_${Date.now()}`;
@@ -1797,6 +2066,8 @@ export class AgentCoreEngine extends EventEmitter {
         wakeupQueue: [],
         isLoopRunning: false,
         usingCustomProvider: Boolean(options.customProvider),
+        fileScopePolicy: explicitFileScopePolicy,
+        baselineChangedFiles: undefined,
         autoTestConfig: {
           enabled: effectiveAutoTest,
           testCommand: effectiveTestCommand,
@@ -1862,6 +2133,12 @@ export class AgentCoreEngine extends EventEmitter {
       sessionTask.openaiOAuth = options.openaiOAuth;
       sessionTask.openaiAccountId = options.openaiAccountId;
       sessionTask.usingCustomProvider = Boolean(options.customProvider);
+      if (hasExplicitFileScope) {
+        sessionTask.fileScopePolicy = explicitFileScopePolicy;
+      } else if (options.resetContext) {
+        sessionTask.fileScopePolicy = undefined;
+      }
+      sessionTask.baselineChangedFiles = undefined;
       sessionTask.pluginStates = new Map<string, unknown>();
       sessionTask.autoTestConfig = {
         enabled: effectiveAutoTest,
@@ -1975,6 +2252,17 @@ export class AgentCoreEngine extends EventEmitter {
     sessionTask.taskState.checkpointId = sessionTask.checkpointId;
     sessionTask.taskState.isWorktree = sessionTask.isWorktree;
     sessionTask.taskState.worktreeBranch = sessionTask.worktreeBranch;
+
+    if (hasActiveFileScope(sessionTask.fileScopePolicy)) {
+      try {
+        sessionTask.baselineChangedFiles = await captureBaselineChangedFiles(
+          sessionTask.workspaceRoot,
+          this.gitCheckpointService,
+        );
+      } catch {
+        sessionTask.baselineChangedFiles = new Set<string>();
+      }
+    }
 
     // 1. Append User Message to Context
     let userMessageContent = prompt;
@@ -2172,6 +2460,19 @@ export class AgentCoreEngine extends EventEmitter {
       const pluginSections = await this.pluginManager.runBuildSystemPrompt(pluginCtx);
       if (isSupersededOrAborted()) return;
 
+      const effectivePluginSections: SystemPromptSection[] = [...pluginSections];
+      if (
+        hasActiveFileScope(sessionTask.fileScopePolicy) &&
+        !effectivePluginSections.some((s) => s.id === 'harni.file-scope')
+      ) {
+        effectivePluginSections.push({
+          id: 'harni.file-scope',
+          title: 'File Scope Restrictions',
+          content: formatFileScopePromptSection(sessionTask.fileScopePolicy!),
+          order: 35,
+        });
+      }
+
       // 3. Build system prompt
       const systemPrompt = SystemPromptBuilder.build({
         workspaceRoot: sessionTask.workspaceRoot,
@@ -2179,7 +2480,7 @@ export class AgentCoreEngine extends EventEmitter {
         locale: sessionTask.locale,
         customInstructions: this.customInstructions,
         tools: allDefinitions,
-        pluginSections,
+        pluginSections: effectivePluginSections,
         strictOrchestration: sessionTask.strictOrchestration && sessionTask.subagentsEnabled,
       });
 
@@ -2289,10 +2590,21 @@ export class AgentCoreEngine extends EventEmitter {
         if (incompleteAcpTools.length === 0) {
           acpIncompleteContinues = 0;
         }
+        const preGateScopeWarning = await this.auditSessionFileScope(sessionTask);
+        if (isSupersededOrAborted()) return;
+
         const gateResult = await this.pluginManager.runBeforeComplete(pluginCtx);
         if (isSupersededOrAborted()) return;
 
         if (gateResult.action === 'continue_loop') {
+          if (preGateScopeWarning) {
+            sessionTask.contextManager.addMessage({
+              id: `msg_scope_warn_${Date.now()}`,
+              role: 'user',
+              content: `[SYSTEM_NOTIFICATION]\n${preGateScopeWarning}`,
+              timestamp: Date.now(),
+            });
+          }
           if (gateResult.injectedMessages) {
             for (const msg of gateResult.injectedMessages) {
               sessionTask.contextManager.addMessage(msg);
@@ -2305,6 +2617,14 @@ export class AgentCoreEngine extends EventEmitter {
             for (const msg of gateResult.appendedMessages) {
               sessionTask.contextManager.addMessage(msg);
             }
+          }
+          if (preGateScopeWarning) {
+            sessionTask.contextManager.addMessage({
+              id: `msg_scope_warn_${Date.now()}`,
+              role: 'assistant',
+              content: preGateScopeWarning,
+              timestamp: Date.now(),
+            });
           }
           if (this.memoryService) {
             await this.pluginManager.runTaskCompleted(pluginCtx);
@@ -2321,10 +2641,19 @@ export class AgentCoreEngine extends EventEmitter {
               sessionTask.contextManager.addMessage(msg);
             }
           }
+          if (preGateScopeWarning) {
+            sessionTask.contextManager.addMessage({
+              id: `msg_scope_warn_${Date.now()}`,
+              role: 'assistant',
+              content: preGateScopeWarning,
+              timestamp: Date.now(),
+            });
+          }
 
           await this.pluginManager.runTaskCompleted(pluginCtx);
           if (isSupersededOrAborted()) return;
           this.setStatus(sessionTask, 'completed');
+          this.syncTaskState(sessionTask);
           break;
         }
       }
@@ -2350,10 +2679,14 @@ export class AgentCoreEngine extends EventEmitter {
       sessionTask.taskState.status !== 'completed' &&
       sessionTask.taskState.status !== 'cancelled'
     ) {
+      const scopeWarning = await this.auditSessionFileScope(sessionTask);
+      const pauseContent = scopeWarning
+        ? `⚠️ **已達到單次執行輪數上限 (${sessionTask.taskState.maxTurns} 輪)**：為確保 Token 消耗安全與防止潛在迴圈，任務已自動暫停。\n\n*💡 若尚未完成全部工作，請直接在下方回覆「**繼續**」讓 Agent 接續執行。*\n\n${scopeWarning}`
+        : `⚠️ **已達到單次執行輪數上限 (${sessionTask.taskState.maxTurns} 輪)**：為確保 Token 消耗安全與防止潛在迴圈，任務已自動暫停。\n\n*💡 若尚未完成全部工作，請直接在下方回覆「**繼續**」讓 Agent 接續執行。*`;
       const pauseMsg: ChatMessage = {
         id: `msg_limit_${Date.now()}`,
         role: 'assistant',
-        content: `⚠️ **已達到單次執行輪數上限 (${sessionTask.taskState.maxTurns} 輪)**：為確保 Token 消耗安全與防止潛在迴圈，任務已自動暫停。\n\n*💡 若尚未完成全部工作，請直接在下方回覆「**繼續**」讓 Agent 接續執行。*`,
+        content: pauseContent,
         timestamp: Date.now(),
       };
       sessionTask.contextManager.addMessage(pauseMsg);
@@ -2475,6 +2808,7 @@ export class AgentCoreEngine extends EventEmitter {
       anthropicOAuth: sessionTask.anthropicOAuth,
       openaiOAuth: sessionTask.openaiOAuth,
       openaiAccountId: sessionTask.openaiAccountId,
+      localOnlyMode: this.localOnlyMode,
       subagentManager: this.subagentManager,
       schedulerService: this.schedulerService,
       swarmBoardService: this.swarmBoardService,
@@ -2627,6 +2961,46 @@ export class AgentCoreEngine extends EventEmitter {
     };
 
     let toolResult: ToolResult;
+    const toolGuardActive = this.pluginManager.isPluginEnabled('harni.tool-guard');
+    if (
+      !toolGuardActive &&
+      hasActiveFileScope(sessionTask.fileScopePolicy) &&
+      isFileScopeCheckedTool(canonicalToolName)
+    ) {
+      const rawTargetPath = normalizedToolCall.arguments.path;
+      if (typeof rawTargetPath === 'string' && rawTargetPath.trim().length > 0) {
+        const scopeCheck = isPathWritable(
+          rawTargetPath.trim(),
+          sessionTask.workspaceRoot,
+          sessionTask.fileScopePolicy,
+        );
+        if (!scopeCheck.allowed) {
+          toolResult = {
+            toolCallId: toolCall.id,
+            isError: true,
+            output:
+              scopeCheck.message ||
+              `File '${scopeCheck.normalizedPath}' is outside the allowed file scope.`,
+            summary: `Blocked ${toolCall.name} outside file scope: ${scopeCheck.normalizedPath}`,
+          };
+          this.emitEvent('tool:result', { ...toolResult, sessionId, taskId: sessionTask.taskState.id });
+          if (options?.recordToolMessage !== false) {
+            sessionTask.contextManager.addMessage({
+              id: `msg_tool_${Date.now()}`,
+              role: 'tool',
+              name: toolCall.name,
+              content: String(toolResult.output),
+              toolCallId: toolCall.id,
+              toolResult,
+              timestamp: Date.now(),
+            });
+          }
+          this.syncTaskState(sessionTask);
+          return toolResult;
+        }
+      }
+    }
+
     try {
       toolResult = await this.pluginManager.executeToolWithMiddleware(
         pluginCtx,
@@ -2987,6 +3361,17 @@ export class AgentCoreEngine extends EventEmitter {
           sessionTask.activeLoopPromise = null;
         }
         if (sessionTask.runId === runId) {
+          if (hasActiveFileScope(sessionTask.fileScopePolicy)) {
+            const finalScopeWarning = await this.auditSessionFileScope(sessionTask);
+            if (finalScopeWarning) {
+              sessionTask.contextManager.addMessage({
+                id: `msg_scope_warn_${Date.now()}`,
+                role: 'assistant',
+                content: finalScopeWarning,
+                timestamp: Date.now(),
+              });
+            }
+          }
           if (sessionTask.abortController === abortController) {
             sessionTask.isLoopRunning = false;
             sessionTask.abortController = null;
@@ -3016,6 +3401,32 @@ export class AgentCoreEngine extends EventEmitter {
 
     sessionTask.activeLoopPromise = loopPromise;
     await loopPromise;
+  }
+
+  private async auditSessionFileScope(sessionTask: SessionTask): Promise<string | undefined> {
+    if (!hasActiveFileScope(sessionTask.fileScopePolicy)) {
+      return undefined;
+    }
+    try {
+      const audit = await auditAndRevertOutOfScopeChanges({
+        workspaceRoot: sessionTask.workspaceRoot,
+        policy: sessionTask.fileScopePolicy,
+        gitCheckpointService: this.gitCheckpointService,
+        baselineChangedFiles: sessionTask.baselineChangedFiles,
+      });
+      if (audit.revertedFiles.length > 0) {
+        const revertedSet = new Set(audit.revertedFiles.map((f) => f.replace(/\\/g, '/')));
+        for (const f of Array.from(sessionTask.modifiedFiles)) {
+          const norm = f.trim().replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+          if (revertedSet.has(norm)) {
+            sessionTask.modifiedFiles.delete(f);
+          }
+        }
+      }
+      return formatScopeViolationWarning(audit);
+    } catch {
+      return undefined;
+    }
   }
 
   private async autoSynthesizeAndSaveExperience(sessionTask: SessionTask): Promise<void> {
@@ -3343,15 +3754,94 @@ export class AgentCoreEngine extends EventEmitter {
     return res;
   }
 
+  private recordVerificationReport(report: VerificationReport): void {
+    this.latestVerificationReports.set(path.resolve(report.workspaceRoot), report);
+  }
+
+  /**
+   * Run unified multi-stage verification pipeline (typecheck -> lint -> build -> test)
+   */
+  public async runVerification(
+    workspaceRoot?: string,
+    options?: Omit<RunVerificationOptions, 'workspaceRoot'>,
+  ): Promise<VerificationReport> {
+    const targetRoot = path.resolve(workspaceRoot || this.workspaceRoot);
+    const report = await VerificationRunner.runPipeline({
+      ...options,
+      workspaceRoot: targetRoot,
+      executeTerminalCommand:
+        options?.executeTerminalCommand ?? this.executeTerminalCommand,
+    });
+    this.recordVerificationReport(report);
+    return report;
+  }
+
+  /**
+   * Get the latest verification report for a workspace root
+   */
+  public getLatestVerificationReport(workspaceRoot?: string): VerificationReport | null {
+    const targetRoot = path.resolve(workspaceRoot || this.workspaceRoot);
+    return this.latestVerificationReports.get(targetRoot) ?? null;
+  }
+
   /**
    * Merge isolated Worktree changes back into main workspace branch
    */
   public async mergeWorktree(
     sessionId: string,
     commitMessage?: string,
-  ): Promise<{ success: boolean; message: string }> {
+    options?: {
+      verifyBeforeMerge?: boolean;
+      force?: boolean;
+      stages?: VerificationStageName[];
+    },
+  ): Promise<WorktreeMergeResult> {
     const targetSession = this.tasksBySession.get(sessionId);
     const targetRoot = targetSession?.mainWorkspaceRoot || this.workspaceRoot;
+
+    const activeWorktree = this.gitCheckpointService.getActiveWorktree(sessionId);
+    const worktreePath =
+      activeWorktree?.worktreePath ||
+      (targetSession?.isWorktree ? targetSession.workspaceRoot : undefined);
+
+    let scopeWarning: string | undefined;
+    if (targetSession && hasActiveFileScope(targetSession.fileScopePolicy)) {
+      try {
+        const scopeAudit = await auditAndRevertOutOfScopeChanges({
+          workspaceRoot: worktreePath || targetRoot,
+          policy: targetSession.fileScopePolicy,
+          gitCheckpointService: this.gitCheckpointService,
+          baselineChangedFiles: targetSession.baselineChangedFiles,
+        });
+        scopeWarning = formatScopeViolationWarning(scopeAudit);
+      } catch {
+        // Non-fatal if git audit fails
+      }
+    }
+
+    let verificationReport: VerificationReport | undefined;
+    if (
+      options?.verifyBeforeMerge !== false &&
+      options?.force !== true &&
+      worktreePath
+    ) {
+      verificationReport = await this.runVerification(worktreePath, {
+        stages: options?.stages,
+        failFast: true,
+      });
+      if (!verificationReport.passed) {
+        const failedStageLabel = verificationReport.failedStage || 'unknown';
+        const failedSummary = verificationReport.stages.find(
+          (s) => s.status === 'failed',
+        )?.errorSummary;
+        return {
+          success: false,
+          blockedByVerification: true,
+          verificationReport,
+          message: `合併前統一驗證未通過（失敗階段: ${failedStageLabel}），已阻擋 Worktree 合併。${failedSummary ? `\n${failedSummary}` : ''}${scopeWarning ? `\n\n${scopeWarning}` : ''}`,
+        };
+      }
+    }
 
     const res = await this.gitCheckpointService.mergeWorktree(targetRoot, sessionId, commitMessage);
 
@@ -3366,7 +3856,8 @@ export class AgentCoreEngine extends EventEmitter {
       merged: res.success,
     });
 
-    return res;
+    const finalRes = scopeWarning ? { ...res, message: `${res.message}\n\n${scopeWarning}` } : res;
+    return verificationReport ? { ...finalRes, verificationReport } : finalRes;
   }
 
   /**

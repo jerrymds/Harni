@@ -40,6 +40,11 @@ import { MemorySearchTool } from '../tools/memorySearch.js';
 import { MemorySaveTool } from '../tools/memorySave.js';
 import { MemoryForgetTool } from '../tools/memoryForget.js';
 import type { MemoryService } from '../memory/memoryService.js';
+import {
+  auditAndRevertOutOfScopeChanges,
+  hasActiveFileScope,
+} from '../utils/fileScopeGuard.js';
+import { assertLocalOnlyAllowed } from '../utils/localOnlyGuard.js';
 import { SubagentInstance } from './subagentInstance.js';
 import { SubagentRegistry } from './subagentRegistry.js';
 import type {
@@ -94,6 +99,7 @@ export interface SubagentManagerConfig {
   pluginManager?: import('../plugins/pluginManager.js').WorkflowPluginManager;
   memoryService?: MemoryService;
   getAvailableModelsWithQuota?: () => Promise<ModelQuotaResponse | null>;
+  localOnlyMode?: boolean;
 }
 
 export class SubagentManager extends EventEmitter {
@@ -121,6 +127,7 @@ export class SubagentManager extends EventEmitter {
   private skillRegistry?: SkillRegistry;
   private dynamicHarnessEnabled: boolean;
   private autoApprove: boolean = false;
+  private localOnlyMode: boolean = false;
   private pluginManager?: import('../plugins/pluginManager.js').WorkflowPluginManager;
   private memoryService?: MemoryService;
   private getAvailableModelsWithQuota?: () => Promise<ModelQuotaResponse | null>;
@@ -166,6 +173,7 @@ export class SubagentManager extends EventEmitter {
     this.maxRateLimitRetries = config.maxRateLimitRetries ?? 2;
     this.rateLimitBaseDelayMs = config.rateLimitBaseDelayMs ?? 1000;
     this.dynamicHarnessEnabled = config.dynamicHarnessEnabled ?? true;
+    this.localOnlyMode = Boolean(config.localOnlyMode);
     this.getExperiencesForPrompt = config.getExperiencesForPrompt;
     this.gitCheckpointService = config.gitCheckpointService;
     this.mcpManager = config.mcpManager;
@@ -231,6 +239,14 @@ export class SubagentManager extends EventEmitter {
 
   public setAutoApprove(enabled: boolean): void {
     this.autoApprove = enabled;
+  }
+
+  public setLocalOnlyMode(enabled: boolean): void {
+    this.localOnlyMode = Boolean(enabled);
+  }
+
+  public isLocalOnlyMode(): boolean {
+    return this.localOnlyMode;
   }
 
   public setMaxConcurrent(max: number): void {
@@ -605,6 +621,24 @@ export class SubagentManager extends EventEmitter {
         }
 
         const effectiveProvider = params.provider || this.defaultProvider;
+        const effectiveBaseURL = params.baseURL || this.baseURL;
+        const effectiveLocalOnlyMode = params.localOnlyMode ?? this.localOnlyMode;
+        if (!params.customProvider) {
+          try {
+            assertLocalOnlyAllowed({
+              localOnlyMode: effectiveLocalOnlyMode,
+              provider: effectiveProvider,
+              baseURL: effectiveBaseURL,
+              purpose: 'subagent',
+            });
+          } catch (err: unknown) {
+            return {
+              ok: false,
+              error: err instanceof Error ? err : new Error(String(err)),
+              params,
+            };
+          }
+        }
         const mergedTierMap =
           params.modelTierMap !== undefined
             ? { ...this.registry.getModelTierMap(), ...params.modelTierMap }
@@ -712,6 +746,9 @@ export class SubagentManager extends EventEmitter {
           askUserQuestion: this.askUserQuestion,
           maxTokensBudget: params.maxTokensBudget ?? effectiveDefinition.maxTokensBudget,
           timeoutMs: params.timeoutMs ?? effectiveDefinition.timeoutMs,
+          writablePaths: params.writablePaths,
+          readonlyPaths: params.readonlyPaths,
+          gitCheckpointService: this.gitCheckpointService,
           anthropicOAuth: params.anthropicOAuth,
           openaiOAuth: params.openaiOAuth,
           openaiAccountId: params.openaiAccountId,
@@ -726,6 +763,8 @@ export class SubagentManager extends EventEmitter {
           getAvailableModelsWithQuota:
             params.getAvailableModelsWithQuota ?? this.getAvailableModelsWithQuota,
           memoryService: this.memoryService,
+          localOnlyMode: effectiveLocalOnlyMode,
+          usingCustomProvider: Boolean(params.customProvider),
         });
         createdInstance = instance;
 
@@ -1007,6 +1046,15 @@ export class SubagentManager extends EventEmitter {
     }
 
     const baseWorkspace = this.instanceParams.get(subagentId)?.workspaceRoot || this.workspaceRoot;
+    const scopePolicy = instance.getFileScopePolicy();
+    if (hasActiveFileScope(scopePolicy)) {
+      await auditAndRevertOutOfScopeChanges({
+        workspaceRoot: info.worktreePath,
+        policy: scopePolicy,
+        gitCheckpointService: this.gitCheckpointService,
+        baselineChangedFiles: instance.getBaselineChangedFiles(),
+      });
+    }
     const msg =
       commitMessage || `subagent(${info.alias || info.role}): merge worktree ${subagentId}`;
     const res = await this.gitCheckpointService.mergeWorktree(baseWorkspace, subagentId, msg);

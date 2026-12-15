@@ -4,11 +4,14 @@ import type {
   ChatMessage,
   FileDiagnosticsResult,
   FileDiff,
+  FileScopePolicy,
+  ScopeViolationAuditResult,
   SubagentDefinition,
   SubagentInstanceInfo,
   SubagentModelTier,
   SubagentStatus,
   SubagentStructuredReport,
+  SystemPromptSection,
   TokenUsage,
   ToolCall,
   ToolCallMiddlewareContext,
@@ -26,10 +29,22 @@ import type {
 import { HARNI_ACP_MCP_TOOL_PREFIX } from '../providers/harniAcpMcpBridge.js';
 import { AutoTestRunner } from '../testing/autoTestRunner.js';
 import type { ToolExecutionContext } from '../tools/baseTool.js';
-import { normalizeToolCall } from '../tools/toolAdapter.js';
+import { normalizeToolArguments, normalizeToolCall } from '../tools/toolAdapter.js';
 import { ToolRegistry } from '../tools/toolRegistry.js';
 import type { McpServerManager } from '../mcp/mcpServerManager.js';
 import { isRateLimitError } from '../utils/rateLimit.js';
+import { assertLocalOnlyAllowed } from '../utils/localOnlyGuard.js';
+import {
+  auditAndRevertOutOfScopeChanges,
+  captureBaselineChangedFiles,
+  formatFileScopePromptSection,
+  formatScopeViolationWarning,
+  hasActiveFileScope,
+  isFileScopeCheckedTool,
+  isPathWritable,
+  mergeFileScopePolicies,
+} from '../utils/fileScopeGuard.js';
+import type { GitCheckpointService } from '../git/gitCheckpointService.js';
 import type { WorkflowPluginManager } from '../plugins/pluginManager.js';
 import type { SwarmBoardService } from '../swarm/swarmBoardService.js';
 import type { MemoryService } from '../memory/memoryService.js';
@@ -75,6 +90,9 @@ export interface SubagentInstanceOptions {
   rateLimitBaseDelayMs?: number;
   maxTokensBudget?: number;
   timeoutMs?: number;
+  writablePaths?: string[];
+  readonlyPaths?: string[];
+  gitCheckpointService?: GitCheckpointService;
   worktreePath?: string;
   worktreeBranch?: string;
   askUserQuestion?: (
@@ -97,6 +115,8 @@ export interface SubagentInstanceOptions {
   getSessionMessages?: () => ChatMessage[];
   getAvailableModelsWithQuota?: () => Promise<import('@harni/types').ModelQuotaResponse | null>;
   memoryService?: MemoryService;
+  localOnlyMode?: boolean;
+  usingCustomProvider?: boolean;
 }
 
 export class SubagentInstance extends EventEmitter {
@@ -154,6 +174,10 @@ export class SubagentInstance extends EventEmitter {
   private rateLimitBaseDelayMs: number;
   private maxTokensBudget?: number;
   private timeoutMs?: number;
+  private fileScopePolicy?: FileScopePolicy;
+  private gitCheckpointService?: GitCheckpointService;
+  private baselineChangedFiles?: Set<string>;
+  private lastScopeAudit?: ScopeViolationAuditResult;
   private structuredReport?: SubagentStructuredReport;
   private completionPromise: Promise<SubagentExecutionResult> | null = null;
 
@@ -187,6 +211,8 @@ export class SubagentInstance extends EventEmitter {
   private getAvailableModelsWithQuota?: () => Promise<import('@harni/types').ModelQuotaResponse | null>;
   private memoryService?: MemoryService;
   private mainWorkspaceRoot?: string;
+  private localOnlyMode: boolean = false;
+  private usingCustomProvider: boolean = false;
 
   constructor(options: SubagentInstanceOptions) {
     super();
@@ -208,6 +234,8 @@ export class SubagentInstance extends EventEmitter {
     this.getSessionMessages = options.getSessionMessages;
     this.getAvailableModelsWithQuota = options.getAvailableModelsWithQuota;
     this.memoryService = options.memoryService;
+    this.localOnlyMode = Boolean(options.localOnlyMode);
+    this.usingCustomProvider = Boolean(options.usingCustomProvider);
     this.provider = options.provider;
     this.toolRegistry = options.toolRegistry;
     this.mcpManager = options.mcpManager;
@@ -226,6 +254,17 @@ export class SubagentInstance extends EventEmitter {
     this.rateLimitBaseDelayMs = options.rateLimitBaseDelayMs ?? 1000;
     this.maxTokensBudget = options.maxTokensBudget ?? options.definition.maxTokensBudget;
     this.timeoutMs = options.timeoutMs ?? options.definition.timeoutMs;
+    this.gitCheckpointService = options.gitCheckpointService;
+    this.fileScopePolicy = mergeFileScopePolicies(
+      {
+        writablePaths: options.writablePaths,
+        readonlyPaths: options.readonlyPaths,
+      },
+      {
+        writablePaths: options.definition.writablePaths,
+        readonlyPaths: options.definition.readonlyPaths,
+      },
+    );
     this.worktreePath = options.worktreePath;
     this.worktreeBranch = options.worktreeBranch;
     this.askUserQuestion = options.askUserQuestion;
@@ -250,6 +289,14 @@ export class SubagentInstance extends EventEmitter {
 
   public setPluginManager(pluginManager?: WorkflowPluginManager): void {
     this.pluginManager = pluginManager;
+  }
+
+  public getFileScopePolicy(): FileScopePolicy | undefined {
+    return this.fileScopePolicy;
+  }
+
+  public getBaselineChangedFiles(): Set<string> | undefined {
+    return this.baselineChangedFiles;
   }
 
   private createPluginContext(): WorkflowPluginContext {
@@ -347,6 +394,7 @@ export class SubagentInstance extends EventEmitter {
       },
       isSubagentsEnabled: () => false,
       getAutoTestConfig: () => undefined,
+      getFileScopePolicy: () => this.fileScopePolicy,
     };
   }
 
@@ -844,6 +892,7 @@ export class SubagentInstance extends EventEmitter {
       worktreeBranch: this.worktreeBranch,
       alias: this.alias,
       forkedFrom: this.forkedFrom,
+      ...(this.lastScopeAudit ? { scopeAudit: this.lastScopeAudit } : {}),
     };
   }
 
@@ -957,9 +1006,33 @@ export class SubagentInstance extends EventEmitter {
       };
     }
 
+    if (this.localOnlyMode && !this.usingCustomProvider) {
+      assertLocalOnlyAllowed({
+        localOnlyMode: true,
+        provider: this.provider.providerType,
+        baseURL: this.provider.getBaseURL(),
+        purpose: 'subagent',
+      });
+    }
+
     this.abortController = new AbortController();
     this.error = undefined;
     this.setStatus('running');
+
+    if (
+      this.baselineChangedFiles === undefined &&
+      hasActiveFileScope(this.fileScopePolicy) &&
+      this.gitCheckpointService
+    ) {
+      try {
+        this.baselineChangedFiles = await captureBaselineChangedFiles(
+          this.workspaceRoot,
+          this.gitCheckpointService,
+        );
+      } catch {
+        this.baselineChangedFiles = new Set<string>();
+      }
+    }
 
     let timeoutTimer: NodeJS.Timeout | null = null;
     let timedOut = false;
@@ -1006,6 +1079,21 @@ export class SubagentInstance extends EventEmitter {
             ? await this.pluginManager.runBuildSystemPrompt(subCtx)
             : undefined;
 
+        const effectivePluginSections: SystemPromptSection[] = pluginSections
+          ? [...pluginSections]
+          : [];
+        if (
+          hasActiveFileScope(this.fileScopePolicy) &&
+          !effectivePluginSections.some((s) => s.id === 'harni.file-scope')
+        ) {
+          effectivePluginSections.push({
+            id: 'harni.file-scope',
+            title: 'File Scope Restrictions',
+            content: formatFileScopePromptSection(this.fileScopePolicy!),
+            order: 35,
+          });
+        }
+
         const systemPrompt = SystemPromptBuilder.build({
           workspaceRoot: this.workspaceRoot,
           mode: 'custom',
@@ -1013,7 +1101,8 @@ export class SubagentInstance extends EventEmitter {
           customInstructions: `${baseSystemPrompt}\n\n[Role]: ${this.role}\n[Subagent Depth]: ${this.depth}`,
           tools: toolDefs,
           isSubagent: true,
-          pluginSections,
+          pluginSections:
+            effectivePluginSections.length > 0 ? effectivePluginSections : undefined,
         });
 
         let turnHasUsageChunk = false;
@@ -1296,6 +1385,48 @@ export class SubagentInstance extends EventEmitter {
       }
     }
 
+    let scopeAudit: ScopeViolationAuditResult | undefined;
+    if (hasActiveFileScope(this.fileScopePolicy) && this.gitCheckpointService) {
+      try {
+        scopeAudit = await auditAndRevertOutOfScopeChanges({
+          workspaceRoot: this.workspaceRoot,
+          policy: this.fileScopePolicy,
+          gitCheckpointService: this.gitCheckpointService,
+          baselineChangedFiles: this.baselineChangedFiles,
+        });
+        this.lastScopeAudit = scopeAudit;
+        if (scopeAudit.revertedFiles.length > 0) {
+          const revertedSet = new Set(
+            scopeAudit.revertedFiles.map((f) => f.replace(/\\/g, '/')),
+          );
+          for (const f of Array.from(this.modifiedFiles)) {
+            const clean = SubagentInstance.extractCleanFilePath(f, this.workspaceRoot);
+            if (clean && revertedSet.has(clean)) {
+              this.modifiedFiles.delete(f);
+            }
+          }
+          if (this.structuredReport?.modifiedFiles) {
+            this.structuredReport.modifiedFiles =
+              this.structuredReport.modifiedFiles.filter(
+                (f) => !revertedSet.has(f.replace(/\\/g, '/')),
+              );
+          }
+        }
+        const warning = formatScopeViolationWarning(scopeAudit);
+        if (warning) {
+          if (this.result) {
+            this.result = `${this.result}\n\n${warning}`;
+          } else if (this.error) {
+            this.error = `${this.error}\n\n${warning}`;
+          } else {
+            this.result = warning;
+          }
+        }
+      } catch {
+        // Non-fatal if git workspace audit fails
+      }
+    }
+
     const durationMs = Date.now() - startTime;
     return {
       id: this.id,
@@ -1313,6 +1444,7 @@ export class SubagentInstance extends EventEmitter {
       worktreeBranch: this.worktreeBranch,
       alias: this.alias,
       forkedFrom: this.forkedFrom,
+      ...(scopeAudit ? { scopeAudit } : {}),
     };
   }
 
@@ -1353,6 +1485,7 @@ export class SubagentInstance extends EventEmitter {
       anthropicOAuth: this.anthropicOAuth,
       openaiOAuth: this.openaiOAuth,
       openaiAccountId: this.openaiAccountId,
+      localOnlyMode: this.localOnlyMode,
       skipInlineDiagnostics: this.pluginManager
         ? this.pluginManager.hasPlugin('harni.syntax-diagnostics')
         : false,
@@ -1382,6 +1515,56 @@ export class SubagentInstance extends EventEmitter {
     const mcpTool = this.definition.enableMcpTools
       ? this.mcpManager?.getTool(toolCall.name)
       : undefined;
+
+    const toolGuardActive = Boolean(
+      this.pluginManager &&
+        subCtx &&
+        this.pluginManager.isPluginEnabled('harni.tool-guard'),
+    );
+    if (!toolGuardActive && hasActiveFileScope(this.fileScopePolicy)) {
+      const canonicalName = this.toolRegistry.resolveToolName(toolCall.name);
+      if (isFileScopeCheckedTool(canonicalName)) {
+        const normalizedArgs = normalizeToolArguments(
+          canonicalName,
+          (toolCall.arguments ?? {}) as Record<string, unknown>,
+        );
+        const rawTargetPath = normalizedArgs.path;
+        if (typeof rawTargetPath === 'string' && rawTargetPath.trim().length > 0) {
+          const scopeCheck = isPathWritable(
+            rawTargetPath.trim(),
+            this.workspaceRoot,
+            this.fileScopePolicy,
+          );
+          if (!scopeCheck.allowed) {
+            const blockedResult: ToolResult = {
+              toolCallId: toolCall.id,
+              isError: true,
+              output:
+                scopeCheck.message ||
+                `File '${scopeCheck.normalizedPath}' is outside the allowed file scope.`,
+              summary: `Blocked ${toolCall.name} outside file scope: ${scopeCheck.normalizedPath}`,
+            };
+            this.emit('tool', {
+              toolName: toolCall.name,
+              summary: blockedResult.summary,
+              status: 'error',
+            });
+            if (options?.recordToolMessage !== false) {
+              this.contextManager.addMessage({
+                id: `sub_tool_${Date.now()}`,
+                role: 'tool',
+                name: toolCall.name,
+                content: String(blockedResult.output),
+                toolCallId: toolCall.id,
+                toolResult: blockedResult,
+                timestamp: Date.now(),
+              });
+            }
+            return blockedResult;
+          }
+        }
+      }
+    }
 
     let toolResult: ToolResult;
 

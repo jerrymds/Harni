@@ -19,6 +19,7 @@ import {
   ListOrdered,
   Minimize2,
   Plus,
+  ShieldCheck,
   Sparkles,
   Square,
   Trash2,
@@ -358,6 +359,7 @@ export const ChatPanel: React.FC = () => {
     setSubagentsEnabled,
     setStrictOrchestration,
     setDiffReviewOpen,
+    openDiffReviewForTarget,
   } = useAgentStore(
     useShallow((s) => ({
       setAutoApprove: s.setAutoApprove,
@@ -380,6 +382,7 @@ export const ChatPanel: React.FC = () => {
       setSubagentsEnabled: s.setSubagentsEnabled,
       setStrictOrchestration: s.setStrictOrchestration,
       setDiffReviewOpen: s.setDiffReviewOpen,
+      openDiffReviewForTarget: s.openDiffReviewForTarget,
     }))
   );
 
@@ -1237,6 +1240,16 @@ export const ChatPanel: React.FC = () => {
                 </div>
               </div>
               <div className="flex items-center space-x-2">
+                <button
+                  type="button"
+                  data-testid="chat-worktree-review-btn"
+                  onClick={() => openDiffReviewForTarget(currentWorktree.path || null)}
+                  className="flex items-center space-x-1 px-2.5 py-1 rounded-lg border border-emerald-500/40 bg-ag-panel hover:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-medium transition-all shadow-xs cursor-pointer"
+                  title={t('chat.worktree.reviewTitle')}
+                >
+                  <ShieldCheck className="h-3 w-3" />
+                  <span>{t('chat.worktree.review')}</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => mergeWorktree(currentSessionId)}

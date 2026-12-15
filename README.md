@@ -6,104 +6,257 @@
 [![pnpm](https://img.shields.io/badge/pnpm-%3E%3D9.0.0%20%2812.18.0%29-orange.svg)](https://pnpm.io/)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 
-> **純網頁版自主 Coding Agent 開發平台 (Web-based Autonomous Coding Agent IDE)**  
-> 獨立封裝自主編程核心引擎，搭配瀏覽器端現代化雙欄式 IDE 介面（Monaco Editor + Monaco Diff 比對器 + Xterm.js 終端機 + Agent 思考鏈面板 + 對話回合錨點導航 `TurnAnchorRail` + `Ctrl/Cmd+K` 全域指令面板 + 內建 Mermaid 圖表渲染 + 右側浮動文件檢視器抽屜）。  
-> 內建 **Mission Control 跨對話調度中心**、**階層式多代理人編排 (Multi-Agent)**、**Swarm 2.0 同儕協作看板（多頻道/停滯監控/持久化）與反應式排程**、**企業級長期記憶系統（SQLite FTS5 + 向量混合檢索 + 自動反思整合）**、**全端多語系國際化 (`en` / `zh-TW` / `zh-CN`)**、**`@` 檔案智慧引用與擴充 `/` 斜線指令（含 `/compact` 與 Skills 整合）**、**執行中訊息佇列 (Follow-up Queue)**、**任務變更總覽 Diff Review 與單檔還原**、**Checkpoint 時間軸與回合編輯重送／Fork 時光機**、**系統桌面通知與提示音提醒**、**Workflow Plugin 生命週期管線**、**極簡雙模式 (`code`/`ask`) 唯讀護欄**、**自適應經驗學習 (`ExperienceManager`)**、**互動式決策釐清工具**、**自動測試驅動修復 (Auto Test-Driven Repair)**、**語法與 Linter 即時回饋**、**Git 快照與 Worktree 隔離沙盒**、**MCP (Model Context Protocol) 整合**、**多服務商官方 OAuth 2.0 認證（含 Antigravity 原生 ACP 模式與 Google Gemini API）**、**串流 DoS/OOM 防護** 與 **SQLite AES-256-GCM 加密保險箱**。
+繁體中文 | [English](README.en.md)
+
+> **純網頁零安裝的自主 Coding Agent 開發平台（Web-based Autonomous Coding Agent IDE）**  
+> 打開瀏覽器即可在完整雙欄 IDE（Monaco + Diff + Xterm.js）中指揮多代理人協作寫碼，結合 **Git Worktree 隔離沙盒與 Checkpoint 時間軸還原安全網**、**SQLite 混合長期記憶**，以及**既有訂閱 OAuth × 本機離線模型（Ollama / LM Studio / vLLM）通吃**的彈性模型架構。
+
+<!--
+[UI 截圖預留區 — 待補齊 docs/images/ 圖檔後即可啟用]
+建議補充以下 3 張截圖：
+1. 主介面雙欄 IDE（左側目錄樹與多對話管理 + 右側對話串、Monaco Diff 與 Xterm.js 終端）
+2. Mission Control & Swarm 2.0 跨對話調度與多代理人協作看板
+3. Diff Review 變更總覽與 Checkpoint 時間軸一鍵還原畫面
+-->
 
 ---
 
-## 核心特色
+## 五大核心價值主張
 
-- **純網頁跨平台 IDE 與浮動文件檢視器**：
-  - 無需安裝本機 VS Code 外掛，在任何現代瀏覽器即可與自主 Coding Agent 協同開發。
-  - **雙欄式 (2-Column) 專注視圖**：左側目錄樹與多對話工作區，右側全幅對話流、思考鏈手風琴、Monaco 代碼檢視、Diff 比對與 Xterm.js 終端。
-  - **對話回合錨點導航列 (`TurnAnchorRail`)**：在長對話右側提供垂直回合刻度條、Hover 預覽與點擊快速跳轉。
-  - **`@` 檔案智慧引用與擴充 `/` 斜線指令**：輸入 `@` 即時模糊搜尋工作區檔案（串接 `/api/workspace/files` 與本地 `FileTree`）並轉為可移除之 Context Chips；輸入 `/` 支援 `/swarm`、`/compact`（手動壓縮上下文並搶救記憶）、`/clear`、`/code`、`/ask`、`/memory` 與所有可用 Skills，全程支援鍵盤上下鍵與 Tab/Enter 導航。
-  - **全域指令面板 (`Ctrl/Cmd + K`) 與執行中訊息佇列 (Follow-up Queue)**：透過 `CommandPalette` 純鍵盤切換對話、模型、模式、Git 分支、開啟工作區檔案或直達 Diff Review；Agent 執行期間輸入框保持可編輯，可直接送出後續指示排入佇列並於任務完成後自動接續執行。
-  - **對話管理強化與回合時光機**：左側欄支援對話關鍵字搜尋（自動展開命中之摺疊資料夾）、釘選置頂（SQLite 持久化）、內聯改名與一鍵匯出 GFM Markdown；每個 User 回合提供「編輯重送（可連動還原至指定 Checkpoint 快照）」與「分叉對話 (`Fork`)」。
-  - **內建 Mermaid 圖表即時渲染 (`MermaidBlock`)**：對話串與右側 Markdown 文件預覽皆支援延遲載入之 Mermaid 渲染（採用 `securityLevel: 'strict'` 防範 SVG XSS），支援暗/亮色主題自動適配、50%–200% 縮放、圖表/原始碼切換、複製語法與下載 SVG。
-  - **系統桌面通知與提示音提醒**：於任務完成、發生錯誤、等待工具審批、收到決策提問或 Swarm 停滯告警時，透過瀏覽器／Electron 原生通知與 Web Audio 輕量提示音提醒，點擊通知直接聚焦並切換至對應對話（設定頁支援開關、僅背景通知與測試通知）。
-  - **右側浮動文件檢視器抽屜 (`DocumentViewerDrawer`) 與多語言高亮**：支援 Markdown 原始碼與智慧預覽一鍵切換，`file://` 超連結點擊直開並自動定位行號；內建 `getMonacoLanguage` 擴充支援 C#/.NET、PowerShell、Go、Rust、JVM、IaC、SQL、無副檔名檔案與 Dotfiles。
-  - **多模態輸入與動態供應商市集**：對話框支援圖片與檔案拖曳/剪貼簿貼上附件；內建 `ProviderModal` 動態自訂 LLM 供應商註冊市集。
-- **全端多語系國際化 (`en` / `zh-TW` / `zh-CN`)**：
-  - **零依賴前端 i18n (`useI18n`)**：支援瀏覽器語系自動偵測、`localStorage` (`harni_web_locale`) 持久化與設定介面即時切換，涵蓋 11 個領域翻譯字典。
-  - **後端與桌面端在地化**：Server 端透過 `resolveRequestLocale` 依序協商 `X-Harni-Locale`、`?lang=`、資料庫 `locale` 設定與 `Accept-Language`，完整覆蓋 REST API、WebSocket (`locale:set`) 與 Google/Anthropic/OpenAI OAuth 認證頁；Electron 桌面端透過 `resolveDesktopLocale` 依系統語系顯示啟動錯誤對話框。
-  - **Agent 動態回覆語系調適**：`SystemPromptBuilder` 依當前 `locale` 動態注入回覆語言規範與 `ask_question` 引導範例，並透傳至子代理人。
-- **Mission Control 跨 Session 調度中心 (`OrchestratorPanel`)**：
-  - 集中監控所有活躍對話（Sessions）與巢狀子代理人執行矩陣、待處理行動佇列（Action Queue：待回覆 `ask_question` 與工具審批）、Swarm 協作看板訊息流與排程任務狀態。
-  - **高密度卡片摺疊控制**：支援**單張對話卡片摺疊/展開**（摺疊時顯示精簡 `子代理人 (N)` 摘要徽章）與頂部**一鍵全部摺疊 / 全部展開**，搭配雙欄聚焦檢視器快速預覽與跨對話跳轉。
-- **階層式多代理人、Swarm 同儕協作與反應式排程**：
-  - **階層式子代理人 (`invoke_subagent`)**：內建 `researcher`（唯讀研究）、`coder`（實作）、`reviewer`（審查）、`architect`（架構規劃）、`self`（完整能力繼承），並支援 `define_subagent` 動態定義專屬角色與 `manage_subagents` 生命週期管理（`list` / `kill` / `kill_all`）。
-  - **Context Fork (`fork`) 與 Worktree 自動合併**：支援 `fork` 繼承父代理人或指定成員的完整對話上下文；支援 Git Worktree 隔離沙盒與完成後自動合併 (`autoMergeWorktree`)，並具備深度防護 (Depth Guard)、Token 預算與逾時熔斷機制。
-  - **Swarm 2.0 同儕協作看板 (`swarm` / `swarm_wait`)**：支援任務分片 (`tasks`)、同質多副本 (`n`)、多頻道訂閱管理 (`@#channel`)、`SwarmPlanOverview` 計畫概覽、`SwarmStallMonitor`（預設 120s 停滯偵測）、`swarm_wait` 零成本休眠等待、成員模型熱切換、`share`/`branch` Worktree 隔離複製（`GitCheckpointService.copyWorkingTreeState`），並以 SQLite 4 張資料表（`swarm_boards`, `swarm_members`, `swarm_channels`, `swarm_messages`）持久化，搭配 `/api/swarm/:sessionId*` 與 `OrchestratorInspector` 面板支援頻道切換、Plan 檢視與 Worktree `merge`/`discard` 操作。
-  - **反應式排程與計時器 (`schedule`)**：支援單次倒數計時 (`durationSeconds`) 與 5 欄位 Cron 週期排程 (`cronExpression`)，無需輪詢即可透過 `[SYSTEM_NOTIFICATION]` 自動喚醒主控代理人。
-  - **結構化報告解析 (`SubagentPanel`)**：前端自動將子代理人最終報告解析為 `Summary`、`Key Findings`、`Verification`、`Open Questions` 等結構化分段並即時串流進度。
-- **Workflow Plugin 模組化管線與極簡雙模式 (`code` / `ask`)**：
-  - **7 大內建生命週期插件 (`WorkflowPluginManager`)**：內建 `ToolGuardPlugin`（模式安全護欄）、`GitWorkspacePlugin`（Git/Worktree 注入）、`RulesAndSkillsPlugin`（規則與技能推薦）、`ExperienceLearningPlugin`（自適應經驗學習）、`SyntaxDiagnosticsPlugin`（語法與 Linter 診斷）、`AutoTestRepairPlugin`（自動測試修復）與 `RateLimitPlugin`（頻率限制診斷），支援透過 `/api/plugins` 與前端介面熱插拔啟停。
-  - **極簡雙模式 (`code` / `ask`)**：收斂為 `code`（全功能自主開發）與 `ask`（架構諮詢與唯讀探索）雙模式；由 `ToolGuardPlugin` 在 `ask` 模式下強制攔截檔案寫入與終端機副作用工具，確保探索安全無虞。
-- **自適應經驗學習與動態裁剪 (`contrastive_probe`)**：
-  - **動態工具集裁剪 (`DynamicSubagentHarness`)**：依子代理人角色與任務意圖動態裁剪可用工具集與系統提示詞，降低 Token 消耗並提升工具調用精準度。
-  - **自適應經驗學習 (`ExperienceManager`)**：從成功完成的任務中自動提煉可重用的結構化經驗卡片（Workflow / Pitfall / Pattern），持久化至 SQLite 並在後續相似任務中智慧注入。
-  - **對比式探測 (`ContrastiveProbeRunner`)**：透過 `contrastive_probe` 工具支援多候選方案平行探測、差異比較與仲裁評估。
-- **企業級長期記憶系統 (`packages/agent-core/src/memory/`)**：
-  - **混合檢索與自動化反思整合**：結合 `SqliteMemoryStore`（SQLite FTS5 + CJK Bigram）與 `MemoryEmbeddingClient`（向量嵌入 RRF 混合檢索、批次嵌入與失敗逐段降級重試），透過 `MemoryService.getPromptMemoriesAsync` 非同步注入相關記憶；內建 `MemoryReflector`（`manual` / `light` / `auto` 三段式反思整合）與 `MemoryCompactionFlusher`（對話壓縮前自動搶救重要記憶）。
-  - **情節回溯、過時偵測與規則升級**：提供 `EpisodicRecallService` 過去對話情節檢索、`MemoryStalenessChecker`（逐檔 git diff 計算偵測過時記憶）與 `MemoryPromoter`（一鍵升級記憶至 `.harnirules/` 規則或 `.agents/skills/` 技能）。
-  - **工具與管理介面**：內建 `memory_search`、`memory_save`、`memory_forget` 工具、後端 `/api/memories*` REST API 及前端 `MemoryManager` 管理分頁。
-- **版本控制：Git 影子檢查點、Worktree 隔離與分支快速管理**：
-  - **自動影子快照 (`GitCheckpointService` / Shadow Commit & Stash)**：Agent 修改代碼前自動建立 `refs/harni/checkpoints/<id>` 快照，乾淨與未暫存骯髒工作區均受完整備份保護。
-  - **Checkpoint 時間軸下拉選單 (`CheckpointTimelineDropdown`)**：頂部可展開檢視該對話所有歷史快照（依時間由新到舊顯示描述、短 Commit Hash 與檔案數），支援二次確認一鍵無損還原至任意指定快照並清理期間新增之 untracked 檔案。
-  - **任務變更總覽 Diff Review (`DiffReviewPanel`) 與單檔還原**：串接 `/api/git/changes`、`/api/git/file-diff` 與 `/api/git/revert-file`（支援非 ASCII / 中文檔名與路徑穿越防護），集中檢視工作區所有異動檔案與行數增減統計、點擊直開 Monaco Diff 比對、支援二次確認單檔還原與一鍵觸發 AI 生成 Commit Message。
-  - **Git Worktree 隔離沙盒與 CLI Skill**：在 `.harni-worktrees/<sessionId>` 建立獨立分支進行探索，透過 Windows NTFS Junction / POSIX Symlink 共用 `node_modules` 零額外磁碟開銷；同時提供獨立 `.agents/skills/git-checkpoint-worktree` CLI Skill。
-  - **Git 分支快速選擇器 (`BranchDropdown`)**：對話輸入列內建分支下拉選單（串接 `/api/git/branches`），支援即時搜尋、一鍵切換分支與直接建立新分支。
-  - **生命週期修剪**：自動依 `maxRetained` 修剪過期快照，定期清理無效的 `harni/task-*` 孤兒分支。
-- **互動式提問與決策釐清 (`ask_question` & `QuestionCard`)**：
-  - 當架構方向分歧或需求模糊時，Agent 主動調用 `ask_question` 工具發起結構化選項提問卡片。
-  - 前端以 `QuestionCard` 渲染題目背景、單選/多選選項切換與自訂補充文字框，使用者確認後無縫恢復 Agent 自主編程。
-- **自動測試驅動修復 (Auto Test-Driven Repair / Self-Correction)**：
-  - Agent 在修改代碼後，系統自動於背景觸發單元測試（智慧探測 `pnpm test`, `npm test`, `pytest`, `cargo test`, `go test` 或自訂指令）。
-  - **自癒閉環**：若測試失敗，系統精準擷取錯誤堆疊 (Error Stacktrace) 並自動注入為下一輪 Observation，讓 Agent 自主修復直到測試全數通過才通知使用者（具備熔斷保護）。
-- **工具命名標準化與語法 / Linter 即時回饋**：
-  - 全面標準化核心工具命名（`read_file`, `write_file`, `edit_file`, `list_files`, `search_files`, `run_command`）。
-  - Agent 執行 `write_file` 或 `edit_file` 後，後端自動調用 TypeScript Compiler AST 記憶體內極速解析（< 5ms）與 ESLint；若有語法或規則錯誤，行號、欄號、錯誤碼與修復指引即時附加於 `ToolResult` 尾端，促使模型在下個 Turn 立即修正。
-- **智慧頻率限制診斷 (Rate Limit Diagnostics)**：
-  - 精確解析 TPM (Tokens per minute)、RPM (Requests per minute)、RPD、Rolling Window 等 429 錯誤特徵。
-  - 前端以 `RateLimitCard` 呈現友善倒數指示與模型切換建議，取代冰冷錯誤堆疊。
-- **Model Context Protocol (MCP) 完整整合**：
-  - 支援 JSON-RPC 2.0 over stdio 標準協定，無縫串接外部 MCP 工具與資源伺服器。
-  - 提供前端視覺化 MCP 管理面板、精選市集（GitHub, PostgreSQL, Playwright, Codebase Memory 等）與設定熱重載（Hot-Reload）。
-- **多對話背景持續執行與狀態隔離 (Multi-Session Isolation)**：
-  - 各對話任務由獨立的狀態機與背景佇列處理，切換對話或新增任務不中斷運算。
-  - 側邊欄與 Mission Control 即時呈現各對話的動態狀態徽章（推理中、生成中、執行中、待審批、測試中）。
-- **Context Window 管理與 5 層系統提示詞架構**：
-  - 智慧過濾二進位檔案，自動套用 `.gitignore`，檔案讀取與全文搜尋自動超長截斷保護。
-  - 內建 5 層模組化 System Prompt 組裝管線（核心身份、工具規範、專案規則 `.harnirules`、記憶庫與動態經驗卡片）與 4 級 Context Window 解析體系，精準適配 Gemini、Claude、OpenAI 等主流旗艦模型。
-- **主流服務商官方 OAuth 2.0、Antigravity 原生 ACP 模式、Gemini API 與配額池監控**：
-  - **Google Antigravity**：支援官方 OAuth 授權，統一採用原生 **ACP 模式 (`agy acp` + In-Process Streamable HTTP MCP Bridge `HarniAcpMcpBridge`)** 與唯讀工具護欄，並內建 **Antigravity 即時配額池監控 (`AntigravityQuotaService` / `AntigravityQuotaPool`)**，即時檢視各模型剩餘額度百分比與重置倒數。`AgyAcpSession` 與 `AgyAcpSessionPool` 支援 300s 預設 turn timeout、900s `maxActiveToolWaitMs` 活躍工具等待防護、`start(signal)` 中斷支援、Windows `taskkill` 超時防護與 `reapTimer` 週期性回收。
-  - **Google Gemini API (AI Studio)**：內建官方 Gemini API 供應商（串接 Google OpenAI 相容端點 `https://generativelanguage.googleapis.com/v1beta/openai` 與 `/v1beta/models` 動態模型探索），支援 `gemini-2.5-pro`、`gemini-2.5-flash`、`gemini-2.5-flash-lite` 等 1M Context 模型，並可兼作長期記憶系統的背景反思模型。
-  - **Anthropic Claude (Pro / Max)**：Claude Code 相容 PKCE 授權，直接使用訂閱額度驅動 Claude 系列模型。
-  - **OpenAI (Plus / Pro)**：Codex 相容 PKCE 授權，使用 ChatGPT 方案內含額度。
-- **縱深防禦與企業級安全**：
-  - **串流 DoS/OOM 防護**：HTTP 伺服端即時計數資料流，超出 10MB 硬上限立即熔斷並回傳 413 Payload Too Large。
-  - **SQLite AES-256-GCM 加密保險箱與交易原子性**：API 金鑰與 OAuth Token 全數由後端 `SecurityService` 透過 PBKDF2/Scrypt 與 AES-256-GCM 加密存入本地 SQLite (`~/.harni/harni.db`)，並透過 `runInTransaction` 確保批次寫入交易原子性。
-  - **路徑與工作區邊界防護**：內建 `pathSecurity.ts` 懸空符號連結 (Dangling Symlink) 與目錄穿越防禦、`workspaceSecurity.ts` 工作區白名單驗證、前端 `safeUrlTransform` / `redactUrlToken` 敏感權杖遮罩與 Electron `openExternal` 協定白名單。
-- **Agent Skills 專業技能系統**：
-  - 內建 15+ 款常用 SOP 技能（包含 `memory-bank`, `git-checkpoint-worktree`, `git-commit-from-memory`, `grill-me`, `code_review` 等），支援前端技能選單一鍵填入與工作區 `.skills/*.md` / `.agents/skills/*/SKILL.md` 自動載入。
+### 1. 純網頁零安裝 IDE（支援非 Git 目錄）
+- **瀏覽器即完整開發環境**：無需安裝本機 IDE 外掛，開箱即享雙欄工作區、Monaco 編輯器（多語言高亮與 Diff 比對）、Xterm.js 偽終端、右側浮動文件檢視器抽屜（`DocumentViewerDrawer`，點擊 `file://` 連結直開行號）與對話回合錨點導航列（`TurnAnchorRail`）。
+- **極速鍵盤與上下文互動**：支援 `Ctrl/Cmd + K` 全域指令面板、`@` 模糊搜尋檔案引用、`/` 擴充斜線指令（`/swarm`、`/compact`、`/clear`、`/code`、`/ask`、`/memory` 與 Skills）、執行中訊息佇列（Follow-up Queue）、多模態圖片／檔案拖貼與安全 Mermaid 圖表即時渲染（`securityLevel: 'strict'`、縮放與 SVG 下載）。
+- **全端多語系與系統提醒**：原生支援 `en` / `zh-TW` / `zh-CN` 介面與 Agent 回覆語系同步，並於任務完成、等待審批或 Swarm 停滯時發送瀏覽器／桌面通知與提示音。
+- **非 Git 目錄相容**：即使是一般資料夾（無 `.git`）也能正常瀏覽、編輯與執行 Agent 任務；僅 Worktree 隔離、影子檢查點與 Git Diff 等進階功能需在 Git Repository 下啟用。
+
+### 2. 多代理人協作編排（Mission Control × Swarm 2.0）
+- **Mission Control 跨對話調度中心（`OrchestratorPanel`）**：集中監控所有活躍對話的執行狀態、巢狀子代理人矩陣、待處理行動佇列（`ask_question` 決策提問與工具審批），支援單卡摺疊與一鍵全收合。
+- **Swarm 2.0 同儕協作看板**：支援任務分片（`tasks`）、同質多副本（`n`）、多頻道訂閱（`@#channel`）、計畫概覽（`SwarmPlanOverview`）、停滯監控（`SwarmStallMonitor`，預設 120s）、`swarm_wait` 零成本休眠等待與成員模型熱切換，並透過 SQLite 4 張資料表持久化。
+- **階層式子代理人與嚴格編排（Strict Orchestration）**：內建 `researcher`（唯讀檢索）、`coder`（實作）、`reviewer`（審查測試）、`architect`（架構規劃）與 `self` 角色，支援 `define_subagent` 自訂、`fork` 上下文繼承與深度／Token／逾時熔斷保護；啟用 **Strict Orchestration** 時強制透過 `modelTierMap` 自動分級調度（`researcher` → `fast`、`coder` → `inherit`、`reviewer` → `reasoning`）。
+- **反應式排程（`schedule`）**：支援單次計時器與 5 欄位 Cron 週期排程，時間到時自動透過系統通知喚醒主控代理人，無需輪詢。
+
+### 3. 隔離 × 驗證 × 還原安全網（「為什麼敢讓 Harni 改正式專案？」）
+Harni 將「安全敢用」拆解為三層防線：
+1. **改動前先備份與隔離**：
+   - **Git 影子檢查點（Shadow Checkpoint）**：Agent 修改檔案前自動建立 `refs/harni/checkpoints/<id>` 快照（保留未暫存修改），隨時可從頂部 **Checkpoint 時間軸** 一鍵無損還原並清理新增的 untracked 檔案；每個使用者回合也支援編輯重送（連動還原快照）或 `Fork` 分叉對話。
+   - **Git Worktree 隔離沙盒**：在 `.harni-worktrees/<sessionId>` 建立獨立分支（Windows NTFS Junction / POSIX Symlink 共用 `node_modules` 零額外磁碟開銷），支援 Swarm `share` / `branch` 隔離複製、完成後自動合併（`autoMergeWorktree`），以及於 `DiffReviewPanel` 一站式切換審核隔離分支並執行「接受並合併（Accept & Merge）」、「捨棄分支（Discard）」或透過 `/api/worktrees/create-pr`（`gh` CLI）一鍵推送並「發起 PR（Create PR）」。
+   - **極簡雙模式與唯讀護欄**：可一鍵切換 `code`（自主開發）與 `ask`（唯讀探索），`ask` 模式下強制攔截檔案寫入與終端機副作用工具。
+   - **逐任務／逐代理人檔案範圍限制（`FileScopeGuard`）**：支援透過 `startTask`、`invoke_subagent`、`swarm (action="add")` 或 `.harnirules/sub-agent.md` 指定 `writablePaths`（允許白名單）與 `readonlyPaths`（禁止黑名單，優先級更高）；由 `ToolGuardPlugin` 事前攔截越界寫檔並注入系統提示詞，且於任務結束與 Worktree 合併前透過 Git 比對自動還原越界修改（完整保護啟動前原有之 baseline dirty 檔案）。
+2. **改動中「邊做邊修」自癒閉環**：
+   - **即時語法與 Linter 回饋**：每次 `write_file` 或 `edit_file` 後，即時以 TypeScript Compiler AST（< 5ms）與 ESLint 檢查單檔語法與規則錯誤，將行號與修復指引附加於工具結果中，促使模型下一輪立即修正。
+   - **統一四階段驗證與自動修復閉環（`VerificationRunner` + `AutoTestRepairPlugin`）**：修改完成後自動依技術棧探測並串聯執行 `typecheck` → `lint` → `build` → `test` 管線（支援 Node.js `pnpm`/`yarn`/`bun`/`npm`、Rust、Go 與 Python，並對輸出執行憑證脫敏），任一階段失敗時擷取錯誤堆疊注入下一輪自動修復，並具備熔斷保護。
+   - **熔斷後自動對比探測（Contrastive Probe）**：當重複修復觸發熔斷或面臨多解法分歧時，透過 `contrastive_probe` 平行探測多個候選方案並進行差異比較與仲裁評估。
+3. **交付前審查與合併關卡**：
+   - **任務變更總覽與統一驗證關卡（`DiffReviewPanel`）**：支援在主工作區、Session Worktree 與 Swarm Worktree 之間切換審核目標，頂部內建「統一驗證關卡（Verification Gate）」狀態列，即時呈現 `typecheck` / `lint` / `build` / `test` 四階段綠燈／紅燈／跳過徽章、耗時、一鍵重跑驗證與可展開之失敗摘要；同時集中檢視異動檔案、開啟 Monaco Diff 逐行比對、單檔二次確認還原、一鍵生成 Commit Message，並直接於面板內完成 Worktree 接受合併、捨棄分支或發起 GitHub Pull Request。此外，`mergeWorktree` 與 Swarm Worktree 合併預設執行合併前驗證關卡（未通過自動攔截並回傳 `422`，支援 `force: true` 手動覆寫）。
+
+### 4. 記得你的專案（長期記憶 × 經驗學習）
+- **混合檢索長期記憶**：結合 SQLite FTS5（含 CJK Bigram 分詞）與向量嵌入 RRF 混合檢索，非同步注入最相關的專案脈絡，並支援 `memory_search` / `memory_save` / `memory_forget` 工具與前端 `MemoryManager` 管理面板。
+- **自動反思與防過時**：內建三段式自動反思（`manual` / `light` / `auto`）、對話壓縮前記憶搶救、過去對話情節回溯（Episodic Recall）與逐檔 `git diff` 過時記憶偵測，並可一鍵將記憶升級為 `.harnirules/` 規則或 `.agents/skills/` 技能。
+- **自適應經驗學習**：從成功任務自動提煉結構化經驗卡片（Workflow / Pitfall / Pattern）持久化至 SQLite，於後續相似任務自動注入，同時動態裁剪子代理人工具集以降低 Token 消耗。
+
+### 5. 訂閱 OAuth × 本地離線模型通吃
+- **直接使用既有訂閱額度**：整合 Google Antigravity（官方 OAuth + 原生 `agy acp` 與即時配額池監控）、Anthropic Claude（Pro / Max PKCE）、OpenAI（Plus / Pro Codex PKCE）與 Google Gemini API（AI Studio 1M Context）。
+- **全本機開源模型免 Key 運行與一鍵純本機隱私模式**：內建 Ollama 支援與 LM Studio / vLLM 市集一鍵預設，`localhost` / `127.0.0.1` 免 API Key 即可驅動主對話與長期記憶 Embedding；並提供「純本機隱私模式（Local-Only Mode）」一鍵鎖定，硬性攔截任何對外雲端 API 連線。
+
+<details>
+<summary><strong>展開查看進階引擎機制與內部架構細節</strong></summary>
+
+- **7 大內建 Workflow Plugins (`WorkflowPluginManager`)**：`ToolGuardPlugin`（模式安全護欄）、`GitWorkspacePlugin`（Git/Worktree 注入）、`RulesAndSkillsPlugin`（規則與技能推薦）、`ExperienceLearningPlugin`（自適應經驗學習）、`SyntaxDiagnosticsPlugin`（單檔 TS AST / ESLint 診斷）、`AutoTestRepairPlugin`（自動測試修復）與 `RateLimitPlugin`（TPM/RPM/RPD 429 診斷與 `RateLimitCard` 倒數建議），可透過 `/api/plugins` 與前端設定熱插拔啟停。
+- **Antigravity 原生 ACP 橋接細節**：透過 `HarniAcpMcpBridge`（In-Process Streamable HTTP MCP Bridge）結合 `AgyAcpSession` / `AgyAcpSessionPool`，提供 300s 預設 turn timeout、900s `maxActiveToolWaitMs` 活躍工具等待防護、`start(signal)` 中斷支援、Windows `taskkill` 超時清理與 `reapTimer` 週期性回收；在 `ask` 模式、Strict Orchestration 或唯讀子代理人下自動拒絕寫入／執行類原生工具。
+- **全端 i18n 協商與系統提示詞管線**：前端零依賴 `useI18n`（11 個領域翻譯字典、`harni_web_locale`）；後端 `resolveRequestLocale` 依序協商 `X-Harni-Locale`、`?lang=`、資料庫 `locale` 與 `Accept-Language`；`SystemPromptBuilder` 依 5 層架構（核心身份、工具規範、`.harnirules`、記憶庫、經驗卡片）與 4 級 Context Window 解析動態組裝提示詞；`DynamicSubagentHarness` 依意圖裁剪工具集。
+- **標準化核心工具集**：`read_file`、`write_file`、`edit_file`、`list_files`、`search_files`、`run_command`、`ask_question`、`invoke_subagent`、`swarm`、`swarm_wait`、`schedule`、`contrastive_probe`、`memory_search`、`memory_save`、`memory_forget`。
+
+</details>
+
+---
+
+## 本地開源模型與離線隱私
+
+Harni 原生支援多種本機推論引擎，無需外部 API Key 即可在本機執行程式碼輔助與長期記憶：
+
+- **Ollama（內建原生供應商）**：
+  - 自動探測本機 `/v1/models` 與 `/api/tags` 端點取得已安裝模型清單（如 Qwen、DeepSeek、Llama、gpt-oss 等）。
+  - 內建相容層自動處理部分模型回傳 `content: null` 的工具呼叫（Tool Calling）回應格式。
+- **LM Studio / vLLM / 本機自訂端點（供應商市集一鍵預設）**：
+  - 在「設定 → 模型 → 動態供應商市集（`ProviderModal`）」可一鍵掛載 **LM Studio**、**vLLM** 或任意 OpenAI / Anthropic 相容之本機端點。
+  - 系統自動識別 `localhost` / `127.0.0.1` 位址並**免除 API Key 驗證**。
+- **本機長期記憶 Embedding**：
+  - 長期記憶系統（`MemoryEmbeddingClient`）支援直接使用 **Ollama** 作為本機向量嵌入模型，搭配本地 SQLite（`~/.harni/harni.db`）儲存記憶與對話，確保推論與記憶檢索皆可於內網／離線環境完成。
+- **一鍵純本機隱私模式（Local-Only Mode）**：
+  - 於「設定 → 模型」開啟 **純本機隱私模式** 後，前端會鎖定所有雲端模型服務商選項，後端引擎則透過 `localOnlyGuard` 硬性攔截主對話推論、子代理人／Swarm、記憶 Embedding 與背景記憶反思對非本機端點（非 Ollama / LM Studio / vLLM / `localhost` / `127.0.0.1`）的任何請求並拋出 `LocalOnlyModeError`，確保程式碼與對話資料完全不離開本機。
+
+---
+
+## 模型配置與服務商認證
+
+### Google Antigravity（OAuth / 原生 ACP / 配額池監控）
+1. 前往「設定 → 模型」，服務商選擇 **Google Antigravity**。
+2. 透過 Google OAuth 完成授權登入，系統採用原生 **ACP 模式（`agy acp`）**，橋接 Harni 工具集、Mission Control 與子代理人調度。
+3. 設定面板與狀態列內建 **Antigravity 即時配額池監控（`AntigravityQuotaPool`）**，即時顯示各模型剩餘額度百分比與重置倒數。
+
+### Google Gemini API（AI Studio）
+1. 服務商選擇 **Gemini API**，輸入 Google AI Studio 核發之 API Key（`AIza...`）。
+2. 自動串接 `/v1beta/models` 探索最新可用模型（如 `gemini-2.5-pro`、`gemini-2.5-flash`、`gemini-2.5-flash-lite`），並可兼作長期記憶系統的背景反思模型。
+
+### Anthropic Claude 訂閱（Pro / Max）
+1. 服務商選擇 **Anthropic Claude**，點擊「**使用 Claude 登入**」開啟 `claude.ai` PKCE 授權頁。
+2. 授權後將顯示的 `code#state` 貼回輸入框即可使用訂閱額度；憑證以 AES-256-GCM 加密儲存並支援自動續期。
+
+### OpenAI 訂閱（Plus / Pro）
+1. 服務商選擇 **OpenAI GPT**，點擊「**使用 OpenAI 登入**」完成 ChatGPT 帳號授權（回呼本機 `localhost:1455`，請確保該埠未被占用），登入後即可使用訂閱額度內之 Codex 模型（若另存直接 API Key 則以 API Key 優先）。
+
+### 雲端與自訂供應商市集（`ProviderModal`）
+除了上述認證方式與本機模型外，亦內建 OpenRouter、OpenCode 等選項，並可於 `ProviderModal` 一鍵掛載 DeepSeek、Groq、xAI、Mistral 或自訂兼容端點。
+
+---
+
+## MCP 與客製化規則／技能
+
+### Model Context Protocol (MCP)
+- **雙傳輸協定支援**：同時支援本機 **stdio（JSON-RPC 2.0）** 與遠端 **Streamable HTTP MCP** 伺服器。
+- **完整 MCP OAuth 2.0 生命週期**：支援遠端受保護 MCP 伺服器的 OAuth 2.0 授權流程、Token 自動續期與手動撤銷，憑證同樣受 AES-256-GCM 加密保護。
+- **視覺化管理與熱重載**：內建 MCP 管理面板、精選市集（GitHub、PostgreSQL、Playwright、Codebase Memory 等）與設定熱重載（Hot-Reload）。
+
+### 客製化子代理人規則（`.harnirules/sub-agent.md`）
+在專案根目錄建立 `.harnirules/sub-agent.md`，即可定義專屬子代理人角色、模型分級（`fast` / `inherit` / `reasoning`）與允許工具集：
+
+```markdown
+# 階層式子代理人角色與模型配置 (Subagent Roles & Models)
+
+## researcher
+- **Model Tier**: `fast`
+- **Role**: 代碼庫深度檢索與架構探索員
+- **Allowed Tools**: `read_file`, `list_files`, `search_files`
+- **Instructions**: 專注於全專案搜索與架構依賴分析，嚴格禁止修改任何檔案。
+
+## coder
+- **Model Tier**: `inherit`
+- **Role**: 核心功能實作與重構工程師
+- **Allowed Tools**: `read_file`, `write_file`, `edit_file`, `list_files`, `search_files`, `run_command`
+- **Writable Paths**: `apps/web/**`, `packages/types/src/ui.ts`
+- **Readonly Paths**: `apps/web/package.json`, `*.lock`
+- **Instructions**: 嚴格遵循 TypeScript 嚴格模式與專案規範，優先使用 edit_file 進行精準修改。
+```
+
+### 客製化專業技能（`.agents/skills/<name>/SKILL.md`）
+Harni 內建 15+ 款常用 SOP 技能（如 `memory-bank`、`git-checkpoint-worktree`、`git-commit-from-memory`、`grill-me`、`code_review`），亦支援於 `.agents/skills/<skill-name>/SKILL.md`（或 `.skills/*.md`）自動載入自訂技能，並透過 `/` 斜線指令一鍵填入：
+
+```markdown
+---
+name: api-smoke-check
+description: 變更 API 路由後執行型別檢查與核心伺服器測試，確保介面契約相容。
+category: verification
+tools: run_command, read_file
+---
+
+# API Smoke Check
+
+1. 先執行 `pnpm typecheck` 確認前後端共用型別無誤。
+2. 執行 `pnpm test:server` 驗證受影響的路由與 WebSocket 事件。
+3. 若有錯誤，依據堆疊輸出定位檔案並修正後重測。
+```
+
+---
+
+## 快速開始 (Quick Start)
+
+### 1. 支援平台與環境需求
+- **執行型態支援**：
+  - **Web 版**：跨平台支援 **Windows / macOS / Linux**（建議使用現代瀏覽器）。
+  - **Electron 桌面版（`apps/desktop`）**：完整支援 **Windows (NSIS `.exe`)**、**macOS (`.dmg` / `.zip`, arm64 + x64)** 與 **Linux (`.AppImage` / `.deb`, x64)** 跨平台打包，並配備 GitHub Actions 三平台自動化建置與 Draft Release 工作流（`.github/workflows/release-desktop.yml`，自動產出 `SHA256SUMS.txt`）。
+- **系統需求**：
+  - **Node.js** >= 20.0.0
+  - **pnpm** >= 9.0.0（建議使用專案鎖定版本 `pnpm@12.18.0`）
+  - **C/C++ 建置工具**（供原生終端模組 `node-pty` 編譯使用）：
+    - **Windows**：Visual Studio Build Tools（勾選「使用 C++ 的桌面開發」）與 Python
+    - **Linux / macOS**：`gcc` / `g++` / `make`（或 Xcode Command Line Tools）與 `python3`
+
+### 2. 安裝與啟動
+```bash
+# 複製專案
+git clone https://github.com/jerrymds/Harni.git
+cd Harni
+
+# 複製環境變數設定（預設僅監聽 127.0.0.1 本機安全模式）
+cp .env.example .env
+
+# 安裝所有相依套件
+pnpm install
+
+# 啟動開發伺服器（後端 Port 3001 + 前端 Vite Port 3000）
+pnpm dev
+```
+
+開啟瀏覽器造訪 **`http://localhost:3000`** 即可開始使用。
+
+```bash
+# 建置全專案生產環境產物
+pnpm build
+
+# 打包 Electron 桌面應用程式（自動偵測當前作業系統，或指定目標平台）
+pnpm package:desktop
+pnpm package:desktop:win
+pnpm package:desktop:mac
+pnpm package:desktop:linux
+```
+
+### 3. 常用環境變數對照表
+
+所有 LLM API Key 與 OAuth Token 皆可於網頁「偏好設定」直接配置並加密存入 SQLite，無需寫入 `.env`。伺服端運作參數可透過 `.env` 調整：
+
+| 變數名稱 | 預設值 | 用途說明 |
+| :--- | :--- | :--- |
+| `HOST` | `127.0.0.1` | 伺服器監聽位址；設為 `0.0.0.0` 對外網或區網開放時，強制要求設定 `AUTH_TOKEN` |
+| `PORT` | `3001` | 後端 HTTP 與 WebSocket 監聽連接埠 |
+| `AUTH_TOKEN` | 未設定 | 遠端存取認證權杖；監聽非本機位址時為必填，防止未授權遠端指令執行 (RCE) |
+| `ALLOW_INSECURE_REMOTE_ACCESS` | `false` | 允許未設 `AUTH_TOKEN` 下開放遠端存取（**僅限隔離測試環境使用，正式環境切勿開啟**） |
+| `WORKSPACE_ROOT` | 當前執行目錄 | 指定 Agent 預設操作的工作區根目錄 |
+| `HARNI_ALLOWED_WORKSPACE_ROOTS` | 未設定 | 允許動態切換或存取的額外工作區根目錄白名單（以系統路徑分隔符分隔：Windows 為 `;`，macOS / Linux 為 `:`） |
+| `HARNI_DB_PATH` | `~/.harni/harni.db` | SQLite 資料庫檔案路徑（存放加密憑證、對話、長期記憶與 Swarm 狀態） |
+
+### 4. 常見故障排除 (Troubleshooting)
+
+- **`node-pty` 原生模組安裝或啟動失敗**：
+  - **Windows**：確認已安裝 Visual Studio Build Tools 的「使用 C++ 的桌面開發」工作負載與 Windows SDK，再於專案根目錄執行 `pnpm rebuild node-pty` 或重新執行 `pnpm install`。
+  - **Linux / macOS**：確認已安裝 `python3`、`make` 與 C++ 編譯器（Ubuntu/Debian 可安裝 `build-essential`；macOS 請執行 `xcode-select --install`）。
+- **Antigravity 原生 ACP 模式（`agy acp`）無法啟動或逾時**：
+  - 確認本機已安裝 Antigravity CLI 且 `agy` 指令位於系統 `PATH` 環境變數中（可先於終端機執行 `agy --version` 驗證）。
+  - 確認已完成 Google OAuth 授權；若中途強制中止或子程序殘留，Harni 內建 `start(signal)` 取消機制與 Windows `taskkill` 清理與會話池自動回收，可於對話停止後重新發起任務。
+
+---
+
+## 安全性須知與縱深防禦
+
+> [!CAUTION]
+> Harni 具備終端指令執行（PTY）與工作區檔案讀寫能力：
+> - **預設本機隔離**：伺服端預設僅監聽 `127.0.0.1`。
+> - **遠端存取強制保護**：若設定 `HOST=0.0.0.0`，系統將強制要求設定強密碼 `AUTH_TOKEN`，未配置將拒絕啟動（除非明確覆寫測試旗標）。
+> - 完整安全通報政策請參閱 [SECURITY.md](SECURITY.md)。
+
+**已實作的縱深防禦機制**：
+- **加密保險箱與交易原子性**：所有 API Key、OAuth Token 與 MCP OAuth 憑證均透過 PBKDF2/Scrypt 與 **AES-256-GCM** 加密存入本地 SQLite（`~/.harni/harni.db`），並以 `runInTransaction` 確保寫入原子性。
+- **SSRF 與 WebSocket 連線防護**：內建雲端 Metadata（`169.254.169.254` 等）與 Link-local 位址之 **SSRF 防護**、**WebSocket Origin 白名單驗證**，以及 **Timing-safe Token 比對**（防範時序側信道攻擊）。
+- **DoS / OOM 串流防護**：HTTP 請求即時計數串流大小，超過 10MB 硬上限立即熔斷並回傳 `413 Payload Too Large`。
+- **路徑與工作區邊界防護**：透過 `pathSecurity.ts` 防範懸空符號連結（Dangling Symlink）與目錄穿越、`workspaceSecurity.ts` 驗證工作區白名單、前端 `safeUrlTransform` / `redactUrlToken` 遮罩敏感權杖，以及 Electron `openExternal` 安全協定白名單。
+- **秘密檔案防護與輸出憑證脫敏（`SecretGuard`）**：內建 `SecretGuard` 預設阻擋 `read_file` / `write_file` / `edit_file` 存取 `.env`、`.env.*`（`.env.example` / `.env.sample` / `.env.template` / `.env.dist` 範本除外）、金鑰與憑證檔（`*.pem`、`*.key`、`id_rsa`、`secrets.json`、`credentials.json`、`service-account*.json`、`.npmrc` 等），並於 `list_files` 與 `search_files` 統一套用 `.harniignore`（支援 `!pattern` 否定放行）與 `.gitignore` 過濾；同時透過 `redactSecrets()` 於 `run_command` 與 `ToolGuardPlugin` 自動遮罩工具輸出中的高風險憑證（API Key、Token、Bearer、PEM 私鑰區塊、含密碼 DB 連線字串與敏感環境變數）。
+- **逐任務／逐代理人檔案範圍護欄（`FileScopeGuard`）**：支援 `writablePaths` / `readonlyPaths` 雙層範圍限制（`ToolGuardPlugin` 事前攔截 + System Prompt 注入 + 結束／合併前自動偵測並還原包括 `run_command` 在內的越界變更，並保留啟動前既有之 baseline dirty 檔案）。
+- **Worktree 邊界說明（誠實揭露）**：建立隔離 Git Worktree 時會複製已忽略的 `.env` 以便專案測試直接運行，但 LLM 工具（`read_file` / `write_file` / `edit_file` / `list_files` / `search_files`）無法讀取、修改或列舉該檔案，且工具輸出均經 `redactSecrets()` 脫敏防護。
 
 ---
 
 ## 系統架構 (Monorepo)
 
-專案採用 **pnpm Monorepo** 全 TypeScript 嚴格模式架構：
+專案採用 **pnpm Monorepo** 與 TypeScript 嚴格模式：
 
 ```
 harni/
 ├── packages/
-│   ├── types/               # 前後端共用 TypeScript 型別合約、WebSocket 事件、Swarm/Memory/Schedule/Plugin/Quota 型別
-│   └── agent-core/          # 獨立 Coding Agent 核心引擎 (狀態機, Subagents, Swarm 2.0, Memory, Scheduler, Plugins, Harness, Experience, ACP Bridge, AutoTest, Linter, Git, MCP)
+│   ├── types/               # 前後端共用 TypeScript 型別合約（WebSocket/Swarm/Memory/Verification/FileScope/Worktree/Quota/i18n）與共用 localOnly 守衛
+│   └── agent-core/          # 獨立 Coding Agent 核心引擎 (狀態機, Subagents, Swarm 2.0, Memory, Scheduler, Plugins, Harness, ACP Bridge, VerificationRunner, SecretGuard, FileScopeGuard, LocalOnlyGuard, Git/PR, MCP)
 └── apps/
-    ├── server/              # Node.js HTTP (DoS防護) + WebSocket + PTY 終端 + SQLite 加密保險箱/記憶庫/Swarm持久化 + 配額與分支路由
-    ├── web/                 # React 19 + Vite + TailwindCSS + Monaco (多語言高亮) + Xterm.js + Mission Control + TurnAnchorRail + MemoryManager + 浮動文件抽屜
-    └── desktop/             # Electron 37 桌面端整合應用 (共用 ~/.harni/harni.db 與安全協定白名單)
+    ├── server/              # Node.js HTTP (DoS/SSRF防護) + WebSocket + PTY 終端 + SQLite 加密保險箱/記憶庫/Swarm持久化 + 模組化路由
+    ├── web/                 # React 19 + Vite + TailwindCSS + Monaco + Xterm.js + Mission Control + Diff Review + MemoryManager
+    └── desktop/             # Electron 37 跨平台桌面殼層 (支援 Windows NSIS / macOS dmg+zip / Linux AppImage+deb 打包、共用 ~/.harni/harni.db 與安全協定白名單)
 ```
 
 ```mermaid
@@ -112,51 +265,41 @@ graph TD
         UI_Chat["Chat & Thinking Panel<br/>(思維鏈、TurnAnchorRail、BranchDropdown)"]
         UI_MC["OrchestratorPanel (Mission Control)<br/>(跨對話調度、Swarm 2.0 檢視與操作)"]
         UI_Drawer["DocumentViewerDrawer (浮動文件抽屜)<br/>(Markdown 預覽、file:// 行號直開)"]
-        UI_Question["Question Card<br/>(互動決策提問與選項反饋)"]
-        UI_RateLimit["RateLimit & AntigravityQuotaPool<br/>(429 診斷與即時配額池監控)"]
-        UI_Subagent["Subagent Panel<br/>(多代理人結構化報告與即時監控)"]
-        UI_Editor["Monaco Editor & Diff<br/>(多語言高亮與差異比對)"]
-        UI_Tree["File Explorer<br/>(專案目錄樹與即時診斷)"]
-        UI_Term["Xterm.js Terminal<br/>(即時指令輸出)"]
-        UI_MCP["MCP, ProviderModal & MemoryManager<br/>(工具伺服器、動態供應商與長期記憶管理)"]
+        UI_Question["Question Card & RateLimit<br/>(互動決策提問、429 診斷與配額池)"]
+        UI_Editor["Monaco Editor & Diff Review<br/>(多語言高亮、統一驗證、Worktree 合併/PR 與單檔還原)"]
+        UI_Tree["File Explorer & Xterm.js<br/>(專案目錄樹、即時診斷與終端)"]
+        UI_MCP["MCP, ProviderModal & MemoryManager<br/>(工具伺服器、本地/雲端供應商與長期記憶)"]
     end
 
     subgraph Server["Backend Server (apps/server)"]
-        WS_Gateway["WebSocket Gateway<br/>(多會話路由、提問推播、事件排程)"]
-        Router_Mod["Modular Routers & DoS Guard<br/>(Auth, DB, MCP, Models, Plugins, Swarm, Memories, Branches, Quota)"]
+        WS_Gateway["WebSocket Gateway<br/>(Origin 白名單、多會話路由、事件排程)"]
+        Router_Mod["Modular Routers & Security Guard<br/>(10MB DoS 防護、SSRF 防護、Timing-safe Auth)"]
         DB_Service["SQLite Encrypted Vault & Store<br/>(AES-256-GCM 憑證、Swarm 持久化、runInTransaction)"]
         FS_Service["Workspace FS & Security<br/>(檔案讀寫、workspaceSecurity 白名單)"]
-        PTY_Service["Terminal PTY Service<br/>(跨平台偽終端行程)"]
+        PTY_Service["Terminal PTY Service<br/>(node-pty 偽終端行程)"]
     end
 
     subgraph AgentCore["Agent Core Engine (packages/agent-core)"]
         Session_Tasks["Multi-Session Task Manager<br/>(對話隔離與背景並行排程)"]
         State_Machine["Task State Machine<br/>(code/ask 雙模式、思考、工具調用、自癒閉環)"]
         Plugin_Mgr["WorkflowPluginManager<br/>(ToolGuard 等 7 大生命週期插件)"]
-        Subagent_Mgr["Subagent Orchestrator<br/>(Researcher, Coder, Reviewer, Fork, Worktree)"]
+        Subagent_Mgr["Subagent Orchestrator<br/>(Strict Orchestration、modelTierMap、Fork、Worktree)"]
         Swarm_Sched["Scheduler, SwarmBoard & StallMonitor<br/>(Cron/Timer、多頻道看板、swarm_wait、停滯偵測)"]
-        Memory_Sys["Long-Term Memory System<br/>(SqliteMemoryStore FTS5, RRF 混合檢索, Reflector, Promoter)"]
+        Memory_Sys["Long-Term Memory System<br/>(SQLite FTS5、RRF 混合檢索、Ollama Embedding、Reflector)"]
         Harness_Exp["Harness & ExperienceManager<br/>(動態意圖裁剪、經驗提煉、ContrastiveProbe)"]
         ACP_Bridge["HarniAcpMcpBridge & AgyAcpSessionPool<br/>(Antigravity ACP MCP 橋接與會話池回收)"]
-        Auto_Tester["Auto Test Runner<br/>(技術棧探測、堆疊擷取、自癒閉環)"]
-        Syntax_Linter["Syntax & Linter Service<br/>(TS AST 極速解析、JSON、ESLint)"]
-        Git_Checkpoint["Git Checkpoint Service<br/>(影子快照、Worktree 隔離複製、自動合併)"]
-        MCP_Client["MCP Client / Manager<br/>(JSON-RPC 2.0 stdio 協定)"]
-        Rate_Limiter["Rate Limit Parser<br/>(TPM/RPM/429 診斷與等待時間計算)"]
-        Context_Mgr["Context Window Manager<br/>(5 層提示詞、Token 防爆截斷)"]
-        Tool_Runner["Tool Registry<br/>(write_file / edit_file / memory_* / swarm_wait)"]
-        LLM_Adapter["Multi-Provider Adapters<br/>(Antigravity ACP/Direct, Claude, OpenAI, Custom)"]
+        Auto_Tester["Unified Verification & Syntax Linter<br/>(typecheck/lint/build/test 管線、TS AST / ESLint)"]
+        Git_Checkpoint["Git Checkpoint Service<br/>(影子快照、Worktree 隔離複製、自動合併與一鍵 PR)"]
+        MCP_Client["MCP Client / Manager<br/>(stdio / Streamable HTTP + OAuth 2.0)"]
+        LLM_Adapter["Multi-Provider Adapters & Local-Only Guard<br/>(Antigravity ACP, Gemini, Claude, OpenAI, Ollama/LM Studio/vLLM)"]
     end
 
     UI_Chat <-->|WebSocket| WS_Gateway
     UI_MC <-->|WebSocket| WS_Gateway
     UI_Drawer <-->|WebSocket| WS_Gateway
     UI_Question <-->|WebSocket| WS_Gateway
-    UI_RateLimit <-->|WebSocket| WS_Gateway
-    UI_Subagent <-->|WebSocket| WS_Gateway
     UI_Editor <-->|WebSocket| WS_Gateway
     UI_Tree <-->|WebSocket| WS_Gateway
-    UI_Term <-->|WebSocket| WS_Gateway
     UI_MCP <-->|REST API| Router_Mod
 
     WS_Gateway <--> Session_Tasks
@@ -172,136 +315,48 @@ graph TD
     State_Machine --> Harness_Exp
     State_Machine --> ACP_Bridge
     State_Machine --> Auto_Tester
-    State_Machine --> Syntax_Linter
     State_Machine --> Git_Checkpoint
     State_Machine --> MCP_Client
-    State_Machine --> Rate_Limiter
-    State_Machine --> Context_Mgr
-    State_Machine --> Tool_Runner
     State_Machine --> LLM_Adapter
 ```
 
----
+### 套件結構說明
 
-## 快速開始 (Quick Start)
+<details>
+<summary><strong>展開查看 Monorepo 各套件模組職責對照表</strong></summary>
 
-### 1. 環境需求
-- **Node.js** >= 20.0.0
-- **pnpm** >= 9.0.0（推薦使用專案鎖定之 `pnpm@12.18.0`）
-- **C/C++ 建置工具**（供原生終端模組 `node-pty` 編譯使用）：
-  - **Windows**：Visual Studio Build Tools (包含 C++ 套件) 或 Python
-  - **Linux / macOS**：`gcc` / `g++` / `make` / `python3`
+| 套件路徑 | 說明 |
+| :--- | :--- |
+| **`packages/types`** (`@harni/types`) | 前後端共用 TypeScript 型別合約、WebSocket 事件協定（`ServerToClientEvents`, `ClientToServerEvents`）、Subagent、Swarm 2.0、Memory、Schedule、WorkflowPlugin、VerificationReport、FileScopePolicy、WorktreeTarget / PR、AntigravityQuota、Diagnostics、QuestionPrompt、RateLimitInfo、AutoTest、多語系型別（`AppLocale`, `i18n.ts`）與零依賴本機端點守衛（`localOnly.ts`） |
+| **`packages/agent-core`** (`@harni/agent-core`) | 獨立 Coding Agent 核心引擎：任務狀態機（`engine.ts`）、5 層系統提示詞組裝（`prompts/`）、7 大生命週期插件（`plugins/`）、階層式子代理人與嚴格編排（`subagents/`）、長期記憶與 Ollama Embedding 混合檢索（`memory/`）、動態裁剪與對比探測（`harness/`）、排程與 Swarm 2.0（`scheduler/`, `swarm/`）、stdio / Streamable HTTP + OAuth 2.0 MCP（`mcp/`）、ACP 橋接與本地／雲端服務商適配器（`providers/`）、統一四階段驗證管線 `VerificationRunner` 與 TS AST / ESLint 診斷（`testing/`, `diagnostics/`）、Git 影子快照、Worktree 與一鍵 PR（`git/`）、標準工具集（`tools/`）及 `SecretGuard` / `FileScopeGuard` / `LocalOnlyGuard` / 限流安全模組（`utils/`） |
+| **`apps/server`** (`@harni/server`) | Node.js HTTP + WebSocket + `node-pty` 伺服器、SQLite AES-256-GCM 加密保險箱與 Swarm 持久化 4 表（`runInTransaction`）、全端 i18n 協商（`i18n/`）、`workspaceSecurity.ts` 工作區白名單、SSRF 與 WebSocket Origin 防護、Timing-safe Token 比對、10MB 串流 DoS 防護、`AntigravityQuotaService`、`ModelService`（含 Ollama / Gemini 動態探索）、`/api/verification/*` 與 `/api/worktrees*`（含 `create-pr`）交付路由，以及 `POST /api/db/settings` 之 `local_only_mode` / `base_url_*` 反思端點即時熱同步 |
+| **`apps/web`** (`@harni/web`) | React 19 + Vite + TailwindCSS 網頁端 IDE，整合 Monaco Editor / Diff、Xterm.js、零依賴 `useI18n`、Mission Control / Swarm 2.0（`OrchestratorPanel`, `OrchestratorInspector`）、`DiffReviewPanel`、`CommandPalette`、`MermaidBlock`、`CheckpointTimelineDropdown`、`TurnAnchorRail`、`DocumentViewerDrawer`、`MemoryManager`、`ProviderModal`、`AntigravityQuotaPool`、`SubagentPanel`、`QuestionCard`、`RateLimitCard` 與 MCP 管理面板 |
+| **`apps/desktop`** (`@harni/desktop`) | Electron 37 跨平台桌面應用程式殼層，透過 `scripts/package-desktop.mjs` 與 `apps/desktop/scripts/dist.mjs` 支援打包 **Windows (NSIS `.exe`)**、**macOS (`.dmg` / `.zip`, arm64 + x64)** 與 **Linux (`.AppImage` / `.deb`, x64)**，並整合 `.github/workflows/release-desktop.yml` 自動建置與 Draft Release 流程；與 Web/Server 共用本地 SQLite 資料庫（`~/.harni/harni.db`），提供 `resolveDesktopLocale` 啟動錯誤多語系對話框與 `openExternal` 協定白名單 |
 
-### 2. 安裝與設定
-```bash
-# 複製專案
-git clone https://github.com/jerrymds/Harni.git
-cd Harni
-
-# 複製環境變數設定（可選，預設已配置為本機安全模式）
-cp .env.example .env
-
-# 安裝所有相依套件
-pnpm install
-```
-
-### 3. 啟動開發伺服器
-一鍵啟動後端伺服器 (Port 3001) 與前端 Web 介面 (Port 3000)：
-```bash
-pnpm dev
-```
-
-開啟瀏覽器造訪 **`http://localhost:3000`**，即可開始體驗專屬 Coding Agent IDE！
-
-> [!TIP]
-> **生產環境建置與桌面版打包 (Production Build & Desktop Packaging)**：
-> ```bash
-> # 建置所有套件與前後端生產環境產物
-> pnpm build
->
-> # 一鍵打包 Electron 跨平台桌面應用程式 (apps/desktop)
-> pnpm package:desktop
-> ```
-
----
-
-## 安全性須知 (Security Notice)
-
-> [!CAUTION]
-> Harni 具備終端指令執行 (PTY) 與本機檔案系統讀寫權限。
-> - **本機隔離**：預設僅監聽 `127.0.0.1`，僅供本機開發者存取。
-> - **公開網路防護**：若需對區域網路或公網開放（`HOST=0.0.0.0`），**系統強制要求在 `.env` 中設定強密碼 `AUTH_TOKEN`**，以嚴格防止未授權的遠端代碼執行 (RCE)。
-> - 完整安全政策請參閱 [SECURITY.md](SECURITY.md)。
-
----
-
-## 模型配置與服務商認證
-
-### 使用 Google Antigravity (OAuth / 原生 ACP 執行模式 / 配額池監控)
-1. 設定 -> 模型，服務商選擇 **Google Antigravity**。
-2. 支援透過 Google OAuth 官方帳號授權登入，並統一採用 **ACP 模式 (`agy acp`)**：
-   - 透過本機 Antigravity CLI 搭配內建 `HarniAcpMcpBridge`（In-Process Streamable HTTP MCP Bridge），以原生 ACP / MCP Tool Schema 橋接 Harni 工具集、Mission Control 與子代理人調度，並結合 `agy` 原生工具執行與互動審批。
-   - 在 **Ask 唯讀模式**、**Strict Orchestration** 或**唯讀子代理人**情境下，Harni 會強制啟用 ACP 互動權限審批並自動拒絕寫入／執行類原生工具，確保唯讀護欄生效。
-3. **即時配額池監控 (`AntigravityQuotaPool`)**：設定面板與狀態列即時顯示各模型群組的剩餘配額百分比與重置時間倒數。
-
-### 使用 Google Gemini API (AI Studio)
-1. 設定 -> 模型，服務商選擇 **Gemini API**（位於 Google Antigravity 正下方）。
-2. 輸入 Google AI Studio 核發之 Gemini API Key（`AIza...`，亦可透過環境變數 `GEMINI_API_KEY` 提供）。
-3. 系統會透過 Google `/v1beta/models` 自動探索最新可用模型並與官方清單合併（支援 `gemini-2.5-flash`、`gemini-2.5-pro`、`gemini-2.5-flash-lite`、`gemini-2.0-flash` 等），透過 Google 官方 OpenAI 相容端點直連，同時支援多模態附件與背景記憶反思。
-
-### 使用 Claude 訂閱登入 (Pro / Max)
-1. 設定 -> 模型，服務商選擇 **Anthropic Claude**。
-2. 點擊「**使用 Claude 登入**」，新分頁開啟 `claude.ai` 授權頁。
-3. 同意授權後 claude.ai 會顯示一段 `code#state` 授權碼，**複製整段**貼回設定頁的輸入框，按「完成登入」。
-4. `sk-ant-oat…` 權杖以 **AES-256-GCM 加密存入本地 SQLite**（`anthropic-oauth` 槽），到期自動續期。模型清單切換為訂閱可用的 Claude 系列。
-
-### 使用 OpenAI 訂閱登入 (Plus / Pro)
-1. 設定 -> 模型，服務商選擇 **OpenAI GPT**。
-2. 點擊「**使用 OpenAI 登入**」，在 OpenAI 官方頁面完成 ChatGPT 帳號授權。
-3. 授權頁會回到本機 `localhost:1455` 完成 PKCE 登入；請確保該連接埠未被占用。
-4. 登入後會切換為訂閱可用的 Codex 模型。若另行儲存 OpenAI API Key，直接 API Key 優先。
-
-### 使用其他 Provider 與動態供應商市集 (`ProviderModal`)
-在設定頁面可選擇內建服務商（如 Gemini API、Anthropic Claude、OpenAI GPT、OpenRouter、OpenCode、Ollama 等），或透過 **動態供應商市集 (`ProviderModal`)** 一鍵掛載 DeepSeek、Groq、xAI、Mistral 或任意 OpenAI / Anthropic 相容的自訂網關（輸入自訂名稱、API Key、Base URL 與模型清單即可動態啟用）。
+</details>
 
 ---
 
 ## 執行自動化測試
 
-專案使用 **Vitest** 構建完整的多層級測試體系：
+專案使用 **Vitest** 建構多層級測試與靜態驗證體系：
 
 ```bash
 # 執行全專案自動化測試
 pnpm test
 
-# 單獨測試 Agent Core 引擎 (包含狀態機、多代理人編排、Swarm、排程、Plugins、自癒測試、語法 Linter、MCP、Git 快照等)
+# 分別測試核心引擎 / 後端伺服器 / 前端元件
 pnpm test:core
-
-# 單獨測試後端伺服器 (包含 WebSocket 協定、多對話隔離、SQLite、PTY、DoS 串流防護等)
 pnpm test:server
-
-# 單獨測試前端 React 元件與 Zustand Store (包含 OrchestratorPanel、DocumentViewerDrawer、QuestionCard、RateLimitCard、SubagentPanel 等)
 pnpm test:web
 
 # 產出全專案測試覆蓋率報告
 pnpm test:coverage
 
-# 型別檢查與程式碼風格驗證
+# 全專案 TypeScript 型別檢查與 ESLint 驗證
 pnpm typecheck
 pnpm lint
 ```
-
----
-
-## 套件結構說明
-
-| 套件路徑 | 說明 |
-| :--- | :--- |
-| **`packages/types`** (`@harni/types`) | 前後端共用 TypeScript 型別合約、WebSocket 事件協定 (`ServerToClientEvents`, `ClientToServerEvents`)、Subagent、Swarm 2.0（多頻道/計畫/持久化/Worktree）、Memory、Schedule、WorkflowPlugin、AntigravityQuota、Diagnostics、QuestionPrompt、RateLimitInfo、AutoTest 與多語系型別/解析工具 (`AppLocale`, `i18n.ts`) |
-| **`packages/agent-core`** (`@harni/agent-core`) | 獨立 Coding Agent 核心引擎：<br/>• `engine.ts`：多對話任務狀態機、`code`/`ask` 雙模式、自癒閉環與提問掛起<br/>• `prompts/`：`SystemPromptBuilder` 5 層提示詞組裝與動態回覆語系注入<br/>• `plugins/`：`WorkflowPluginManager` 與 `ToolGuardPlugin` 等 7 大內建生命週期插件<br/>• `subagents/`：階層式多代理人管理器、Context Fork 與生命週期調度<br/>• `memory/`：企業級長期記憶系統（`SqliteMemoryStore` FTS5 + CJK Bigram、`MemoryEmbeddingClient` RRF 混合檢索、`MemoryReflector`、`MemoryCompactionFlusher`、`EpisodicRecallService`、`MemoryStalenessChecker`、`MemoryPromoter`）<br/>• `harness/`：`DynamicSubagentHarness` 動態意圖裁剪、`ExperienceManager` 自適應經驗學習與 `ContrastiveProbeRunner` 對比式探測<br/>• `scheduler/` & `swarm/`：`SchedulerService` 反應式 Cron/Timer 排程、`SwarmBoardService`（多頻道/計畫/模型熱切換/持久化）與 `SwarmStallMonitor` 停滯監控<br/>• `mcp/`：JSON-RPC 2.0 stdio MCP Client 與 Manager<br/>• `providers/`：`HarniAcpMcpBridge`、`AgyAcpSession` / `AgyAcpSessionPool`（含 `start(signal)`、Windows `taskkill` 防護與 `reapTimer` 回收）與多服務商適配器<br/>• `testing/`：`AutoTestRunner` 跨技術棧測試探測與堆疊擷取<br/>• `diagnostics/`：`SyntaxLinterService` TypeScript AST 極速語法與 Linter 解析<br/>• `git/`：`GitCheckpointService` 影子快照、`copyWorkingTreeState` Worktree 隔離複製、自動合併與生命週期修剪<br/>• `tools/`：標準化內建工具集（`read_file`, `write_file`, `edit_file`, `list_files`, `search_files`, `run_command`, `ask_question`, `invoke_subagent`, `swarm`, `swarm_wait`, `schedule`, `contrastive_probe`, `memory_search`, `memory_save`, `memory_forget` 等）<br/>• `utils/`：`pathSecurity.ts` 懸空符號連結防禦與 `rateLimit.ts` TPM/RPM 頻率限制智慧解析器 |
-| **`apps/server`** (`@harni/server`) | Node.js HTTP + WebSocket + `node-pty` 伺服器、SQLite AES-256-GCM 加密保險箱與 Swarm 持久化 4 表（支援 `runInTransaction` 交易原子性與對話釘選欄位遷移）、`i18n/`（`resolveRequestLocale` 與 REST/WS/OAuth 認證頁多語系）、`workspaceSecurity.ts` 工作區白名單防護、`AntigravityQuotaService` 配額監控、`ModelService`（含 Gemini API 動態探索）、模組化 Router（含 `/api/workspace/files`, `/api/git/changes`, `/api/git/file-diff`, `/api/git/revert-file`, `/api/git/branches`, `/api/plugins`, `/api/swarm/:sessionId*`, `/api/memories*` 等）與 DoS 串流防護 |
-| **`apps/web`** (`@harni/web`) | React 19 + Vite + TailwindCSS 網頁端 IDE，整合 Monaco 編輯器（`getMonacoLanguage` 多語言高亮）、Diff Viewer、Xterm.js、`i18n/`（零依賴 `useI18n` 多語系即時切換 `en` / `zh-TW` / `zh-CN`）、`DiffReviewPanel`（變更總覽與單檔還原）、`CommandPalette`（`Ctrl/Cmd+K` 全域指令面板）、`MermaidBlock`（安全 Mermaid 圖表即時渲染）、`CheckpointTimelineDropdown`（快照時間軸）、`TurnAnchorRail`（對話回合錨點導航列）、Follow-up 訊息佇列、系統桌面通知與提示音、`OrchestratorPanel` & `OrchestratorInspector` (Mission Control / Swarm 2.0)、`MemoryManager`、`DocumentViewerDrawer` (浮動文件檢視器)、`BranchDropdown`、`AntigravityQuotaPool`、`ProviderModal`、`SubagentPanel`、`QuestionCard`、`RateLimitCard` 與 MCP 管理面板 |
-| **`apps/desktop`** (`@harni/desktop`) | Electron 37 跨平台桌面應用程式殼層，支援 `pnpm package:desktop` 一鍵打包、與 Web/Server 共用本地 SQLite 資料庫 (`~/.harni/harni.db`)、`resolveDesktopLocale` 啟動錯誤多語系對話框及 `openExternal` 安全協定白名單防護 |
 
 ---
 

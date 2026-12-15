@@ -274,6 +274,7 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
   isDocumentViewerOpen: false,
   documentViewerWidth: 50,
   isDiffReviewOpen: false,
+  diffReviewTargetPath: null,
   isCommandPaletteOpen: false,
   skills: [],
   isLoadingSkills: false,
@@ -1488,7 +1489,22 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
   },
 
   setDiffReviewOpen: (open) => {
-    set({ isDiffReviewOpen: open });
+    set(
+      open
+        ? { isDiffReviewOpen: true }
+        : { isDiffReviewOpen: false, diffReviewTargetPath: null },
+    );
+  },
+
+  setDiffReviewTargetPath: (path) => {
+    set({ diffReviewTargetPath: path });
+  },
+
+  openDiffReviewForTarget: (worktreePath) => {
+    set({
+      diffReviewTargetPath: worktreePath ?? null,
+      isDiffReviewOpen: true,
+    });
   },
 
   setCommandPaletteOpen: (open) => {

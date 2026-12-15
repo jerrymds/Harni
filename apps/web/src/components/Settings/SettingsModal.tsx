@@ -42,6 +42,7 @@ import { LOCALE_OPTIONS, type AppLocale } from '../../i18n/index.js';
 import { useI18n } from '../../i18n/useI18n.js';
 import type { TranslationKey, TranslationParams } from '../../i18n/types.js';
 import { useAgentStore, useShallow } from '../../store/useAgentStore.js';
+import { isLocalProviderConfig, isLocalUrl } from '../../utils/localOnly.js';
 import { formatTokenCount, resolveModelContextWindow } from '../../utils/modelContext.js';
 import {
   getNotificationPermission,
@@ -117,6 +118,8 @@ export const SettingsModal: React.FC = () => {
     setSubagentModelTierMap,
     strictOrchestration,
     setStrictOrchestration,
+    localOnlyMode,
+    setLocalOnlyMode,
     theme,
     setTheme,
     fontSize,
@@ -207,6 +210,8 @@ export const SettingsModal: React.FC = () => {
       setSubagentModelTierMap: s.setSubagentModelTierMap,
       strictOrchestration: s.strictOrchestration,
       setStrictOrchestration: s.setStrictOrchestration,
+      localOnlyMode: s.localOnlyMode,
+      setLocalOnlyMode: s.setLocalOnlyMode,
       checkpoints: s.checkpoints,
       rollbackCheckpoint: s.rollbackCheckpoint,
       isRevertingCheckpoint: s.isRevertingCheckpoint,
@@ -497,6 +502,31 @@ export const SettingsModal: React.FC = () => {
     }
   };
 
+  const handleToggleLocalOnlyMode = () => {
+    const prevProvider = selectedProvider;
+    const next = !localOnlyMode;
+    setLocalOnlyMode(next);
+    const latestState = useAgentStore.getState();
+    if (latestState.selectedProvider !== prevProvider) {
+      const newProvider = latestState.selectedProvider;
+      const targetConfig = getProviderConfig(
+        newProvider,
+        latestState.customProviders,
+        providerNameInput || customProviderName,
+      );
+      const targetBaseUrl = latestState.providerBaseUrls[newProvider] || '';
+      setBaseUrlInput(targetBaseUrl);
+      setApiKeyInput(latestState.credentials[newProvider]?.maskedKey || '');
+      const nextModel = latestState.selectedModel || targetConfig.defaultModel || '';
+      setCustomModelInput(nextModel);
+      const existingCtx = nextModel ? latestState.modelContextWindows[nextModel] : undefined;
+      setContextInput(existingCtx ? String(existingCtx) : '');
+      const nextTierMap = (latestState.subagentModelTierMaps || {})[newProvider] || {};
+      setTierFastInput(nextTierMap.fast || '');
+      setTierReasoningInput(nextTierMap.reasoning || '');
+    }
+  };
+
   // Live preview handlers for appearance
   const handleLiveThemeChange = (newTheme: string) => {
     setThemeInput(newTheme);
@@ -685,7 +715,91 @@ ${t('settings.skills.templateStep3')}
         <div className="max-h-[70vh] overflow-y-auto p-6 space-y-6 text-xs text-ag-textSecondary bg-ag-panel">
           {/* ================= TAB 1: MODELS (MASTER-DETAIL) ================= */}
           {activeTab === 'models' && (
-            <div className="flex flex-col md:flex-row gap-5 animate-in fade-in duration-150">
+            <div className="space-y-4 animate-in fade-in duration-150">
+              {/* Local-Only Privacy Mode Card */}
+              <div
+                className={`rounded-2xl border p-4 shadow-soft transition-colors ${
+                  localOnlyMode
+                    ? 'border-emerald-300 bg-gradient-to-r from-emerald-50/90 via-teal-50/70 to-slate-50/60'
+                    : 'border-ag-border bg-ag-sidebar/40'
+                }`}
+              >
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                  <div className="flex items-start space-x-3">
+                    <div
+                      className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border shadow-soft ${
+                        localOnlyMode
+                          ? 'border-emerald-300 bg-emerald-100 text-emerald-700'
+                          : 'border-ag-border bg-white text-slate-600'
+                      }`}
+                    >
+                      {localOnlyMode ? <Lock className="h-4 w-4" /> : <Shield className="h-4 w-4" />}
+                    </div>
+                    <div className="space-y-1.5">
+                      <div className="flex items-center flex-wrap gap-2">
+                        <span className="font-semibold text-slate-900 text-xs">
+                          {t('settings.models.localOnly.title')}
+                        </span>
+                        {localOnlyMode && (
+                          <span className="inline-flex items-center space-x-1 rounded-full bg-emerald-100 border border-emerald-300 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
+                            <ShieldCheck className="h-3 w-3" />
+                            <span>{t('settings.models.localOnly.activeBadge')}</span>
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-600 leading-relaxed">
+                        {t('settings.models.localOnly.desc')}
+                      </p>
+                      <div className="flex flex-wrap gap-1.5 pt-0.5">
+                        {[
+                          t('settings.models.localOnly.scopePrimary'),
+                          t('settings.models.localOnly.scopeSubagent'),
+                          t('settings.models.localOnly.scopeEmbedding'),
+                          t('settings.models.localOnly.scopeReflection'),
+                        ].map((scopeLabel) => (
+                          <span
+                            key={scopeLabel}
+                            className={`inline-flex items-center space-x-1 rounded-lg border px-2 py-0.5 text-[10px] font-medium ${
+                              localOnlyMode
+                                ? 'border-emerald-200 bg-white/80 text-emerald-800'
+                                : 'border-ag-border bg-white text-slate-600'
+                            }`}
+                          >
+                            <Check className={`h-2.5 w-2.5 ${localOnlyMode ? 'text-emerald-600' : 'text-slate-400'}`} />
+                            <span>{scopeLabel}</span>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={Boolean(localOnlyMode)}
+                    aria-label={t('settings.models.localOnly.toggleAria')}
+                    onClick={handleToggleLocalOnlyMode}
+                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus:outline-none ${
+                      localOnlyMode ? 'bg-emerald-600' : 'bg-slate-300'
+                    }`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ease-in-out ${
+                        localOnlyMode ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {localOnlyMode && (
+                  <div className="mt-3 flex items-center space-x-2 rounded-xl border border-emerald-200 bg-white/80 px-3 py-2 text-[11px] font-medium text-emerald-900">
+                    <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                    <span>{t('settings.models.localOnly.activeBanner')}</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-col md:flex-row gap-5">
               {/* LEFT SIDEBAR: Provider List & Add/Marketplace Action */}
               <div className="w-full md:w-64 shrink-0 flex flex-col space-y-3 border-b md:border-b-0 md:border-r border-ag-border pb-4 md:pb-0 md:pr-4">
                 <div className="flex items-center justify-between">
@@ -724,15 +838,31 @@ ${t('settings.skills.templateStep3')}
                   {filteredProviders.map((p) => {
                     const isSelected = selectedProvider === p.id;
                     const configured = isProviderConfigured(p.id);
+                    const pBaseUrl =
+                      providerBaseUrls[p.id] || (!p.isBuiltin ? p.defaultBaseUrl : undefined);
+                    const isLockedByLocalOnly =
+                      Boolean(localOnlyMode) && !isLocalProviderConfig(p.id, pBaseUrl);
                     return (
                       <button
                         key={p.id}
                         type="button"
-                        onClick={() => handleProviderChange(p.id as LLMProviderType)}
-                        className={`w-full flex items-center justify-between rounded-2xl border px-3 py-2.5 text-left transition-all cursor-pointer group ${
-                          isSelected
-                            ? 'border-ag-blue bg-blue-50/90 text-blue-950 shadow-soft'
-                            : 'border-ag-border bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50/70'
+                        disabled={isLockedByLocalOnly}
+                        title={
+                          isLockedByLocalOnly
+                            ? t('settings.models.localOnly.lockedProviderTitle')
+                            : undefined
+                        }
+                        onClick={() => {
+                          if (!isLockedByLocalOnly) {
+                            handleProviderChange(p.id as LLMProviderType);
+                          }
+                        }}
+                        className={`w-full flex items-center justify-between rounded-2xl border px-3 py-2.5 text-left transition-all group ${
+                          isLockedByLocalOnly
+                            ? 'border-ag-border bg-slate-50/70 text-slate-400 opacity-55 cursor-not-allowed'
+                            : isSelected
+                              ? 'border-ag-blue bg-blue-50/90 text-blue-950 shadow-soft cursor-pointer'
+                              : 'border-ag-border bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50/70 cursor-pointer'
                         }`}
                       >
                         <div className="flex items-center space-x-2.5 min-w-0">
@@ -758,17 +888,27 @@ ${t('settings.skills.templateStep3')}
                               {!p.isBuiltin && (
                                 <span className="font-mono text-[9px] text-ag-blue">{t('settings.models.customBadge')}</span>
                               )}
+                              {isLockedByLocalOnly && (
+                                <span className="inline-flex items-center space-x-0.5 rounded bg-amber-100 px-1 py-0.2 text-[9px] font-medium text-amber-800">
+                                  <Lock className="h-2.5 w-2.5" />
+                                  <span>{t('settings.models.localOnly.lockedProviderBadge')}</span>
+                                </span>
+                              )}
                             </div>
                           </div>
                         </div>
 
                         <div className="flex items-center space-x-1.5 shrink-0 ml-2">
-                          <span
-                            title={configured ? t('settings.models.configuredTitle') : t('settings.models.unconfiguredTitle')}
-                            className={`h-2 w-2 rounded-full ${
-                              configured ? 'bg-emerald-500' : 'bg-slate-300'
-                            }`}
-                          />
+                          {isLockedByLocalOnly ? (
+                            <Lock className="h-3 w-3 text-amber-600" />
+                          ) : (
+                            <span
+                              title={configured ? t('settings.models.configuredTitle') : t('settings.models.unconfiguredTitle')}
+                              className={`h-2 w-2 rounded-full ${
+                                configured ? 'bg-emerald-500' : 'bg-slate-300'
+                              }`}
+                            />
+                          )}
                         </div>
                       </button>
                     );
@@ -1137,6 +1277,12 @@ ${t('settings.skills.templateStep3')}
                           placeholder={t('settings.models.baseUrlPlaceholder', { url: activeProviderConfig.defaultBaseUrl })}
                           className="w-full rounded-xl border border-ag-border bg-white px-3.5 py-2 font-mono text-xs text-slate-800 placeholder-slate-400 outline-none focus:border-ag-blue shadow-soft"
                         />
+                        {localOnlyMode && baseUrlInput.trim() && !isLocalUrl(baseUrlInput.trim()) && (
+                          <p className="text-[10.5px] text-amber-700 flex items-center space-x-1">
+                            <AlertCircle className="h-3 w-3 shrink-0" />
+                            <span>{t('settings.models.localOnly.remoteBaseUrlWarning')}</span>
+                          </p>
+                        )}
                       </div>
 
                       <div className="space-y-1.5">
@@ -1348,6 +1494,7 @@ ${t('settings.skills.templateStep3')}
                     ))}
                   </div>
                 </div>
+              </div>
               </div>
             </div>
           )}
@@ -2100,9 +2247,9 @@ ${t('settings.skills.templateStep3')}
                 </div>
                 <p className="text-[11px] text-ag-textSecondary leading-relaxed">
                   {t('settings.skills.customSkillsInfoPart1')}
-                  <code className="text-ag-primary bg-ag-primaryLight px-1.5 py-0.5 rounded border border-ag-primary/20">~/.agents/skills/&lt;name&gt;/SKILL.md</code>
+                  <code className="text-ag-code bg-ag-codeBg px-1.5 py-0.5 rounded border border-ag-code/25">~/.agents/skills/&lt;name&gt;/SKILL.md</code>
                   {t('settings.skills.customSkillsInfoPart2')}
-                  <code className="text-ag-primary bg-ag-primaryLight px-1.5 py-0.5 rounded border border-ag-primary/20">.skills/&lt;name&gt;/SKILL.md</code>
+                  <code className="text-ag-code bg-ag-codeBg px-1.5 py-0.5 rounded border border-ag-code/25">.skills/&lt;name&gt;/SKILL.md</code>
                   {t('settings.skills.customSkillsInfoPart3')}
                 </p>
               </div>
@@ -2179,12 +2326,11 @@ ${t('settings.skills.templateStep3')}
                 </label>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                   {[
-                    { id: 'eye-friendly', name: t('settings.appearance.themes.eyeFriendly.name'), desc: t('settings.appearance.themes.eyeFriendly.desc'), bg: 'bg-[#6366F1]' },
-                    { id: 'indigo', name: t('settings.appearance.themes.indigo.name'), desc: t('settings.appearance.themes.indigo.desc'), bg: 'bg-[#2563EB]' },
-                    { id: 'lavender', name: t('settings.appearance.themes.lavender.name'), desc: t('settings.appearance.themes.lavender.desc'), bg: 'bg-[#8B7FD9]' },
-                    { id: 'grass', name: t('settings.appearance.themes.grass.name'), desc: t('settings.appearance.themes.grass.desc'), bg: 'bg-[#10B981]' },
-                    { id: 'khaki', name: t('settings.appearance.themes.khaki.name'), desc: t('settings.appearance.themes.khaki.desc'), bg: 'bg-[#D97706]' },
                     { id: 'slate', name: t('settings.appearance.themes.slate.name'), desc: t('settings.appearance.themes.slate.desc'), bg: 'bg-[#475569]' },
+                    { id: 'indigo', name: t('settings.appearance.themes.indigo.name'), desc: t('settings.appearance.themes.indigo.desc'), bg: 'bg-[#7DA4E8]' },
+                    { id: 'lavender', name: t('settings.appearance.themes.lavender.name'), desc: t('settings.appearance.themes.lavender.desc'), bg: 'bg-[#B2A8E6]' },
+                    { id: 'grass', name: t('settings.appearance.themes.grass.name'), desc: t('settings.appearance.themes.grass.desc'), bg: 'bg-[#7AC3AA]' },
+                    { id: 'khaki', name: t('settings.appearance.themes.khaki.name'), desc: t('settings.appearance.themes.khaki.desc'), bg: 'bg-[#E2B272]' },
                     { id: 'dark', name: t('settings.appearance.themes.dark.name'), desc: t('settings.appearance.themes.dark.desc'), bg: 'bg-[#0F172A]' },
                   ].map((themeOpt) => (
                     <button

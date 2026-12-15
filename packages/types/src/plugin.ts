@@ -2,6 +2,7 @@ import type {
   AgentStatus,
   AutoTestConfig,
   ChatMessage,
+  FileScopePolicy,
   TaskState,
   ToolCall,
 } from './agent.js';
@@ -92,6 +93,7 @@ export interface WorkflowPluginContext {
   isMcpToolAllowedReadOnly?(toolName: string): boolean;
   isReadOnlySubagentType?(typeName: string): boolean;
   getAutoTestConfig?(): AutoTestConfig | undefined;
+  getFileScopePolicy?(): FileScopePolicy | undefined;
   recordToolStart?(): void;
 }
 

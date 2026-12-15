@@ -13,7 +13,10 @@ import type {
 import type { Router } from './router.js';
 import { readJsonBody, sendJsonError, sendJsonResponse } from '../utils/http.js';
 import { resolveContextWorkspaceRoot } from '../utils/workspaceSecurity.js';
-import { createReflectionLlmCallerFromConfig } from '../services/reflectionLlmService.js';
+import {
+  createReflectionLlmCallerFromConfig,
+  resolveReflectionBaseUrl,
+} from '../services/reflectionLlmService.js';
 import { st } from '../i18n/index.js';
 
 const VALID_QUERY_SCOPES = new Set<string>(['global', 'workspace', 'all']);
@@ -288,6 +291,9 @@ export function registerMemoriesRoutes(router: Router): void {
             ctx.dbService,
             ctx.workspaceRoot,
           ),
+          validatedReflectionModel.provider
+            ? resolveReflectionBaseUrl(validatedReflectionModel.provider, ctx.dbService)
+            : undefined,
         );
       }
 

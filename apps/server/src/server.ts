@@ -39,7 +39,10 @@ import { registerSwarmRoutes } from './routes/swarm.js';
 import type { McpServerConfig } from '@harni/agent-core';
 import { AntigravityQuotaService } from './services/antigravityQuotaService.js';
 import { StaticFileService } from './services/staticFileService.js';
-import { createReflectionLlmCallerFromConfig } from './services/reflectionLlmService.js';
+import {
+  createReflectionLlmCallerFromConfig,
+  resolveReflectionBaseUrl,
+} from './services/reflectionLlmService.js';
 import { OpenAIAuthPage } from './services/openaiAuthPage.js';
 import { resolveRequestLocale, st } from './i18n/index.js';
 
@@ -127,6 +130,9 @@ export function createApp(config: ServerConfig = {}): AppInstance {
   });
 
   engine.getSwarmBoardService().setPersistenceAdapter(dbService);
+  if (savedSettings['local_only_mode'] === 'true') {
+    engine.setLocalOnlyMode(true);
+  }
   engine.setQuotaProvider(async () => {
     try {
       return await AntigravityQuotaService.getInstance().getQuota(false);
@@ -180,6 +186,7 @@ export function createApp(config: ServerConfig = {}): AppInstance {
           engine.setMemoryReflectionConfig(reflectionConfig);
           engine.setReflectionLlmCaller(
             createReflectionLlmCallerFromConfig(reflectionConfig, dbService, workspaceRoot),
+            resolveReflectionBaseUrl(reflectionConfig.provider, dbService),
           );
         }
       }

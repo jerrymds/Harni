@@ -664,4 +664,83 @@ describe('GitCheckpointService & Worktree Unit Tests', () => {
       cwd: gitRepoDir,
     });
   });
+
+  it('lists active worktrees and handles createPullRequestFromWorktree (no remote, ENOENT gh, and success)', async () => {
+    const { worktreePath, branch } = await service.createWorktree(gitRepoDir, 'pr-sess-1');
+    const active = service.listActiveWorktrees();
+    expect(active.some((w) => w.sessionId === 'pr-sess-1' && w.branch === branch)).toBe(true);
+
+    // Dirty file in worktree should be auto-committed before checking remote
+    await fs.writeFile(path.join(worktreePath, 'pr_feature.ts'), 'export const pr = true;\n', 'utf-8');
+
+    // 1. No origin remote configured -> friendly error
+    const noRemoteRes = await service.createPullRequestFromWorktree({
+      workspaceRoot: worktreePath,
+      title: 'feat: add pr feature',
+    });
+    expect(noRemoteRes.success).toBe(false);
+    expect(noRemoteRes.branch).toBe(branch);
+    expect(noRemoteRes.message).toMatch(/origin/);
+
+    // Verify dirty change was committed
+    const postCommitStatus = await service.getStatus(worktreePath);
+    expect(postCommitStatus.isDirty).toBe(false);
+
+    // 2. Setup a local bare remote as origin so git push succeeds
+    const bareRemoteDir = path.join(testRoot, `bare-remote-${Date.now()}.git`);
+    await fs.mkdir(bareRemoteDir, { recursive: true });
+    await execFileAsync('git', ['init', '--bare'], { cwd: bareRemoteDir });
+    await execFileAsync('git', ['remote', 'add', 'origin', bareRemoteDir], { cwd: worktreePath });
+
+    // 2a. Missing gh CLI (ENOENT) -> missingGhCli: true
+    const enoentErr = Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' });
+    const ghEnoentSpy = vi.spyOn(service, 'executeGh').mockRejectedValueOnce(enoentErr);
+
+    const missingGhRes = await service.createPullRequestFromWorktree({
+      workspaceRoot: worktreePath,
+      title: 'feat: add pr feature',
+    });
+    expect(missingGhRes.success).toBe(false);
+    expect(missingGhRes.missingGhCli).toBe(true);
+    expect(missingGhRes.branch).toBe(branch);
+    ghEnoentSpy.mockRestore();
+
+    // 2b. Successful gh pr create -> extracts URL and passes array args
+    const ghSuccessSpy = vi.spyOn(service, 'executeGh').mockResolvedValueOnce({
+      stdout: 'https://github.com/harni-org/harni/pull/42\n',
+      stderr: '',
+    });
+
+    const successRes = await service.createPullRequestFromWorktree({
+      workspaceRoot: worktreePath,
+      title: 'feat: add pr feature',
+      body: 'Automated PR body',
+      baseBranch: 'main',
+      draft: true,
+    });
+    expect(successRes.success).toBe(true);
+    expect(successRes.url).toBe('https://github.com/harni-org/harni/pull/42');
+    expect(successRes.branch).toBe(branch);
+    expect(ghSuccessSpy).toHaveBeenCalledWith(
+      [
+        'pr',
+        'create',
+        '--title',
+        'feat: add pr feature',
+        '--body',
+        'Automated PR body',
+        '--base',
+        'main',
+        '--draft',
+      ],
+      expect.objectContaining({
+        cwd: path.resolve(worktreePath),
+        timeout: 60000,
+      }),
+    );
+
+    ghSuccessSpy.mockRestore();
+    await execFileAsync('git', ['remote', 'remove', 'origin'], { cwd: worktreePath });
+    await service.discardWorktree(gitRepoDir, 'pr-sess-1');
+  }, 20000);
 });

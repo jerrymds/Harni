@@ -64,8 +64,10 @@ export const chat = {
     },
   },
   worktree: {
-    bannerTitle: 'Working in Isolated Worktree',
+    bannerTitle: 'Working in Isolated Branch — Main Workspace Untouched',
     bannerBranch: 'Branch: {branch} (main workspace untouched)',
+    review: 'Review & Verify',
+    reviewTitle: 'Open Diff Review & Verification Gate for this isolated worktree',
     merge: 'Merge',
     mergeTitle: 'Merge Worktree changes back into the main working directory',
     discard: 'Discard',

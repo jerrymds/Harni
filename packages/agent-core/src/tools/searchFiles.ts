@@ -1,6 +1,7 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { BaseTool, type ToolExecutionContext } from './baseTool.js';
+import { defaultSecretGuard } from '../utils/secretGuard.js';
 import type { SearchFilesParams, ToolParametersSchema, ToolResult } from '@harni/types';
 
 const SEARCH_IGNORES = new Set([
@@ -107,12 +108,34 @@ export class SearchFilesTool extends BaseTool<SearchFilesParams> {
 
       const targetRelPath = params.path || '.';
       const safeDir = this.resolveSafePath(targetRelPath, context.workspaceRoot);
+      const resolvedWorkspaceRoot = path.resolve(context.workspaceRoot);
       const pattern = params.isRegex
         ? new RegExp(params.query, 'i')
         : params.query.toLowerCase();
 
-      // Load simple .gitignore patterns if present in workspaceRoot
-      const gitignorePatterns = await this.loadGitignorePatterns(context.workspaceRoot);
+      const secretGuard = context.secretGuard ?? defaultSecretGuard;
+      await secretGuard.loadWorkspaceRules(context.workspaceRoot);
+
+      const startWorkspaceRel = path
+        .relative(resolvedWorkspaceRoot, safeDir)
+        .replace(/\\/g, '/');
+      if (
+        startWorkspaceRel &&
+        !startWorkspaceRel.startsWith('..') &&
+        secretGuard.checkPathSync(
+          startWorkspaceRel,
+          'discover',
+          true,
+          context.workspaceRoot,
+        ).blocked
+      ) {
+        return {
+          toolCallId: '',
+          isError: false,
+          output: `No matches found for "${params.query}"`,
+          summary: `Found 0 matches for "${params.query}"`,
+        };
+      }
 
       const results: string[] = [];
       let totalMatches = 0;
@@ -122,25 +145,6 @@ export class SearchFilesTool extends BaseTool<SearchFilesParams> {
       const MAX_FILE_SIZE = 1.5 * 1024 * 1024; // 1.5 MB max file size for text searching
       const MAX_LINE_LENGTH = 300;
       let isTruncated = false;
-
-      const isIgnoredByGitignore = (relPath: string, fileName: string): boolean => {
-        const normalized = relPath.replace(/\\/g, '/');
-        for (const rule of gitignorePatterns) {
-          if (rule.endsWith('/')) {
-            const dirRule = rule.slice(0, -1);
-            if (normalized === dirRule || normalized.startsWith(dirRule + '/')) return true;
-          } else if (rule.includes('*')) {
-            // Simple wildcard check
-            const escaped = rule.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
-            if (new RegExp(`(^|/)${escaped}$`).test(normalized) || new RegExp(`^${escaped}$`).test(fileName)) {
-              return true;
-            }
-          } else {
-            if (normalized === rule || normalized.endsWith('/' + rule) || fileName === rule) return true;
-          }
-        }
-        return false;
-      };
 
       const isBinaryBuffer = (buf: Buffer): boolean => {
         const checkLen = Math.min(buf.length, 1024);
@@ -154,7 +158,6 @@ export class SearchFilesTool extends BaseTool<SearchFilesParams> {
         try {
           const ext = path.extname(fileName).toLowerCase();
           if (BINARY_EXTENSIONS.has(ext)) return;
-          if (isIgnoredByGitignore(relativePath, fileName)) return;
 
           const stat = await fs.stat(filePath);
           if (stat.size > MAX_FILE_SIZE) return;
@@ -214,9 +217,23 @@ export class SearchFilesTool extends BaseTool<SearchFilesParams> {
 
           const relPath = path.join(relativePrefix, dirent.name).replace(/\\/g, '/');
           const fullPath = path.join(currentDir, dirent.name);
+          const workspaceRelPath = path
+            .relative(resolvedWorkspaceRoot, fullPath)
+            .replace(/\\/g, '/');
+          const isDir = dirent.isDirectory();
 
-          if (dirent.isDirectory()) {
-            if (isIgnoredByGitignore(relPath, dirent.name)) continue;
+          if (
+            secretGuard.checkPathSync(
+              workspaceRelPath,
+              'discover',
+              isDir,
+              context.workspaceRoot,
+            ).blocked
+          ) {
+            continue;
+          }
+
+          if (isDir) {
             await walk(fullPath, relPath, depth + 1);
           } else {
             await searchFile(fullPath, relPath, dirent.name);
@@ -247,19 +264,6 @@ export class SearchFilesTool extends BaseTool<SearchFilesParams> {
         isError: true,
         output: `Failed to search files: ${errorMsg}`,
       };
-    }
-  }
-
-  private async loadGitignorePatterns(workspaceRoot: string): Promise<string[]> {
-    try {
-      const gitignorePath = path.join(workspaceRoot, '.gitignore');
-      const content = await fs.readFile(gitignorePath, 'utf-8');
-      return content
-        .split('\n')
-        .map((line) => line.trim())
-        .filter((line) => line.length > 0 && !line.startsWith('#') && !line.startsWith('!'));
-    } catch {
-      return [];
     }
   }
 }

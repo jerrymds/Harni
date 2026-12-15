@@ -1,5 +1,6 @@
 import * as fs from 'node:fs/promises';
 import { BaseTool, type ToolExecutionContext } from './baseTool.js';
+import { defaultSecretGuard } from '../utils/secretGuard.js';
 import type { ReadFileParams, ToolParametersSchema, ToolResult } from '@harni/types';
 
 export class ReadFileTool extends BaseTool<ReadFileParams> {
@@ -41,6 +42,23 @@ export class ReadFileTool extends BaseTool<ReadFileParams> {
       }
 
       const safePath = this.resolveSafePath(params.path, context.workspaceRoot);
+      const secretGuard = context.secretGuard ?? defaultSecretGuard;
+      const secretCheck = await secretGuard.checkPath(
+        safePath,
+        context.workspaceRoot,
+        'read',
+      );
+      if (secretCheck.blocked) {
+        return {
+          toolCallId: '',
+          isError: true,
+          output:
+            secretCheck.message ??
+            `Access denied by SecretGuard: '${params.path}' is protected.`,
+          summary: `Blocked read_file on protected path: ${params.path}`,
+        };
+      }
+
       const stat = await fs.stat(safePath);
       const MAX_READ_SIZE = 2 * 1024 * 1024; // 2 MB
       if (stat.size > MAX_READ_SIZE) {

@@ -1,18 +1,23 @@
-// Builds the Windows installer via a standalone `pnpm deploy` directory.
+// Builds cross-platform desktop installers (Windows / macOS / Linux) via a standalone `pnpm deploy` directory.
 //
 // Why: pnpm workspace packages (@harni/server -> @harni/agent-core) are node_modules
 // symlinks pointing OUTSIDE apps/desktop. electron-builder cannot pack files
 // outside the app dir ("must be under ..."). `pnpm deploy` produces a
 // self-contained copy with real (non-symlink) node_modules.
-import { execSync } from 'node:child_process';
+import { execSync, execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildElectronBuilderArgs, parseDistArgs } from './distArgs.mjs';
 
 const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const monorepoRoot = path.resolve(desktopDir, '..', '..');
 const deployDir = path.join(desktopDir, '.deploy');
 const releaseDir = path.join(desktopDir, 'release');
+
+const { platformFlag, archFlags, dirOnly, rebuildPty, extraArgs } = parseDistArgs(
+  process.argv.slice(2)
+);
 
 function run(cmd, opts = {}) {
   execSync(cmd, { stdio: 'inherit', ...opts });
@@ -226,13 +231,18 @@ const electronBuilderCli = fs.existsSync(localBuilderCli)
 
 // Determine Electron version since devDependencies are excluded in deployDir
 let electronVersion = null;
-try {
-  const electronPkgPath = path.join(desktopDir, 'node_modules', 'electron', 'package.json');
-  if (fs.existsSync(electronPkgPath)) {
-    electronVersion = JSON.parse(fs.readFileSync(electronPkgPath, 'utf8')).version;
+for (const electronPkgPath of [
+  path.join(desktopDir, 'node_modules', 'electron', 'package.json'),
+  path.join(monorepoRoot, 'node_modules', 'electron', 'package.json'),
+]) {
+  try {
+    if (fs.existsSync(electronPkgPath)) {
+      electronVersion = JSON.parse(fs.readFileSync(electronPkgPath, 'utf8')).version;
+      if (electronVersion) break;
+    }
+  } catch {
+    // ignore
   }
-} catch {
-  // ignore
 }
 if (!electronVersion) {
   try {
@@ -244,11 +254,59 @@ if (!electronVersion) {
   }
 }
 
-const electronVerArg = electronVersion ? ` -c.electronVersion="${electronVersion}"` : '';
+if (rebuildPty) {
+  const localRebuildCli = path.join(desktopDir, 'node_modules', '@electron', 'rebuild', 'lib', 'cli.js');
+  const rootRebuildCli = path.join(monorepoRoot, 'node_modules', '@electron', 'rebuild', 'lib', 'cli.js');
+  const rebuildCli = fs.existsSync(localRebuildCli)
+    ? localRebuildCli
+    : fs.existsSync(rootRebuildCli)
+      ? rootRebuildCli
+      : null;
 
-const builderCmd = electronBuilderCli
-  ? `node "${electronBuilderCli}" --win -c.directories.output="${releaseDir}"${electronVerArg}`
-  : `npx electron-builder --win -c.directories.output="${releaseDir}"${electronVerArg}`;
+  const rebuildArgs = ['-f', '-w', 'node-pty'];
+  if (electronVersion) {
+    rebuildArgs.push('-v', electronVersion);
+  }
+  if (archFlags.length === 1 && (archFlags[0] === '--x64' || archFlags[0] === '--arm64')) {
+    rebuildArgs.push('-a', archFlags[0].slice(2));
+  }
 
-run(builderCmd, { cwd: deployDir });
-console.log(`[dist] Done. Installer is in ${releaseDir}`);
+  console.log(`[dist] Rebuilding node-pty in deploy directory (${rebuildArgs.join(' ')})...`);
+  if (rebuildCli) {
+    execFileSync(process.execPath, [rebuildCli, ...rebuildArgs], {
+      cwd: deployDir,
+      stdio: 'inherit',
+    });
+  } else {
+    execFileSync('npx', ['@electron/rebuild', ...rebuildArgs], {
+      cwd: deployDir,
+      stdio: 'inherit',
+      shell: process.platform === 'win32',
+    });
+  }
+}
+
+const builderArgs = buildElectronBuilderArgs({
+  platformFlag,
+  archFlags,
+  dirOnly,
+  releaseDir,
+  electronVersion,
+  extraArgs,
+});
+
+console.log(`[dist] Running electron-builder (${builderArgs.join(' ')})...`);
+if (electronBuilderCli) {
+  execFileSync(process.execPath, [electronBuilderCli, ...builderArgs], {
+    cwd: deployDir,
+    stdio: 'inherit',
+  });
+} else {
+  execFileSync('npx', ['electron-builder', ...builderArgs], {
+    cwd: deployDir,
+    stdio: 'inherit',
+    shell: process.platform === 'win32',
+  });
+}
+
+console.log(`[dist] Done. Output is in ${releaseDir}`);

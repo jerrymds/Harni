@@ -3,6 +3,10 @@ import type { Router } from './router.js';
 import { readJsonBody, sendJsonError, sendJsonResponse } from '../utils/http.js';
 import { assertValidFolderPath } from '../utils/workspaceSecurity.js';
 import { st } from '../i18n/index.js';
+import {
+  createReflectionLlmCallerFromConfig,
+  resolveReflectionBaseUrl,
+} from '../services/reflectionLlmService.js';
 
 function validateFolderPathInRecord(
   folder: unknown,
@@ -170,6 +174,26 @@ export function registerDbRoutes(router: Router): void {
       const body = await readJsonBody<Record<string, string>>(req, ctx.readBodyOpts);
       if (body && typeof body === 'object' && !Array.isArray(body)) {
         ctx.dbService.saveSettings(body);
+
+        if (body.local_only_mode !== undefined) {
+          ctx.engine.setLocalOnlyMode(String(body.local_only_mode) === 'true');
+        }
+
+        const hasEndpointChange = Object.keys(body).some(
+          (key) =>
+            key.startsWith('base_url_') ||
+            key === 'custom_base_url' ||
+            key === 'custom_providers',
+        );
+        if (hasEndpointChange) {
+          const cfg = ctx.engine.getMemoryReflectionConfig();
+          if (cfg?.provider && cfg?.model && cfg.provider !== 'antigravity') {
+            ctx.engine.setReflectionLlmCaller(
+              createReflectionLlmCallerFromConfig(cfg, ctx.dbService, ctx.workspaceRoot),
+              resolveReflectionBaseUrl(cfg.provider, ctx.dbService) ?? '',
+            );
+          }
+        }
 
         // Hot-reload MCP configuration if mcp_enabled or mcp_config changed
         if (body.mcp_enabled !== undefined || body.mcp_config !== undefined) {

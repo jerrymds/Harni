@@ -361,6 +361,7 @@ export const createAuthSlice: StateCreator<AgentStoreState, [], [], AuthSlice> =
         > = { ...(get().subagentModelTierMaps || {}) };
         let loadedStrictOrchestration: boolean = Boolean(get().strictOrchestration);
         let loadedSubagentsEnabled: boolean = get().subagentsEnabled ?? true;
+        let loadedLocalOnlyMode: boolean = Boolean(get().localOnlyMode);
         let loadedLocale = get().locale;
         let hasLoadedLocale = false;
 
@@ -412,6 +413,9 @@ export const createAuthSlice: StateCreator<AgentStoreState, [], [], AuthSlice> =
                 'harni_web_subagents_enabled',
                 String(loadedSubagentsEnabled),
               );
+            } else if (k === 'local_only_mode' && typeof v === 'string') {
+              loadedLocalOnlyMode = v === 'true';
+              safeStorageSet('harni_web_local_only_mode', String(loadedLocalOnlyMode));
             } else if (k === 'locale' && isSupportedLocale(v)) {
               loadedLocale = v;
               hasLoadedLocale = true;
@@ -432,6 +436,7 @@ export const createAuthSlice: StateCreator<AgentStoreState, [], [], AuthSlice> =
             subagentModelTierMaps: loadedSubagentModelTierMaps,
             strictOrchestration: loadedStrictOrchestration,
             subagentsEnabled: loadedSubagentsEnabled,
+            localOnlyMode: loadedLocalOnlyMode,
             ...(hasLoadedLocale ? { locale: loadedLocale } : {}),
           });
         } else {
@@ -443,6 +448,7 @@ export const createAuthSlice: StateCreator<AgentStoreState, [], [], AuthSlice> =
             subagentModelTierMaps: loadedSubagentModelTierMaps,
             strictOrchestration: loadedStrictOrchestration,
             subagentsEnabled: loadedSubagentsEnabled,
+            localOnlyMode: loadedLocalOnlyMode,
             ...(hasLoadedLocale ? { locale: loadedLocale } : {}),
           });
         }

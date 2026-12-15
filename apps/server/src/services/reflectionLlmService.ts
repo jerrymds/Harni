@@ -27,7 +27,7 @@ export function normalizeReflectionBaseUrl(provider: string, baseURL?: string): 
   return trimmed;
 }
 
-function resolveReflectionBaseUrl(provider: string, dbService: DBService): string | undefined {
+export function resolveReflectionBaseUrl(provider: string, dbService: DBService): string | undefined {
   let rawBaseUrl = dbService.getSetting(`base_url_${provider}`)?.trim() || undefined;
 
   if (!rawBaseUrl && provider === 'custom') {

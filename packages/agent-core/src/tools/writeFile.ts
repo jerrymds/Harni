@@ -2,6 +2,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { BaseTool, type ToolExecutionContext } from './baseTool.js';
 import { SyntaxLinterService } from '../diagnostics/syntaxLinterService.js';
+import { defaultSecretGuard } from '../utils/secretGuard.js';
 import type { ToolParametersSchema, ToolResult, WriteFileParams } from '@harni/types';
 
 export class WriteFileTool extends BaseTool<WriteFileParams> {
@@ -39,6 +40,23 @@ export class WriteFileTool extends BaseTool<WriteFileParams> {
       }
 
       const safePath = this.resolveSafePath(params.path, context.workspaceRoot);
+      const secretGuard = context.secretGuard ?? defaultSecretGuard;
+      const secretCheck = await secretGuard.checkPath(
+        safePath,
+        context.workspaceRoot,
+        'write',
+      );
+      if (secretCheck.blocked) {
+        return {
+          toolCallId: '',
+          isError: true,
+          output:
+            secretCheck.message ??
+            `Access denied by SecretGuard: '${params.path}' is protected.`,
+          summary: `Blocked write_file on protected path: ${params.path}`,
+        };
+      }
+
       const parentDir = path.dirname(safePath);
       await fs.mkdir(parentDir, { recursive: true });
 

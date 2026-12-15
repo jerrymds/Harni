@@ -1,6 +1,7 @@
 import * as fs from 'node:fs/promises';
 import { BaseTool, type ToolExecutionContext } from './baseTool.js';
 import { SyntaxLinterService } from '../diagnostics/syntaxLinterService.js';
+import { defaultSecretGuard } from '../utils/secretGuard.js';
 import type {
   ReplaceFileContentParams,
   ToolParametersSchema,
@@ -61,6 +62,23 @@ export class ReplaceFileContentTool extends BaseTool<ReplaceFileContentParams> {
       }
 
       const safePath = this.resolveSafePath(filePath, context.workspaceRoot);
+      const secretGuard = context.secretGuard ?? defaultSecretGuard;
+      const secretCheck = await secretGuard.checkPath(
+        safePath,
+        context.workspaceRoot,
+        'write',
+      );
+      if (secretCheck.blocked) {
+        return {
+          toolCallId: '',
+          isError: true,
+          output:
+            secretCheck.message ??
+            `Access denied by SecretGuard: '${filePath}' is protected.`,
+          summary: `Blocked edit_file on protected path: ${filePath}`,
+        };
+      }
+
       const originalContent = await fs.readFile(safePath, 'utf-8');
       let newContent = originalContent;
 

@@ -26,6 +26,7 @@ import {
 import { useI18n } from '../../i18n/useI18n.js';
 import { useAgentStore, useShallow } from '../../store/useAgentStore.js';
 import { resolveAllProviders } from '../Settings/Models/providerRegistry.js';
+import { isLocalProviderConfig } from '../../utils/localOnly.js';
 import { cleanAntigravityDisplayName } from '../../utils/modelContext.js';
 import { HarniLogo } from './HarniLogo.js';
 
@@ -45,6 +46,8 @@ export const Header: React.FC = () => {
     activeFolderId,
     customProviderName,
     customProviders,
+    providerBaseUrls,
+    localOnlyMode,
     activeWorkspaceView,
     sessions,
     subagents,
@@ -71,6 +74,8 @@ export const Header: React.FC = () => {
       activeFolderId: s.activeFolderId,
       customProviderName: s.customProviderName,
       customProviders: s.customProviders,
+      providerBaseUrls: s.providerBaseUrls,
+      localOnlyMode: s.localOnlyMode,
       activeWorkspaceView: s.activeWorkspaceView,
       sessions: s.sessions,
       subagents: s.subagents,
@@ -399,15 +404,25 @@ export const Header: React.FC = () => {
             onChange={(e) => setProvider(e.target.value as LLMProviderType)}
             className="bg-transparent font-medium text-ag-textPrimary outline-none cursor-pointer"
           >
-            {allProviders.map((p) => (
-              <option key={p.id} value={p.id} className="bg-ag-panel text-ag-textPrimary">
-                {p.id === 'custom'
-                  ? customProviderName
-                    ? t('layout.header.customProviderNamed', { name: customProviderName })
-                    : t('layout.header.customProviderDefault')
-                  : p.name}
-              </option>
-            ))}
+            {allProviders.map((p) => {
+              const pBaseUrl =
+                providerBaseUrls?.[p.id] || (!p.isBuiltin ? p.defaultBaseUrl : undefined);
+              const isLocked = Boolean(localOnlyMode) && !isLocalProviderConfig(p.id, pBaseUrl);
+              return (
+                <option
+                  key={p.id}
+                  value={p.id}
+                  disabled={isLocked}
+                  className="bg-ag-panel text-ag-textPrimary"
+                >
+                  {p.id === 'custom'
+                    ? customProviderName
+                      ? t('layout.header.customProviderNamed', { name: customProviderName })
+                      : t('layout.header.customProviderDefault')
+                    : p.name}
+                </option>
+              );
+            })}
           </select>
         </div>
 

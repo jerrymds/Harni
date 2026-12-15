@@ -6,11 +6,17 @@ import {
   type ToolCallMiddlewareContext,
   type ToolCallNext,
   type ToolResult,
+  type VerificationReport,
+  type VerificationStageName,
   type WorkflowPlugin,
   type WorkflowPluginCategory,
   type WorkflowPluginContext,
 } from '@harni/types';
 import { AutoTestRunner } from '../testing/autoTestRunner.js';
+import {
+  DEFAULT_VERIFICATION_STAGES,
+  VerificationRunner,
+} from '../testing/verificationRunner.js';
 import { ContrastiveProbeRunner } from '../harness/contrastiveProbeRunner.js';
 import type { GitCheckpointService } from '../git/gitCheckpointService.js';
 
@@ -24,6 +30,7 @@ export interface AutoTestRepairPluginOptions {
   getDefaultEnabled?: () => boolean;
   getDefaultTestCommand?: () => string | undefined;
   getDefaultMaxRetries?: () => number;
+  onVerificationReport?: (report: VerificationReport) => void;
 }
 
 export interface AutoTestPluginState {
@@ -127,65 +134,115 @@ export class AutoTestRepairPlugin implements WorkflowPlugin {
       return { action: 'allow' };
     }
 
+    const workspaceRoot = ctx.getWorkspaceRoot();
     const defaultTestCmd = this.options.getDefaultTestCommand
       ? this.options.getDefaultTestCommand()
       : undefined;
-    const testCmd = await AutoTestRunner.detectTestCommand(
-      ctx.getWorkspaceRoot(),
-      autoTestConfig.testCommand || defaultTestCmd,
+    const explicitTestCmd = autoTestConfig.testCommand || defaultTestCmd;
+    const commandOverrides: Partial<Record<VerificationStageName, string>> = {
+      ...(autoTestConfig.commands || {}),
+      ...(explicitTestCmd && explicitTestCmd.trim()
+        ? { test: explicitTestCmd.trim() }
+        : {}),
+    };
+
+    const targetStages: VerificationStageName[] =
+      autoTestConfig.stages && autoTestConfig.stages.length > 0
+        ? autoTestConfig.stages
+        : [...DEFAULT_VERIFICATION_STAGES];
+
+    const detectedCommands = await VerificationRunner.detectCommands(
+      workspaceRoot,
+      commandOverrides,
     );
 
-    if (!testCmd) {
+    const activeCommands = targetStages
+      .map((stage) => detectedCommands[stage])
+      .filter((cmd): cmd is string => Boolean(cmd && cmd.trim()));
+
+    if (activeCommands.length === 0) {
       return { action: 'allow' };
     }
+
+    const summaryCommand = activeCommands.join(' && ');
 
     ctx.setStatus('testing');
     if (ctx.taskState) {
       ctx.taskState.autoTestStatus = {
         running: true,
-        command: testCmd,
+        command: summaryCommand,
         retries: state.autoTestRetries,
       };
       ctx.syncTaskState();
     }
 
-    const testResult = await AutoTestRunner.runTest({
-      command: testCmd,
-      workspaceRoot: ctx.getWorkspaceRoot(),
+    const report = await VerificationRunner.runPipeline({
+      workspaceRoot,
+      stages: targetStages,
+      commands: detectedCommands,
+      failFast: true,
       timeoutMs: autoTestConfig.timeoutMs,
       executeTerminalCommand: this.options.executeTerminalCommand,
+      onStageStart: (_stage, command) => {
+        if (ctx.taskState) {
+          ctx.taskState.autoTestStatus = {
+            running: true,
+            command,
+            retries: state.autoTestRetries,
+          };
+          ctx.syncTaskState();
+        }
+      },
       onData: (data) => {
         ctx.notifyTerminalData?.(data);
       },
     });
 
+    this.options.onVerificationReport?.(report);
+
+    const failedStageResult = report.stages.find((s) => s.status === 'failed');
+    const executedStages = report.stages.filter((s) => s.status !== 'skipped');
+    const lastExecuted = executedStages[executedStages.length - 1];
+    const effectiveCmd =
+      failedStageResult?.command || lastExecuted?.command || summaryCommand;
+    const effectiveExitCode =
+      failedStageResult?.exitCode ?? (report.passed ? 0 : 1);
+    const effectiveOutput =
+      failedStageResult?.output ??
+      executedStages.map((s) => s.output || '').filter(Boolean).join('\n');
+
     if (ctx.taskState) {
       ctx.taskState.autoTestStatus = {
         running: false,
-        command: testCmd,
-        passed: testResult.passed,
+        command: effectiveCmd,
+        passed: report.passed,
         retries: state.autoTestRetries,
-        durationMs: testResult.durationMs,
-        lastError: testResult.passed
+        durationMs: report.totalDurationMs,
+        lastError: report.passed
           ? undefined
-          : testResult.output.slice(-1000),
+          : (failedStageResult?.errorSummary || effectiveOutput.slice(-1000)),
+        verificationReport: report,
       };
       ctx.syncTaskState();
     }
 
     ctx.emitEvent('test:result', {
-      passed: testResult.passed,
-      command: testCmd,
-      output: testResult.output,
-      exitCode: testResult.exitCode,
+      passed: report.passed,
+      command: effectiveCmd,
+      output: effectiveOutput,
+      exitCode: effectiveExitCode,
       sessionId: ctx.sessionId,
       taskId: ctx.taskId,
       retries: state.autoTestRetries,
-      durationMs: testResult.durationMs,
+      durationMs: report.totalDurationMs,
     });
 
-    if (!testResult.passed) {
-      const testErrSummary = `Test failed (${testCmd}): ${AutoTestRunner.extractErrorStacktrace(testResult.output, 200).trim() || 'Exit code ' + testResult.exitCode}`;
+    if (!report.passed) {
+      const failedStageLabel = failedStageResult?.stage || report.failedStage || 'test';
+      const testErrSummary = `Verification [${failedStageLabel}] failed (${effectiveCmd}): ${
+        failedStageResult?.errorSummary?.slice(0, 200).trim() ||
+        'Exit code ' + effectiveExitCode
+      }`;
       state.encounteredErrors.push(testErrSummary);
       if (state.encounteredErrors.length > 5) {
         state.encounteredErrors.shift();
@@ -193,12 +250,12 @@ export class AutoTestRepairPlugin implements WorkflowPlugin {
 
       try {
         const isGit = await this.options.gitCheckpointService.isGitRepo(
-          ctx.getWorkspaceRoot(),
+          workspaceRoot,
         );
         if (isGit) {
           const diffRes = await this.options.gitCheckpointService.runGit(
             ['diff', 'HEAD'],
-            ctx.getWorkspaceRoot(),
+            workspaceRoot,
           );
           const currentDiff = (diffRes.stdout || '').slice(0, 8000);
           if (currentDiff && !state.testFailureDiffs.includes(currentDiff)) {
@@ -219,10 +276,8 @@ export class AutoTestRepairPlugin implements WorkflowPlugin {
 
       if (state.autoTestRetries < maxRetries) {
         state.autoTestRetries++;
-        const failureObservation = AutoTestRunner.formatFailureObservation({
-          command: testCmd,
-          exitCode: testResult.exitCode,
-          rawOutput: testResult.output,
+        const failureObservation = VerificationRunner.formatFailureObservation({
+          report,
           retries: state.autoTestRetries,
           maxRetries,
         });
@@ -263,7 +318,7 @@ export class AutoTestRepairPlugin implements WorkflowPlugin {
 
             const probeResult = await ContrastiveProbeRunner.evaluateCandidates({
               taskDescription:
-                ctx.taskState?.prompt || `Repair failing test: ${testCmd}`,
+                ctx.taskState?.prompt || `Repair failing ${failedStageLabel}: ${effectiveCmd}`,
               candidates,
               llmCaller,
             });
@@ -298,10 +353,14 @@ export class AutoTestRepairPlugin implements WorkflowPlugin {
           }
         }
 
+        const errorExcerpt =
+          failedStageResult?.errorSummary ||
+          AutoTestRunner.extractErrorStacktrace(effectiveOutput, 2000);
+
         const limitMsg: ChatMessage = {
           id: `msg_test_max_${Date.now()}`,
           role: 'assistant',
-          content: `⚠️ **自動測試驅動修復已達重試上限 (${maxRetries} 次)**：經過多次修復嘗試，背景測試仍未通過。\n\n**最後測試指令**: \`${testCmd}\` (結束碼: ${testResult.exitCode})\n\n**錯誤摘要**:\n\`\`\`\n${AutoTestRunner.extractErrorStacktrace(testResult.output, 2000)}\n\`\`\`\n\n已停止自動重試，請檢視上方錯誤堆疊。${probeReport}`,
+          content: `⚠️ **自動測試驅動修復已達重試上限 (${maxRetries} 次)**：經過多次修復嘗試，統一驗證管線仍未通過（失敗階段: \`${failedStageLabel}\`）。\n\n**最後執行指令**: \`${effectiveCmd}\` (結束碼: ${effectiveExitCode})\n\n**錯誤摘要**:\n\`\`\`\n${errorExcerpt}\n\`\`\`\n\n已停止自動重試，請檢視上方錯誤堆疊。${probeReport}`,
           timestamp: Date.now(),
         };
 
@@ -311,13 +370,13 @@ export class AutoTestRepairPlugin implements WorkflowPlugin {
         };
       }
     } else {
-      // Test passed!
+      // Verification passed!
       state.codeModified = false;
       if (state.autoTestRetries > 0) {
         const passMsg: ChatMessage = {
           id: `msg_test_passed_${Date.now()}`,
           role: 'assistant',
-          content: `✅ **自動測試驅動修復成功**：背景測試全數通過！(\`${testCmd}\`)，共修復重試 ${state.autoTestRetries} 次。`,
+          content: `✅ **自動測試驅動修復成功**：驗證管線全數通過！(\`${summaryCommand}\`)，共修復重試 ${state.autoTestRetries} 次。`,
           timestamp: Date.now(),
         };
         return {

@@ -6,109 +6,8 @@
    CODING AGENT EYE-FRIENDLY THEME SYSTEM (Soft, Low-Saturation Light Theme)
    ========================================================================== */
 
-/* 1. Default & Eye-Friendly Light (晨霧灰 & 柔霧淺色系 - 護眼低飽和度) */
-/* 1. Default & Eye-Friendly Light (晨霧灰 & 莫蘭迪靛青 - 護眼低飽和度) */
-:root, .theme-eye-friendly, .theme-void {
-  --ag-void-rgb: 248 250 252;       /* #F8FAFC 晨霧灰主底色 */
-  --ag-bg-rgb: 248 250 252;         /* #F8FAFC 應用程式基底 */
-  --ag-sidebar-rgb: 241 245 249;    /* #F1F5F9 側邊欄淺灰白 */
-  --ag-panel-rgb: 255 255 255;      /* #FFFFFF 區塊/卡片純白 */
-  --ag-surface-rgb: 248 250 252;    /* #F8FAFC 表面微層次 */
-  --ag-elevated-rgb: 255 255 255;   /* #FFFFFF 懸浮卡片 */
-  --ag-border-rgb: 226 232 240;     /* #E2E8F0 柔霧邊框線條 */
-  --ag-border-hover-rgb: 203 213 225; /* #CBD5E1 懸停邊框線條 */
-  --ag-primary-rgb: 99 102 241;     /* #6366F1 晨霧莫蘭迪靛青 */
-  --ag-primary-glow: rgba(99, 102, 241, 0.2);
-  --ag-shadow-glow: 0 2px 8px -2px rgba(99, 102, 241, 0.25);
-  --ag-text-primary: #334155;       /* #334155 深石墨灰主要文字 */
-  --ag-text-secondary: #64748b;     /* #64748b 次要文字 */
-  --ag-text-muted: #94a3b8;         /* #94a3b8 輔助文字 */
-  --ag-grad-from: #6366f1;
-  --ag-grad-to: #8b7fd9;
-}
-
-/* 2. Soft Lavender (柔霧薰衣草紫調) */
-.theme-lavender {
-  --ag-void-rgb: 248 247 254;
-  --ag-bg-rgb: 248 247 254;
-  --ag-sidebar-rgb: 243 240 252;
-  --ag-panel-rgb: 255 255 255;
-  --ag-surface-rgb: 243 240 252;
-  --ag-elevated-rgb: 255 255 255;
-  --ag-border-rgb: 233 228 248;
-  --ag-border-hover-rgb: 216 208 242;
-  --ag-primary-rgb: 139 127 217;     /* #8B7FD9 柔霧薰衣草紫 */
-  --ag-primary-glow: rgba(139, 127, 217, 0.2);
-  --ag-shadow-glow: 0 2px 8px -2px rgba(139, 127, 217, 0.25);
-  --ag-text-primary: #334155;
-  --ag-text-secondary: #64748b;
-  --ag-text-muted: #94a3b8;
-  --ag-grad-from: #8b7fd9;
-  --ag-grad-to: #60a5fa;
-}
-
-/* 3. Sage Green (鼠尾草綠調) */
-.theme-grass {
-  --ag-void-rgb: 242 251 247;
-  --ag-bg-rgb: 242 251 247;
-  --ag-sidebar-rgb: 235 247 241;
-  --ag-panel-rgb: 255 255 255;
-  --ag-surface-rgb: 235 247 241;
-  --ag-elevated-rgb: 255 255 255;
-  --ag-border-rgb: 215 241 230;
-  --ag-border-hover-rgb: 185 233 214;
-  --ag-primary-rgb: 16 185 129;     /* #10B981 鼠尾草綠 */
-  --ag-primary-glow: rgba(16, 185, 129, 0.2);
-  --ag-shadow-glow: 0 2px 8px -2px rgba(16, 185, 129, 0.25);
-  --ag-text-primary: #334155;
-  --ag-text-secondary: #64748b;
-  --ag-text-muted: #94a3b8;
-  --ag-grad-from: #10b981;
-  --ag-grad-to: #3b82f6;
-}
-
-/* 4. Butter Warmth (奶油杏黃調) */
-.theme-khaki {
-  --ag-void-rgb: 254 253 246;
-  --ag-bg-rgb: 254 253 246;
-  --ag-sidebar-rgb: 253 250 236;
-  --ag-panel-rgb: 255 255 255;
-  --ag-surface-rgb: 253 250 236;
-  --ag-elevated-rgb: 255 255 255;
-  --ag-border-rgb: 247 240 212;
-  --ag-border-hover-rgb: 238 227 184;
-  --ag-primary-rgb: 217 119 6;      /* #D97706 奶油杏黃琥珀 */
-  --ag-primary-glow: rgba(217, 119, 6, 0.2);
-  --ag-shadow-glow: 0 2px 8px -2px rgba(217, 119, 6, 0.25);
-  --ag-text-primary: #334155;
-  --ag-text-secondary: #64748b;
-  --ag-text-muted: #94a3b8;
-  --ag-grad-from: #d97706;
-  --ag-grad-to: #8b7fd9;
-}
-
-/* 5. Cornflower Blue (恬淡矢車菊藍調 - 澄澈天藍) */
-.theme-indigo {
-  --ag-void-rgb: 240 247 255;
-  --ag-bg-rgb: 240 247 255;
-  --ag-sidebar-rgb: 232 243 255;
-  --ag-panel-rgb: 255 255 255;
-  --ag-surface-rgb: 232 243 255;
-  --ag-elevated-rgb: 255 255 255;
-  --ag-border-rgb: 219 234 254;
-  --ag-border-hover-rgb: 191 219 254;
-  --ag-primary-rgb: 37 99 235;      /* #2563EB 澄澈恬淡矢車菊藍 */
-  --ag-primary-glow: rgba(37, 99, 235, 0.2);
-  --ag-shadow-glow: 0 2px 8px -2px rgba(37, 99, 235, 0.25);
-  --ag-text-primary: #334155;
-  --ag-text-secondary: #64748b;
-  --ag-text-muted: #94a3b8;
-  --ag-grad-from: #2563eb;
-  --ag-grad-to: #60a5fa;
-}
-
-/* 6. Slate Minimalist (沉穩極簡灰階) */
-.theme-slate {
+/* 1. Default & Slate Minimalist (曜石淺灰 - 沉穩極簡灰階) */
+:root, .theme-slate {
   --ag-void-rgb: 248 250 252;
   --ag-bg-rgb: 248 250 252;
   --ag-sidebar-rgb: 241 245 249;
@@ -118,6 +17,7 @@
   --ag-border-rgb: 226 232 240;
   --ag-border-hover-rgb: 203 213 225;
   --ag-primary-rgb: 71 85 105;      /* #475569 曜石深石墨灰 */
+  --ag-code-rgb: 51 65 85;          /* #334155 */
   --ag-primary-glow: rgba(71, 85, 105, 0.2);
   --ag-shadow-glow: 0 2px 8px -2px rgba(71, 85, 105, 0.25);
   --ag-text-primary: #334155;
@@ -127,7 +27,91 @@
   --ag-grad-to: #334155;
 }
 
-/* 7. Dark Slate & Charcoal (深炭黑曜 - 專業石墨藍黑高對比) */
+/* 2. Soft Lavender (柔霧薰衣草紫調 - Option B) */
+.theme-lavender {
+  --ag-void-rgb: 253 252 255;       /* #FDFCFF */
+  --ag-bg-rgb: 253 252 255;
+  --ag-sidebar-rgb: 249 247 254;    /* #F9F7FE */
+  --ag-panel-rgb: 255 255 255;
+  --ag-surface-rgb: 249 247 254;
+  --ag-elevated-rgb: 255 255 255;
+  --ag-border-rgb: 241 238 249;     /* #F1EEF9 */
+  --ag-border-hover-rgb: 228 222 245; /* #E4DEF5 */
+  --ag-primary-rgb: 178 168 230;    /* #B2A8E6 */
+  --ag-code-rgb: 109 92 184;        /* #6D5CB8 */
+  --ag-primary-glow: rgba(178, 168, 230, 0.2);
+  --ag-shadow-glow: 0 2px 8px -2px rgba(178, 168, 230, 0.25);
+  --ag-text-primary: #334155;
+  --ag-text-secondary: #64748b;
+  --ag-text-muted: #94a3b8;
+  --ag-grad-from: #b2a8e6;
+  --ag-grad-to: #a3c6f5;
+}
+
+/* 3. Sage Green (鼠尾草綠調 - Option B) */
+.theme-grass {
+  --ag-void-rgb: 250 253 251;       /* #FAFDFB */
+  --ag-bg-rgb: 250 253 251;
+  --ag-sidebar-rgb: 244 250 247;    /* #F4FAF7 */
+  --ag-panel-rgb: 255 255 255;
+  --ag-surface-rgb: 244 250 247;
+  --ag-elevated-rgb: 255 255 255;
+  --ag-border-rgb: 232 243 237;     /* #E8F3ED */
+  --ag-border-hover-rgb: 214 232 223; /* #D6E8DF */
+  --ag-primary-rgb: 122 195 170;    /* #7AC3AA */
+  --ag-code-rgb: 47 126 102;        /* #2F7E66 */
+  --ag-primary-glow: rgba(122, 195, 170, 0.2);
+  --ag-shadow-glow: 0 2px 8px -2px rgba(122, 195, 170, 0.25);
+  --ag-text-primary: #334155;
+  --ag-text-secondary: #64748b;
+  --ag-text-muted: #94a3b8;
+  --ag-grad-from: #7ac3aa;
+  --ag-grad-to: #96beeb;
+}
+
+/* 4. Butter Warmth (奶油杏黃調 - Option B) */
+.theme-khaki {
+  --ag-void-rgb: 255 255 252;       /* #FFFFFC */
+  --ag-bg-rgb: 255 255 252;
+  --ag-sidebar-rgb: 254 253 246;    /* #FEFDF6 */
+  --ag-panel-rgb: 255 255 255;
+  --ag-surface-rgb: 254 253 246;
+  --ag-elevated-rgb: 255 255 255;
+  --ag-border-rgb: 247 243 231;     /* #F7F3E7 */
+  --ag-border-hover-rgb: 239 231 211; /* #EFE7D3 */
+  --ag-primary-rgb: 226 178 114;    /* #E2B272 */
+  --ag-code-rgb: 154 101 32;        /* #9A6520 */
+  --ag-primary-glow: rgba(226, 178, 114, 0.2);
+  --ag-shadow-glow: 0 2px 8px -2px rgba(226, 178, 114, 0.25);
+  --ag-text-primary: #334155;
+  --ag-text-secondary: #64748b;
+  --ag-text-muted: #94a3b8;
+  --ag-grad-from: #e2b272;
+  --ag-grad-to: #b8aee6;
+}
+
+/* 5. Cornflower Blue (恬淡矢車菊藍調 - Option B) */
+.theme-indigo {
+  --ag-void-rgb: 249 251 254;       /* #F9FBFE */
+  --ag-bg-rgb: 249 251 254;
+  --ag-sidebar-rgb: 243 247 252;    /* #F3F7FC */
+  --ag-panel-rgb: 255 255 255;
+  --ag-surface-rgb: 243 247 252;
+  --ag-elevated-rgb: 255 255 255;
+  --ag-border-rgb: 232 239 247;     /* #E8EFF7 */
+  --ag-border-hover-rgb: 213 227 243; /* #D5E3F3 */
+  --ag-primary-rgb: 125 164 232;    /* #7DA4E8 */
+  --ag-code-rgb: 58 102 183;        /* #3A66B7 */
+  --ag-primary-glow: rgba(125, 164, 232, 0.2);
+  --ag-shadow-glow: 0 2px 8px -2px rgba(125, 164, 232, 0.25);
+  --ag-text-primary: #334155;
+  --ag-text-secondary: #64748b;
+  --ag-text-muted: #94a3b8;
+  --ag-grad-from: #7da4e8;
+  --ag-grad-to: #a8c5f4;
+}
+
+/* 6. Dark Slate & Charcoal (深炭黑曜 - 專業石墨藍黑高對比) */
 .theme-dark, .theme-charcoal {
   --ag-void-rgb: 15 23 42;          /* #0F172A 深炭藍黑基底 (Dark Slate) */
   --ag-bg-rgb: 15 23 42;            /* #0F172A 應用程式基底 */
@@ -138,6 +122,7 @@
   --ag-border-rgb: 51 65 85;        /* #334155 邊框線條 */
   --ag-border-hover-rgb: 71 85 105; /* #475569 懸停邊框線條 */
   --ag-primary-rgb: 56 189 248;     /* #38BDF8 曜藍天青高光 */
+  --ag-code-rgb: 56 189 248;        /* #38BDF8 */
   --ag-primary-glow: rgba(56, 189, 248, 0.25);
   --ag-shadow-glow: 0 4px 14px -2px rgba(15, 23, 42, 0.5);
   --ag-text-primary: #F8FAFC;       /* #F8FAFC 晨霧純白主要文字 */
@@ -221,13 +206,13 @@ html, body, #root {
 
 /* Theme Adaptive Inline Code Badge (目錄、程式名稱、路徑、變數) */
 .prose code {
-  color: rgb(var(--ag-primary-rgb));
-  background-color: rgb(var(--ag-primary-rgb) / 0.12);
+  color: rgb(var(--ag-code-rgb));
+  background-color: rgb(var(--ag-code-rgb) / 0.10);
   padding: 0.16em 0.42em;
   border-radius: 0.375rem;
   font-size: 0.875em;
   font-weight: 600;
-  border: 1px solid rgb(var(--ag-primary-rgb) / 0.25);
+  border: 1px solid rgb(var(--ag-code-rgb) / 0.22);
   font-family: inherit;
 }
 

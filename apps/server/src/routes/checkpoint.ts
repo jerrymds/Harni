@@ -1,7 +1,18 @@
 import type { Router } from './router.js';
+import type { VerificationStageName } from '@harni/types';
+import { VALID_VERIFICATION_STAGES } from '@harni/agent-core';
 import { readJsonBody, sendJsonError, sendJsonResponse } from '../utils/http.js';
 import { resolveContextWorkspaceRoot } from '../utils/workspaceSecurity.js';
 import { st } from '../i18n/index.js';
+
+function parseVerificationStages(raw: unknown): VerificationStageName[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const valid = raw.filter(
+    (s): s is VerificationStageName =>
+      typeof s === 'string' && VALID_VERIFICATION_STAGES.has(s as VerificationStageName),
+  );
+  return valid.length > 0 ? valid : undefined;
+}
 
 export function registerCheckpointRoutes(router: Router): void {
   // GET /api/checkpoints - List all checkpoints for current workspace
@@ -50,19 +61,82 @@ export function registerCheckpointRoutes(router: Router): void {
     }
   });
 
+  // POST /api/verification/run - Run unified multi-stage verification pipeline
+  router.post('/api/verification/run', async ({ req, res, ctx, locale }) => {
+    try {
+      let body: { workspaceRoot?: unknown; stages?: unknown; failFast?: unknown };
+      try {
+        body = await readJsonBody<{
+          workspaceRoot?: unknown;
+          stages?: unknown;
+          failFast?: unknown;
+        }>(req, ctx.readBodyOpts);
+      } catch (err: unknown) {
+        if (err instanceof SyntaxError) {
+          sendJsonResponse(res, 400, { error: st(locale, 'http.invalidJsonBody') });
+          return;
+        }
+        throw err;
+      }
+
+      const requestedRoot =
+        typeof body?.workspaceRoot === 'string' && body.workspaceRoot.trim()
+          ? body.workspaceRoot.trim()
+          : undefined;
+      const authorizedRoot = resolveContextWorkspaceRoot(ctx, requestedRoot);
+      const stages = parseVerificationStages(body?.stages);
+      const failFast = typeof body?.failFast === 'boolean' ? body.failFast : undefined;
+
+      const report = await ctx.engine.runVerification(authorizedRoot, {
+        stages,
+        failFast,
+      });
+      sendJsonResponse(res, 200, report);
+    } catch (err: unknown) {
+      sendJsonError(res, err, 500, undefined, locale);
+    }
+  });
+
+  // GET /api/verification/latest - Get latest cached verification report for workspace
+  router.get('/api/verification/latest', ({ res, url, ctx, locale }) => {
+    try {
+      const requestedRoot = url.searchParams.get('workspaceRoot') || undefined;
+      const authorizedRoot = resolveContextWorkspaceRoot(ctx, requestedRoot);
+      const report = ctx.engine.getLatestVerificationReport(authorizedRoot);
+      sendJsonResponse(res, 200, { report });
+    } catch (err: unknown) {
+      sendJsonError(res, err, 500, { report: null }, locale);
+    }
+  });
+
   // POST /api/worktrees/merge - Merge isolated worktree changes
   router.post('/api/worktrees/merge', async ({ req, res, ctx, locale }) => {
     try {
-      const body = await readJsonBody<{ sessionId: string; commitMessage?: string }>(
-        req,
-        ctx.readBodyOpts,
-      );
+      const body = await readJsonBody<{
+        sessionId: string;
+        commitMessage?: string;
+        verifyBeforeMerge?: boolean;
+        force?: boolean;
+        stages?: unknown;
+      }>(req, ctx.readBodyOpts);
       if (!body?.sessionId) {
         sendJsonResponse(res, 400, { success: false, message: st(locale, 'common.missingSessionId') });
         return;
       }
-      const result = await ctx.engine.mergeWorktree(body.sessionId, body.commitMessage);
-      sendJsonResponse(res, result.success ? 200 : 400, result);
+      const stages = parseVerificationStages(body.stages);
+      const hasMergeOptions =
+        body.verifyBeforeMerge !== undefined ||
+        body.force !== undefined ||
+        stages !== undefined;
+      const result = hasMergeOptions
+        ? await ctx.engine.mergeWorktree(body.sessionId, body.commitMessage, {
+            verifyBeforeMerge: body.verifyBeforeMerge,
+            force: body.force,
+            stages,
+          })
+        : await ctx.engine.mergeWorktree(body.sessionId, body.commitMessage);
+      const statusCode = result.success ? 200 : result.blockedByVerification ? 422 : 400;
+      sendJsonResponse(res, statusCode, result);
     } catch (err: unknown) {
       const errorMsg = err instanceof Error ? err.message : String(err);
       sendJsonResponse(res, 500, { success: false, message: errorMsg });
@@ -82,6 +156,73 @@ export function registerCheckpointRoutes(router: Router): void {
     } catch (err: unknown) {
       const errorMsg = err instanceof Error ? err.message : String(err);
       sendJsonResponse(res, 500, { success: false, message: errorMsg });
+    }
+  });
+
+  // GET /api/worktrees - List all active session and swarm worktrees
+  router.get('/api/worktrees', ({ res, ctx }) => {
+    try {
+      const worktrees = ctx.engine.listActiveWorktrees();
+      sendJsonResponse(res, 200, { worktrees });
+    } catch (err: unknown) {
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      sendJsonResponse(res, 500, { worktrees: [], error: errorMsg });
+    }
+  });
+
+  // POST /api/worktrees/create-pr - Auto-commit, push branch, and create a PR via gh CLI
+  router.post('/api/worktrees/create-pr', async ({ req, res, ctx, locale }) => {
+    try {
+      let body: {
+        workspaceRoot?: unknown;
+        branch?: unknown;
+        baseBranch?: unknown;
+        title?: unknown;
+        body?: unknown;
+        draft?: unknown;
+      };
+      try {
+        body = await readJsonBody<{
+          workspaceRoot?: unknown;
+          branch?: unknown;
+          baseBranch?: unknown;
+          title?: unknown;
+          body?: unknown;
+          draft?: unknown;
+        }>(req, ctx.readBodyOpts);
+      } catch (err: unknown) {
+        if (err instanceof SyntaxError) {
+          sendJsonResponse(res, 400, {
+            success: false,
+            message: st(locale, 'http.invalidJsonBody'),
+          });
+          return;
+        }
+        throw err;
+      }
+
+      const requestedRoot =
+        typeof body?.workspaceRoot === 'string' && body.workspaceRoot.trim()
+          ? body.workspaceRoot.trim()
+          : undefined;
+      const authorizedRoot = resolveContextWorkspaceRoot(ctx, requestedRoot);
+
+      const result = await ctx.engine.createWorktreePullRequest({
+        workspaceRoot: authorizedRoot,
+        branch: typeof body?.branch === 'string' && body.branch.trim() ? body.branch.trim() : undefined,
+        baseBranch:
+          typeof body?.baseBranch === 'string' && body.baseBranch.trim()
+            ? body.baseBranch.trim()
+            : undefined,
+        title: typeof body?.title === 'string' && body.title.trim() ? body.title.trim() : undefined,
+        body: typeof body?.body === 'string' && body.body.trim() ? body.body.trim() : undefined,
+        draft: typeof body?.draft === 'boolean' ? body.draft : undefined,
+      });
+
+      sendJsonResponse(res, result.success ? 200 : 400, result);
+    } catch (err: unknown) {
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      sendJsonError(res, err, 500, { success: false, message: errorMsg }, locale);
     }
   });
 

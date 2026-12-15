@@ -151,4 +151,40 @@ export interface GitFileRevertResult {
   message: string;
 }
 
+/**
+ * Unified Worktree target metadata for DiffReviewPanel and delivery APIs
+ */
+export interface WorktreeTargetInfo {
+  id: string;
+  kind: 'session' | 'swarm';
+  label: string;
+  sessionId: string;
+  subagentId?: string;
+  branch: string;
+  worktreePath: string;
+}
+
+/**
+ * Parameters for creating a Pull Request from an isolated worktree
+ */
+export interface CreatePullRequestParams {
+  workspaceRoot: string;
+  branch?: string;
+  baseBranch?: string;
+  title?: string;
+  body?: string;
+  draft?: boolean;
+}
+
+/**
+ * Result payload of creating a Pull Request from an isolated worktree
+ */
+export interface CreatePullRequestResult {
+  success: boolean;
+  url?: string;
+  branch?: string;
+  message: string;
+  missingGhCli?: boolean;
+}
+
 

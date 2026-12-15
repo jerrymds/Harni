@@ -46,6 +46,7 @@ export interface DefaultWorkflowPluginsConfig {
   getDefaultAutoTestEnabled?: () => boolean;
   getDefaultTestCommand?: () => string | undefined;
   getDefaultMaxTestRetries?: () => number;
+  onVerificationReport?: (report: import('@harni/types').VerificationReport) => void;
   executeTerminalCommand?: (
     command: string,
     cwd?: string,
@@ -89,6 +90,7 @@ export function createDefaultWorkflowPlugins(
       getDefaultEnabled: config.getDefaultAutoTestEnabled,
       getDefaultTestCommand: config.getDefaultTestCommand,
       getDefaultMaxRetries: config.getDefaultMaxTestRetries,
+      onVerificationReport: config.onVerificationReport,
     }),
     new RateLimitPlugin(),
   ];

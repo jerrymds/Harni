@@ -12,6 +12,7 @@ import {
   setCurrentLocale,
 } from '../../i18n/index.js';
 import type { AgentStoreState, SettingsSlice } from '../types.js';
+import { isLocalProviderConfig } from '../../utils/localOnly.js';
 import {
   apiFetch,
   DEFAULT_MCP_CONFIG,
@@ -47,6 +48,17 @@ const savedContextWindow = (() => {
   return Number.isFinite(num) && num > 0 ? num : null;
 })();
 
+const VALID_THEMES = new Set(['slate', 'indigo', 'lavender', 'grass', 'khaki', 'dark', 'charcoal']);
+
+/** Resolve initial theme from localStorage, normalizing legacy or unknown values to 'slate'. */
+const getInitialTheme = (): string => {
+  const saved = localStorage.getItem('harni_web_theme');
+  if (!saved || saved === 'eye-friendly' || saved === 'void' || !VALID_THEMES.has(saved)) {
+    return 'slate';
+  }
+  return saved;
+};
+
 const ensureGitWorkspacePluginEnabled = (get: () => AgentStoreState): void => {
   const gitPlugin = get().workflowPlugins.find((p) => p.id === 'harni.git-workspace');
   if (gitPlugin && !gitPlugin.enabled) {
@@ -64,7 +76,7 @@ export const createSettingsSlice: StateCreator<AgentStoreState, [], [], Settings
   customProviders: loadSavedCustomProviders(),
   isSettingsOpen: false,
   settingsInitialTab: null,
-  theme: localStorage.getItem('harni_web_theme') || 'eye-friendly',
+  theme: getInitialTheme(),
   locale: getInitialLocale(),
   fontSize: localStorage.getItem('harni_web_font_size') || 'sm',
   codeFont: localStorage.getItem('harni_web_code_font') || 'fira',
@@ -82,6 +94,7 @@ export const createSettingsSlice: StateCreator<AgentStoreState, [], [], Settings
   subagentsEnabled: localStorage.getItem('harni_web_subagents_enabled') !== 'false',
   subagentModelTierMaps: loadSavedSubagentModelTierMaps(),
   strictOrchestration: localStorage.getItem('harni_web_strict_orchestration') === 'true',
+  localOnlyMode: localStorage.getItem('harni_web_local_only_mode') === 'true',
   contextWindow: savedContextWindow,
   modelContextWindows: loadSavedModelContextWindows(),
   quotaInfo: null,
@@ -154,7 +167,7 @@ export const createSettingsSlice: StateCreator<AgentStoreState, [], [], Settings
     get().setCustomProviders(updated);
     get().deleteCredential(providerId);
     if (get().selectedProvider === providerId) {
-      get().setProvider('antigravity');
+      get().setProvider(get().localOnlyMode ? 'ollama' : 'antigravity');
     }
   },
 
@@ -284,6 +297,25 @@ export const createSettingsSlice: StateCreator<AgentStoreState, [], [], Settings
     safeStorageSet('harni_web_strict_orchestration', String(enabled));
     set({ strictOrchestration: enabled });
     syncSettingsToDB({ strict_orchestration: String(enabled) });
+  },
+
+  setLocalOnlyMode: (enabled) => {
+    const next = Boolean(enabled);
+    safeStorageSet('harni_web_local_only_mode', String(next));
+    set({ localOnlyMode: next });
+    syncSettingsToDB({ local_only_mode: String(next) });
+    if (next) {
+      const state = get();
+      const currentProvider = state.selectedProvider;
+      const customProv = (state.customProviders || []).find((p) => p.id === currentProvider);
+      const currentBaseUrl =
+        state.providerBaseUrls[currentProvider] ||
+        (currentProvider === 'custom' ? state.customBaseUrl : undefined) ||
+        customProv?.defaultBaseUrl;
+      if (!isLocalProviderConfig(currentProvider, currentBaseUrl)) {
+        state.setProvider('ollama');
+      }
+    }
   },
 
   setContextWindow: (contextWindow) => {

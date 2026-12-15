@@ -38,6 +38,8 @@ export interface SwarmToolParams {
   tasks?: string[];
   maxTokensBudget?: number;
   timeoutMs?: number;
+  writablePaths?: string[];
+  readonlyPaths?: string[];
   limit?: number;
   since?: number;
   sinceId?: string;
@@ -145,6 +147,18 @@ export class SwarmTool extends BaseTool<SwarmToolParams> {
       timeoutMs: {
         type: 'number',
         description: 'Optional wall-clock timeout in ms per worker.',
+      },
+      writablePaths: {
+        type: 'array',
+        items: { type: 'string' },
+        description:
+          'Optional whitelist of workspace-relative paths or globs new worker(s) are allowed to modify (for action="add").',
+      },
+      readonlyPaths: {
+        type: 'array',
+        items: { type: 'string' },
+        description:
+          'Optional blacklist of workspace-relative paths or globs new worker(s) must never modify (for action="add", takes precedence over writablePaths).',
       },
       limit: {
         type: 'number',
@@ -754,9 +768,12 @@ export class SwarmTool extends BaseTool<SwarmToolParams> {
       anthropicOAuth: context.anthropicOAuth,
       openaiOAuth: context.openaiOAuth,
       openaiAccountId: context.openaiAccountId,
+      localOnlyMode: context.localOnlyMode,
       background: true,
       maxTokensBudget: params.maxTokensBudget,
       timeoutMs: params.timeoutMs,
+      writablePaths: params.writablePaths,
+      readonlyPaths: params.readonlyPaths,
       isolation,
       autoMergeWorktree,
       forkedFrom: params.fork,

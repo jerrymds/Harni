@@ -6,10 +6,19 @@ export interface ParsedSubagentRule {
   model?: string;
   modelTier?: SubagentModelTier;
   allowedTools?: string[];
+  writablePaths?: string[];
+  readonlyPaths?: string[];
   systemPrompt?: string;
   maxTurns?: number;
   maxTokensBudget?: number;
   timeoutMs?: number;
+}
+
+function parsePathList(raw: string): string[] {
+  return raw
+    .split(/[,，]/)
+    .map((item) => item.trim().replace(/^[`'"]+|[`'"]+$/g, '').trim())
+    .filter(Boolean);
 }
 
 const WRITE_TOOL_NAMES = new Set([
@@ -149,6 +158,30 @@ export class HarnirulesParser {
             continue;
           }
 
+          // Writable Paths: apps/web/**, packages/types/src/ui.ts
+          const writableMatch = itemText.match(
+            /^(?:\*{1,2}|_{1,2})?(?:writable\s*paths?|writable|可寫路徑|允許修改(?:路徑)?)(?:\*{1,2}|_{1,2})?\s*:\s*(.+)$/i,
+          );
+          if (writableMatch) {
+            const parsedPaths = parsePathList(writableMatch[1]);
+            if (parsedPaths.length > 0) {
+              currentRule.writablePaths = parsedPaths;
+            }
+            continue;
+          }
+
+          // Readonly Paths: apps/web/package.json, *.lock
+          const readonlyMatch = itemText.match(
+            /^(?:\*{1,2}|_{1,2})?(?:read[-_\s]?only\s*paths?|readonly|唯讀路徑|禁止修改(?:路徑)?)(?:\*{1,2}|_{1,2})?\s*:\s*(.+)$/i,
+          );
+          if (readonlyMatch) {
+            const parsedPaths = parsePathList(readonlyMatch[1]);
+            if (parsedPaths.length > 0) {
+              currentRule.readonlyPaths = parsedPaths;
+            }
+            continue;
+          }
+
           // Instructions: 專門進行長上下文搜索
           const instMatch = itemText.match(
             /^(?:\*{1,2}|_{1,2})?(?:instructions?|system\s*prompt|prompt|指引|提示詞)(?:\*{1,2}|_{1,2})?\s*:\s*(.+)$/i,
@@ -225,6 +258,12 @@ export class HarnirulesParser {
         if (rule.maxTurns) existing.maxTurns = rule.maxTurns;
         if (rule.maxTokensBudget) existing.maxTokensBudget = rule.maxTokensBudget;
         if (rule.timeoutMs) existing.timeoutMs = rule.timeoutMs;
+        if (rule.writablePaths && rule.writablePaths.length > 0) {
+          existing.writablePaths = [...rule.writablePaths];
+        }
+        if (rule.readonlyPaths && rule.readonlyPaths.length > 0) {
+          existing.readonlyPaths = [...rule.readonlyPaths];
+        }
         appliedCount++;
       } else {
         // Create new dynamic subagent definition
@@ -242,6 +281,12 @@ export class HarnirulesParser {
           maxTurns: rule.maxTurns || 15,
           maxTokensBudget: rule.maxTokensBudget,
           timeoutMs: rule.timeoutMs,
+          ...(rule.writablePaths && rule.writablePaths.length > 0
+            ? { writablePaths: [...rule.writablePaths] }
+            : {}),
+          ...(rule.readonlyPaths && rule.readonlyPaths.length > 0
+            ? { readonlyPaths: [...rule.readonlyPaths] }
+            : {}),
         };
         definitions.set(newDef.name, newDef);
         appliedCount++;

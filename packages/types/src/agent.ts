@@ -235,6 +235,51 @@ import type { ToolCallRequest } from './tools.js';
 import type { FileDiff } from './files.js';
 
 /**
+ * Verification pipeline stage identifiers
+ */
+export type VerificationStageName = 'typecheck' | 'lint' | 'build' | 'test';
+
+/**
+ * Execution outcome of a single verification stage
+ */
+export type VerificationStageStatus = 'passed' | 'failed' | 'skipped';
+
+/**
+ * Result of a single verification stage execution
+ */
+export interface VerificationStageResult {
+  stage: VerificationStageName;
+  status: VerificationStageStatus;
+  command?: string;
+  exitCode?: number;
+  durationMs: number;
+  output?: string;
+  errorSummary?: string;
+}
+
+/**
+ * Unified multi-stage verification report
+ */
+export interface VerificationReport {
+  passed: boolean;
+  workspaceRoot: string;
+  stages: VerificationStageResult[];
+  failedStage?: VerificationStageName;
+  totalDurationMs: number;
+  timestamp: number;
+}
+
+/**
+ * Worktree merge operation result (with optional verification gate details)
+ */
+export interface WorktreeMergeResult {
+  success: boolean;
+  message: string;
+  blockedByVerification?: boolean;
+  verificationReport?: VerificationReport;
+}
+
+/**
  * Configuration for Auto Test-Driven Repair loop
  */
 export interface AutoTestConfig {
@@ -242,6 +287,10 @@ export interface AutoTestConfig {
   testCommand?: string;
   maxRetries?: number;
   timeoutMs?: number;
+  /** 指定要執行的驗證階段，預設為 ['typecheck', 'lint', 'build', 'test'] */
+  stages?: VerificationStageName[];
+  /** 各階段自訂指令覆寫 */
+  commands?: Partial<Record<VerificationStageName, string>>;
 }
 
 /**
@@ -254,6 +303,7 @@ export interface AutoTestStatus {
   retries: number;
   lastError?: string;
   durationMs?: number;
+  verificationReport?: VerificationReport;
 }
 
 /**
@@ -331,6 +381,26 @@ export interface ChatSession {
 export type SubagentModelTier = 'inherit' | 'fast' | 'reasoning';
 
 /**
+ * Per-task / per-subagent file modification scope policy
+ */
+export interface FileScopePolicy {
+  /** 允許修改的相對路徑／glob 清單（未設定或空陣列表示無白名單限制） */
+  writablePaths?: string[];
+  /** 禁止修改的相對路徑／glob 清單（優先級高於 writablePaths） */
+  readonlyPaths?: string[];
+}
+
+/**
+ * Result of post-execution / pre-merge out-of-scope file audit and revert
+ */
+export interface ScopeViolationAuditResult {
+  checked: boolean;
+  violatingFiles: string[];
+  revertedFiles: string[];
+  failedReverts: Array<{ path: string; reason: string }>;
+}
+
+/**
  * Subagent Definition metadata and capabilities
  */
 export interface SubagentDefinition {
@@ -347,6 +417,8 @@ export interface SubagentDefinition {
   maxTurns?: number;
   maxTokensBudget?: number;
   timeoutMs?: number;
+  writablePaths?: string[];
+  readonlyPaths?: string[];
 }
 
 /**

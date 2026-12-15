@@ -48,7 +48,7 @@ export const McpRawEditor: React.FC<McpRawEditorProps> = ({
       />
 
       <p className="text-[11px] text-ag-textMuted">
-        {t('mcp.rawEditor.hintBefore')}<code className="text-ag-primary font-mono">mcpServers</code>{t('mcp.rawEditor.hintAfter')}
+        {t('mcp.rawEditor.hintBefore')}<code className="text-ag-code font-mono">mcpServers</code>{t('mcp.rawEditor.hintAfter')}
       </p>
     </div>
   );

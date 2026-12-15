@@ -5,6 +5,7 @@ import type {
   FileDiagnosticsResult,
   LLMProviderType,
   ModelQuotaResponse,
+  ScopeViolationAuditResult,
   SubagentInstanceInfo,
   SubagentModelTier,
   SubagentStatus,
@@ -41,9 +42,12 @@ export interface SpawnSubagentParams {
   anthropicOAuth?: boolean;
   openaiOAuth?: boolean;
   openaiAccountId?: string;
+  localOnlyMode?: boolean;
   background?: boolean;
   maxTokensBudget?: number;
   timeoutMs?: number;
+  writablePaths?: string[];
+  readonlyPaths?: string[];
   isolation?: SwarmWorkspaceMode;
   autoMergeWorktree?: boolean;
   alias?: string;
@@ -74,6 +78,7 @@ export interface SubagentExecutionResult {
   worktreePath?: string;
   worktreeBranch?: string;
   worktreeMerged?: boolean;
+  scopeAudit?: ScopeViolationAuditResult;
 }
 
 export interface SubagentManagerEvents {

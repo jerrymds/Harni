@@ -130,4 +130,329 @@ describe('DiffReviewPanel Component', () => {
     );
     expect(useAgentStore.getState().isDiffReviewOpen).toBe(false);
   });
+
+  it('displays verification gate bar, runs full verification, renders stage badges, and toggles failure summary', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/api/git/changes')) {
+        return new Response(
+          JSON.stringify({
+            isGitRepo: true,
+            files: [],
+            totalAdditions: 0,
+            totalDeletions: 0,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/verification/latest')) {
+        return new Response(JSON.stringify({ report: null }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/verification/run')) {
+        return new Response(
+          JSON.stringify({
+            passed: false,
+            workspaceRoot: '/repo',
+            failedStage: 'typecheck',
+            totalDurationMs: 450,
+            timestamp: 123456,
+            stages: [
+              {
+                stage: 'typecheck',
+                status: 'failed',
+                command: 'pnpm typecheck',
+                exitCode: 2,
+                durationMs: 300,
+                errorSummary: 'src/app.ts(5,1): error TS2322: Type mismatch',
+              },
+              { stage: 'lint', status: 'skipped', durationMs: 0 },
+              { stage: 'build', status: 'passed', command: 'pnpm build', exitCode: 0, durationMs: 150 },
+              { stage: 'test', status: 'skipped', durationMs: 0 },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 200 });
+    });
+
+    render(<DiffReviewPanel />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('verification-gate-bar')).toBeInTheDocument();
+      expect(screen.getByText('尚未執行驗證')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId('run-verification-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByText('驗證失敗 (typecheck)')).toBeInTheDocument();
+      expect(screen.getByTestId('verification-stage-typecheck')).toBeInTheDocument();
+      expect(screen.getByTestId('verification-stage-lint')).toBeInTheDocument();
+      expect(screen.getByTestId('verification-stage-build')).toBeInTheDocument();
+      expect(screen.getByTestId('verification-stage-test')).toBeInTheDocument();
+      expect(screen.getByTestId('verification-error-summary')).toHaveTextContent(
+        'error TS2322: Type mismatch',
+      );
+    });
+
+    const runCall = fetchSpy.mock.calls.find(([u]) => String(u).includes('/api/verification/run'));
+    expect(runCall).toBeDefined();
+    expect(JSON.parse(String(runCall?.[1]?.body))).toEqual({
+      workspaceRoot: '/repo',
+      failFast: false,
+    });
+
+    // Clicking failed stage badge toggles error summary off and back on
+    fireEvent.click(screen.getByTestId('verification-stage-typecheck'));
+    expect(screen.queryByTestId('verification-error-summary')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('verification-stage-typecheck'));
+    expect(screen.getByTestId('verification-error-summary')).toBeInTheDocument();
+  });
+
+  it('switches worktree targets, handles 422 Force Merge, supports Discard confirmation, and creates PR', async () => {
+    let activeWorktreesList = [
+      {
+        id: 'session:sess_diff_1',
+        kind: 'session',
+        label: 'harni/task-sess_diff_1',
+        sessionId: 'sess_diff_1',
+        branch: 'harni/task-sess_diff_1',
+        worktreePath: '/repo/.harni-worktrees/sess_diff_1',
+      },
+      {
+        id: 'swarm:sess_diff_1:sub_coder',
+        kind: 'swarm',
+        label: 'coder',
+        sessionId: 'sess_diff_1',
+        subagentId: 'sub_coder',
+        branch: 'harni/task-sub_coder',
+        worktreePath: '/repo/.harni-worktrees/sub_coder',
+      },
+    ];
+
+    const loadDirectorySpy = vi.fn();
+    useAgentStore.setState({ loadDirectory: loadDirectorySpy });
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes('/api/worktrees/create-pr')) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            url: 'https://github.com/harni/repo/pull/101',
+            branch: 'harni/task-sess_diff_1',
+            message: 'PR created: https://github.com/harni/repo/pull/101',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/worktrees/merge')) {
+        const body = JSON.parse(String(init?.body || '{}')) as { force?: boolean };
+        if (!body.force) {
+          return new Response(
+            JSON.stringify({
+              success: false,
+              blockedByVerification: true,
+              message: 'Verification blocked merge',
+              verificationReport: {
+                passed: false,
+                workspaceRoot: '/repo/.harni-worktrees/sess_diff_1',
+                failedStage: 'lint',
+                totalDurationMs: 210,
+                timestamp: 99999,
+                stages: [
+                  { stage: 'typecheck', status: 'passed', command: 'pnpm typecheck', durationMs: 100 },
+                  {
+                    stage: 'lint',
+                    status: 'failed',
+                    command: 'pnpm lint',
+                    exitCode: 1,
+                    durationMs: 110,
+                    errorSummary: 'Lint error in worktree_file.ts',
+                  },
+                  { stage: 'build', status: 'skipped', durationMs: 0 },
+                  { stage: 'test', status: 'skipped', durationMs: 0 },
+                ],
+              },
+            }),
+            { status: 422, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        activeWorktreesList = activeWorktreesList.filter((w) => w.id !== 'session:sess_diff_1');
+        return new Response(
+          JSON.stringify({
+            success: true,
+            message: 'Merged with force',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/swarm/sess_diff_1/worktree')) {
+        activeWorktreesList = activeWorktreesList.filter((w) => w.id !== 'swarm:sess_diff_1:sub_coder');
+        return new Response(
+          JSON.stringify({
+            success: true,
+            message: 'Swarm worktree discarded',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/worktrees')) {
+        return new Response(JSON.stringify({ worktrees: activeWorktreesList }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/git/changes')) {
+        const isWt = url.includes(encodeURIComponent('/repo/.harni-worktrees/sess_diff_1'));
+        return new Response(
+          JSON.stringify({
+            isGitRepo: true,
+            files: isWt
+              ? [{ path: 'worktree_file.ts', status: 'added', additions: 10, deletions: 0 }]
+              : [{ path: 'main_file.ts', status: 'modified', additions: 1, deletions: 0 }],
+            totalAdditions: isWt ? 10 : 1,
+            totalDeletions: 0,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/verification/latest')) {
+        return new Response(JSON.stringify({ report: null }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('{}', { status: 200 });
+    });
+
+    render(<DiffReviewPanel />);
+
+    // Target switcher appears with main + 2 worktrees
+    await waitFor(() => {
+      expect(screen.getByTestId('worktree-target-switcher')).toBeInTheDocument();
+      expect(screen.getByTestId('target-switch-main')).toBeInTheDocument();
+      expect(screen.getByTestId('target-switch-session:sess_diff_1')).toBeInTheDocument();
+      expect(screen.getByTestId('target-switch-swarm:sess_diff_1:sub_coder')).toBeInTheDocument();
+    });
+    expect(screen.getByText('main_file.ts')).toBeInTheDocument();
+
+    // Switch to session worktree -> re-fetches diff for worktree path & shows delivery footer
+    fireEvent.click(screen.getByTestId('target-switch-session:sess_diff_1'));
+    await waitFor(() => {
+      expect(screen.getByText('worktree_file.ts')).toBeInTheDocument();
+      expect(screen.getByTestId('worktree-delivery-bar')).toBeInTheDocument();
+    });
+
+    // Create PR -> shows clickable PR link
+    fireEvent.change(screen.getByTestId('worktree-pr-title-input'), {
+      target: { value: 'feat: isolated change' },
+    });
+    fireEvent.click(screen.getByTestId('worktree-create-pr-btn'));
+    await waitFor(() => {
+      const link = screen.getByTestId('pr-result-link');
+      expect(link).toHaveAttribute('href', 'https://github.com/harni/repo/pull/101');
+      expect(link).toHaveAttribute('target', '_blank');
+      expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    });
+
+    // Accept & Merge -> hits 422 -> renders failed verification report + Force Merge button
+    fireEvent.click(screen.getByTestId('worktree-accept-merge-btn'));
+    await waitFor(() => {
+      expect(screen.getByText('驗證失敗 (lint)')).toBeInTheDocument();
+      expect(screen.getByTestId('verification-error-summary')).toHaveTextContent(
+        'Lint error in worktree_file.ts',
+      );
+      expect(screen.getByTestId('worktree-force-merge-btn')).toBeInTheDocument();
+    });
+
+    // Click Force Merge -> sends force: true, refreshes directory, and switches back to main
+    fireEvent.click(screen.getByTestId('worktree-force-merge-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('worktree-delivery-success')).toBeInTheDocument();
+      expect(screen.queryByTestId('worktree-delivery-bar')).not.toBeInTheDocument();
+    });
+    const forceCall = fetchSpy.mock.calls.find(
+      ([u, init]) =>
+        String(u).includes('/api/worktrees/merge') &&
+        JSON.parse(String(init?.body || '{}')).force === true,
+    );
+    expect(forceCall).toBeDefined();
+    expect(loadDirectorySpy).toHaveBeenCalledWith('');
+
+    // Switch to swarm worktree and test two-step Discard confirmation
+    fireEvent.click(screen.getByTestId('target-switch-swarm:sess_diff_1:sub_coder'));
+    await waitFor(() => {
+      expect(screen.getByTestId('worktree-discard-btn')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByTestId('worktree-discard-btn'));
+    expect(screen.getByTestId('worktree-confirm-discard-btn')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('worktree-confirm-discard-btn'));
+
+    await waitFor(() => {
+      const discardCall = fetchSpy.mock.calls.find(([u]) =>
+        String(u).includes('/api/swarm/sess_diff_1/worktree'),
+      );
+      expect(discardCall).toBeDefined();
+      expect(JSON.parse(String(discardCall?.[1]?.body || '{}'))).toEqual({
+        subagentId: 'sub_coder',
+        action: 'discard',
+      });
+      expect(screen.queryByTestId('worktree-delivery-bar')).not.toBeInTheDocument();
+    });
+  });
+
+  it('auto-selects target worktree when opened via openDiffReviewForTarget and resets on close', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/api/worktrees')) {
+        return new Response(
+          JSON.stringify({
+            worktrees: [
+              {
+                id: 'session:sess_diff_1',
+                kind: 'session',
+                label: 'harni/task-sess_diff_1',
+                sessionId: 'sess_diff_1',
+                branch: 'harni/task-sess_diff_1',
+                worktreePath: '/repo/.harni-worktrees/sess_diff_1',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/git/changes')) {
+        return new Response(
+          JSON.stringify({ isGitRepo: true, files: [], totalAdditions: 0, totalDeletions: 0 }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/verification/latest')) {
+        return new Response(JSON.stringify({ report: null }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('{}', { status: 200 });
+    });
+
+    useAgentStore.getState().setDiffReviewOpen(false);
+    useAgentStore.getState().openDiffReviewForTarget('/repo/.harni-worktrees/sess_diff_1');
+    expect(useAgentStore.getState().diffReviewTargetPath).toBe('/repo/.harni-worktrees/sess_diff_1');
+
+    render(<DiffReviewPanel />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('worktree-delivery-bar')).toBeInTheDocument();
+    });
+
+    useAgentStore.getState().setDiffReviewOpen(false);
+    expect(useAgentStore.getState().diffReviewTargetPath).toBeNull();
+  });
 });

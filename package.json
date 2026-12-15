@@ -19,7 +19,11 @@
     "test:llm": "tsx scripts/test-llm.ts",
     "lint": "eslint .",
     "typecheck": "tsc -b packages/types packages/agent-core apps/server apps/web",
-    "package:desktop": "powershell -ExecutionPolicy Bypass -File scripts/package-desktop.ps1",
+    "package:desktop": "node scripts/package-desktop.mjs",
+    "package:desktop:win": "node scripts/package-desktop.mjs --win",
+    "package:desktop:mac": "node scripts/package-desktop.mjs --mac",
+    "package:desktop:linux": "node scripts/package-desktop.mjs --linux",
+    "package:desktop:ps1": "powershell -ExecutionPolicy Bypass -File scripts/package-desktop.ps1",
     "clean": "pnpm -r exec rimraf dist"
   },
   "devDependencies": {

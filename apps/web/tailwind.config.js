@@ -20,6 +20,8 @@ export default {
           primary: 'rgb(var(--ag-primary-rgb) / <alpha-value>)',
           primaryLight: 'rgb(var(--ag-primary-rgb) / 0.15)',
           primaryGlow: 'var(--ag-primary-glow)',
+          code: 'rgb(var(--ag-code-rgb) / <alpha-value>)',
+          codeBg: 'rgb(var(--ag-code-rgb) / 0.10)',
           // Theme accents (Soft, low-saturation eye-friendly palette)
           purple: '#8B7FD9',
           purpleLight: '#8B7FD926',

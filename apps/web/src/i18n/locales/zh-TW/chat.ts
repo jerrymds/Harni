@@ -62,8 +62,10 @@ export const chat: DeepStringRecord<typeof EnChat> = {
     },
   },
   worktree: {
-    bannerTitle: 'Worktree 隔離環境中作業',
+    bannerTitle: '隔離分支工作中 — 尚未更動主目錄',
     bannerBranch: '分支: {branch} (不影響主工作區)',
+    review: '審核與驗證',
+    reviewTitle: '開啟此隔離 Worktree 的差異審查與統一驗證關卡',
     merge: '合併 (Merge)',
     mergeTitle: '將 Worktree 中的變更合併回主工作目錄',
     discard: '放棄 (Discard)',

@@ -417,6 +417,12 @@ export function normalizeToolArguments(
               firstDefined(s, ['autoMergeWorktree', 'auto_merge_worktree']),
             );
             const fork = firstDefined<string>(s, ['fork', 'Fork']);
+            const writablePaths = toOptionalStringArray(
+              firstDefined(s, ['writablePaths', 'writable_paths', 'WritablePaths']),
+            );
+            const readonlyPaths = toOptionalStringArray(
+              firstDefined(s, ['readonlyPaths', 'readonly_paths', 'ReadonlyPaths']),
+            );
 
             return {
               typeName: typeName !== undefined ? String(typeName) : 'self',
@@ -429,6 +435,8 @@ export function normalizeToolArguments(
               ...(isolation !== undefined ? { isolation } : {}),
               ...(autoMergeWorktree !== undefined ? { autoMergeWorktree } : {}),
               ...(fork !== undefined ? { fork: String(fork) } : {}),
+              ...(writablePaths !== undefined ? { writablePaths } : {}),
+              ...(readonlyPaths !== undefined ? { readonlyPaths } : {}),
             };
           });
       }
@@ -680,6 +688,16 @@ export function normalizeToolArguments(
 
       const channels = toOptionalStringArray(firstDefined(args, ['channels', 'Channels']));
       if (channels !== undefined) args.channels = channels;
+
+      const writablePaths = toOptionalStringArray(
+        firstDefined(args, ['writablePaths', 'writable_paths', 'WritablePaths']),
+      );
+      if (writablePaths !== undefined) args.writablePaths = writablePaths;
+
+      const readonlyPaths = toOptionalStringArray(
+        firstDefined(args, ['readonlyPaths', 'readonly_paths', 'ReadonlyPaths']),
+      );
+      if (readonlyPaths !== undefined) args.readonlyPaths = readonlyPaths;
 
       const channel = firstDefined<string>(args, ['channel', 'Channel']);
       if (channel !== undefined) args.channel = String(channel);

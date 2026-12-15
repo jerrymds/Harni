@@ -1,9 +1,11 @@
 import type { ToolDefinition, ToolParametersSchema, ToolResult, FileDiff } from '@harni/types';
 import { resolveSafePath } from '../utils/pathSecurity.js';
+import type { SecretGuard } from '../utils/secretGuard.js';
 
 export interface ToolExecutionContext {
   workspaceRoot: string;
   mainWorkspaceRoot?: string;
+  secretGuard?: SecretGuard;
   sessionId?: string;
   taskId?: string;
   provider?: import('@harni/types').LLMProviderType;
@@ -33,6 +35,7 @@ export interface ToolExecutionContext {
   anthropicOAuth?: boolean;
   openaiOAuth?: boolean;
   openaiAccountId?: string;
+  localOnlyMode?: boolean;
   askQuestion?: (params: {
     question: string;
     options?: string[];

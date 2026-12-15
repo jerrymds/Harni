@@ -26,10 +26,6 @@ export const settings: DeepStringRecord<typeof EnSettings> = {
     compactMode: '紧凑显示模式',
     themePresetLabel: '主题风格 (Theme Preset - 实时预览)',
     themes: {
-      eyeFriendly: {
-        name: '晨雾护眼 (Eye-Friendly)',
-        desc: '晨雾灰底与莫兰迪靛青，沉着低饱和护眼',
-      },
       indigo: {
         name: '恬淡矢车菊 (Cornflower)',
         desc: '天空雾底与澄澈湛蓝，清新明亮专注',
@@ -95,6 +91,20 @@ export const settings: DeepStringRecord<typeof EnSettings> = {
     authorizeButton: '授权',
   },
   models: {
+    localOnly: {
+      title: '纯本地隐私模式 (Local-Only Mode)',
+      activeBadge: '已锁定本地',
+      desc: '一键强制所有模型推理、子智能体、长期记忆 Embedding 与后台反思仅能连接至本地端点（Ollama、LM Studio、vLLM 或 localhost），硬性拦截任何云端 API 请求。',
+      toggleAria: '切换 纯本地隐私模式',
+      activeBanner: '纯本地隐私模式已启用 — 已锁定云端服务商选项，引擎将硬性阻断所有对外 LLM、Embedding 与后台反思连接。',
+      lockedProviderTitle: '纯本地隐私模式下已锁定（需配置本地 localhost 端点或关闭纯本地模式）',
+      lockedProviderBadge: '已锁定',
+      remoteBaseUrlWarning: '此 Base URL 指向非本地地址，在纯本地隐私模式下将被引擎拦截。',
+      scopePrimary: '主对话推理',
+      scopeSubagent: '子智能体 / Swarm',
+      scopeEmbedding: '记忆 Embedding',
+      scopeReflection: '后台记忆反思',
+    },
     providersTitle: '模型服务商 ({count})',
     addPresetButton: '添加 / 模板',
     searchProvidersPlaceholder: '筛选服务商...',

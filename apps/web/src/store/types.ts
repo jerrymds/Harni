@@ -212,6 +212,7 @@ export interface WorkspaceSliceState {
   isDocumentViewerOpen: boolean;
   documentViewerWidth: number;
   isDiffReviewOpen: boolean;
+  diffReviewTargetPath: string | null;
   isCommandPaletteOpen: boolean;
   skills: AgentSkill[];
   isLoadingSkills: boolean;
@@ -244,6 +245,8 @@ export interface WorkspaceSliceActions {
   setDocumentViewerOpen: (open: boolean) => void;
   setDocumentViewerWidth: (width: number) => void;
   setDiffReviewOpen: (open: boolean) => void;
+  setDiffReviewTargetPath: (path: string | null) => void;
+  openDiffReviewForTarget: (worktreePath?: string | null) => void;
   setCommandPaletteOpen: (open: boolean) => void;
   fetchSkills: (refresh?: boolean) => Promise<void>;
   rollbackCheckpoint: (sessionId?: string, checkpointId?: string) => Promise<boolean>;
@@ -291,6 +294,7 @@ export interface SettingsSliceState {
   subagentsEnabled: boolean;
   subagentModelTierMaps: Record<string, Partial<Record<SubagentModelTier, string>>>;
   strictOrchestration: boolean;
+  localOnlyMode: boolean;
   contextWindow: number | null;
   modelContextWindows: Record<string, number>;
   quotaInfo: ModelQuotaResponse | null;
@@ -330,6 +334,7 @@ export interface SettingsSliceActions {
     tierMap: Partial<Record<SubagentModelTier, string>>,
   ) => void;
   setStrictOrchestration: (enabled: boolean) => void;
+  setLocalOnlyMode: (enabled: boolean) => void;
   setContextWindow: (contextWindow: number | null) => void;
   setModelContextWindow: (modelId: string, contextWindow: number | null) => void;
   setSettingsOpen: (open: boolean) => void;

@@ -1,6 +1,7 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { BaseTool, type ToolExecutionContext } from './baseTool.js';
+import { defaultSecretGuard } from '../utils/secretGuard.js';
 import type { ListFilesParams, ToolParametersSchema, ToolResult } from '@harni/types';
 
 const DEFAULT_IGNORES = new Set([
@@ -40,6 +41,31 @@ export class ListFilesTool extends BaseTool<ListFilesParams> {
     try {
       const targetRelPath = params.path || '.';
       const safeDir = this.resolveSafePath(targetRelPath, context.workspaceRoot);
+      const resolvedWorkspaceRoot = path.resolve(context.workspaceRoot);
+      const secretGuard = context.secretGuard ?? defaultSecretGuard;
+      await secretGuard.loadWorkspaceRules(context.workspaceRoot);
+
+      const startWorkspaceRel = path
+        .relative(resolvedWorkspaceRoot, safeDir)
+        .replace(/\\/g, '/');
+      if (
+        startWorkspaceRel &&
+        !startWorkspaceRel.startsWith('..') &&
+        secretGuard.checkPathSync(
+          startWorkspaceRel,
+          'discover',
+          true,
+          context.workspaceRoot,
+        ).blocked
+      ) {
+        return {
+          toolCallId: '',
+          isError: false,
+          output: '(empty directory)',
+          summary: `Found 0 items in ${targetRelPath}`,
+        };
+      }
+
       const isRecursive = params.recursive ?? true;
       const rawPattern = params.pattern?.trim();
       let patternRegex: RegExp | null = null;
@@ -65,13 +91,30 @@ export class ListFilesTool extends BaseTool<ListFilesParams> {
         for (const dirent of dirents) {
           if (DEFAULT_IGNORES.has(dirent.name)) continue;
 
+          const fullPath = path.join(currentDir, dirent.name);
           const relPath = path.join(relativePrefix, dirent.name).replace(/\\/g, '/');
-          if (dirent.isDirectory()) {
+          const workspaceRelPath = path
+            .relative(resolvedWorkspaceRoot, fullPath)
+            .replace(/\\/g, '/');
+          const isDir = dirent.isDirectory();
+
+          if (
+            secretGuard.checkPathSync(
+              workspaceRelPath,
+              'discover',
+              isDir,
+              context.workspaceRoot,
+            ).blocked
+          ) {
+            continue;
+          }
+
+          if (isDir) {
             if (matchesFilter(relPath, dirent.name)) {
               entries.push(`${relPath}/`);
             }
             if (isRecursive) {
-              await walk(path.join(currentDir, dirent.name), relPath, depth + 1);
+              await walk(fullPath, relPath, depth + 1);
             }
           } else if (matchesFilter(relPath, dirent.name)) {
             entries.push(relPath);

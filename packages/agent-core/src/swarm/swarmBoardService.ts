@@ -335,6 +335,10 @@ export class SwarmBoardService extends EventEmitter {
     return this.toPublicBoard(board);
   }
 
+  public listBoards(): SwarmBoardState[] {
+    return Array.from(this.boards.values()).map((board) => this.toPublicBoard(board));
+  }
+
   public setTitle(sessionId: string, title: string): SwarmBoardState {
     const board = this.getOrCreateBoard(sessionId);
     board.title = title.trim();

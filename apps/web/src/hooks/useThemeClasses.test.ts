@@ -10,12 +10,12 @@ describe('computeThemeClasses', () => {
     expect(computeThemeClasses('dark', 'base', 'fira', false)).toContain('theme-dark');
     expect(computeThemeClasses('charcoal', 'base', 'fira', false)).toContain('theme-dark');
     expect(computeThemeClasses('slate', 'base', 'fira', false)).toContain('theme-slate');
-    expect(computeThemeClasses('void', 'base', 'fira', false)).toContain('theme-eye-friendly');
-    expect(computeThemeClasses('eye-friendly', 'base', 'fira', false)).toContain('theme-eye-friendly');
+    expect(computeThemeClasses('void', 'base', 'fira', false)).toContain('theme-slate');
+    expect(computeThemeClasses('eye-friendly', 'base', 'fira', false)).toContain('theme-slate');
   });
 
   it('falls back to default theme for unknown themes', () => {
-    expect(computeThemeClasses('unknown-theme', 'base', 'fira', false)).toContain('theme-eye-friendly');
+    expect(computeThemeClasses('unknown-theme', 'base', 'fira', false)).toContain('theme-slate');
   });
 
   it('correctly maps font size classes', () => {
