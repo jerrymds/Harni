@@ -4,6 +4,7 @@ import type {
   TailorSubagentOptions,
   HarnessExperience,
 } from '@harni/types';
+import type { DecisionService } from '../decision/decisionService.js';
 import { formatExperiencesForPrompt } from './experienceFormat.js';
 
 interface IntentPattern {
@@ -572,6 +573,41 @@ export class DynamicSubagentHarness {
   }
 
   /**
+   * Asynchronously analyzes task intent using DecisionService when enabled,
+   * falling back transparently to the synchronous heuristic classifier.
+   */
+  public static async analyzeIntentAsync(
+    taskPrompt: string,
+    role?: string,
+    decisionService?: DecisionService,
+  ): Promise<{
+    intent: SubagentTaskIntent;
+    confidence: number;
+    source: 'decision_model' | 'heuristic';
+  }> {
+    if (decisionService?.isFeatureEnabled('subagentIntent')) {
+      const decision = await decisionService.classifySubagentIntent(
+        taskPrompt,
+        role,
+      );
+      if (decision) {
+        return {
+          intent: decision.intent,
+          confidence: decision.confidence,
+          source: 'decision_model',
+        };
+      }
+    }
+
+    const fallback = DynamicSubagentHarness.analyzeIntent(taskPrompt, role);
+    return {
+      intent: fallback.intent,
+      confidence: fallback.confidence,
+      source: 'heuristic',
+    };
+  }
+
+  /**
    * Complete end-to-end tailoring: analyzes intent, prunes tools, synthesizes system prompt,
    * and compiles constraints and applied experiences.
    */
@@ -587,6 +623,51 @@ export class DynamicSubagentHarness {
       role,
     );
 
+    return DynamicSubagentHarness.buildTailoredConfig(
+      options,
+      role,
+      intent,
+      confidence,
+      'heuristic',
+    );
+  }
+
+  /**
+   * Asynchronous end-to-end tailoring using DecisionService when available,
+   * falling back transparently to heuristic classification.
+   */
+  public static async tailorAsync(
+    options: TailorSubagentOptions & { decisionService?: DecisionService },
+  ): Promise<TailoredSubagentConfig> {
+    const role =
+      options.role ||
+      options.baseDefinition?.role ||
+      options.baseDefinition?.name ||
+      'subagent';
+
+    const { intent, confidence, source } =
+      await DynamicSubagentHarness.analyzeIntentAsync(
+        options.taskPrompt,
+        role,
+        options.decisionService,
+      );
+
+    return DynamicSubagentHarness.buildTailoredConfig(
+      options,
+      role,
+      intent,
+      confidence,
+      source,
+    );
+  }
+
+  private static buildTailoredConfig(
+    options: TailorSubagentOptions,
+    role: string,
+    intent: SubagentTaskIntent,
+    confidence: number,
+    classificationSource: 'decision_model' | 'heuristic',
+  ): TailoredSubagentConfig {
     const basePool =
       options.availableTools ??
       options.baseDefinition?.allowedTools ??
@@ -654,6 +735,7 @@ export class DynamicSubagentHarness {
       prunedTools,
       systemPrompt,
       confidenceScore: confidence,
+      classificationSource,
       appliedExperiences: options.experiences?.map((e) => e.id),
       constraints: mergedConstraints,
     };

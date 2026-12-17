@@ -118,6 +118,21 @@ export const zhCN: ServerMessageCatalog = {
   'memories.notFound': '未找到指定的记忆条目',
   'memories.invalidPromoteTarget': "无效的 target，应为 'harnirules' 或 'skill'",
 
+  // Decision model routes
+  'decision.invalidProvider': "无效的 provider，应为 'gemini'",
+  'decision.enabledBoolean': 'enabled 必须为布尔值',
+  'decision.baseUrlString': 'baseURL 必须为字符串',
+  'decision.baseUrlInvalid': 'baseURL 必须为有效的 URL',
+  'decision.baseUrlProtocol': 'baseURL 必须使用 http: 或 https: 协议',
+  'decision.modelString': 'model 必须为字符串',
+  'decision.modelRequired': '启用决策模型时，model 不能为空',
+  'decision.useSharedGeminiKeyBoolean': 'useSharedGeminiKey 必须为布尔值',
+  'decision.timeoutRange': 'timeoutMs 必须为介于 500 与 15000 之间的整数',
+  'decision.minConfidenceRange': 'minConfidence 必须为介于 0.5 与 0.99 之间的有限数值',
+  'decision.featuresObject': 'features 必须为包含布尔值 subagentIntent 与 memoryRerank 标志的对象',
+  'decision.apiKeyString': 'apiKey 必须为字符串',
+  'decision.missingApiKey': '测试决策模型连接需要提供 Gemini API 密钥',
+
   // Workspace routes
   'workspace.browseDialogPrompt': '请选择项目工作目录',
 

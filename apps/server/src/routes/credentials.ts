@@ -1,6 +1,7 @@
 import type { Router } from './router.js';
 import { readJsonBody, sendJsonError, sendJsonResponse } from '../utils/http.js';
 import { st } from '../i18n/index.js';
+import { syncDecisionConfigFromDb } from './decision.js';
 
 export function registerCredentialsRoutes(router: Router): void {
   // --- Credentials REST Endpoints (Encrypted Vault) ---
@@ -22,6 +23,9 @@ export function registerCredentialsRoutes(router: Router): void {
       }
 
       ctx.dbService.setApiKey(body.provider, body.apiKey || '');
+      if (body.provider.trim().toLowerCase() === 'gemini') {
+        syncDecisionConfigFromDb(ctx.dbService, ctx.engine);
+      }
       const credentials = ctx.dbService.getAllCredentialsStatus();
       sendJsonResponse(res, 200, { success: true, credentials });
     } catch (err: unknown) {
@@ -34,6 +38,9 @@ export function registerCredentialsRoutes(router: Router): void {
       const provider = (params.provider || '').trim();
       if (provider) {
         ctx.dbService.deleteApiKey(provider);
+        if (provider.toLowerCase() === 'gemini') {
+          syncDecisionConfigFromDb(ctx.dbService, ctx.engine);
+        }
       }
       const credentials = ctx.dbService.getAllCredentialsStatus();
       sendJsonResponse(res, 200, { success: true, credentials });

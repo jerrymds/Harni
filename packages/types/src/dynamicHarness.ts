@@ -19,6 +19,7 @@ export interface TailoredSubagentConfig {
   prunedTools: string[];
   systemPrompt: string;
   confidenceScore: number;
+  classificationSource?: 'decision_model' | 'heuristic';
   appliedExperiences?: string[];
   constraints: string[];
 }

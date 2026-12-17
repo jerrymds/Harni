@@ -1,5 +1,7 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { DynamicSubagentHarness } from '../src/harness/dynamicSubagentHarness.js';
+import { DecisionService } from '../src/decision/decisionService.js';
+import type { DecisionModelConfig } from '@harni/types';
 import type {
   HarnessExperience,
   SubagentDefinition,
@@ -508,6 +510,74 @@ describe('DynamicSubagentHarness', () => {
       expect(tailored.prunedTools).toContain('contrastive_probe');
       expect(tailored.prunedTools).not.toContain('write_to_file');
       expect(tailored.prunedTools).not.toContain('replace_file_content');
+    });
+  });
+
+  describe('6. Async Decision Model Tailoring (tailorAsync & analyzeIntentAsync)', () => {
+    const enabledConfig: DecisionModelConfig = {
+      enabled: true,
+      provider: 'gemini',
+      baseURL: 'https://generativelanguage.googleapis.com',
+      model: 'gemini-decision-2',
+      useSharedGeminiKey: false,
+      apiKey: 'test-key',
+      timeoutMs: 2500,
+      minConfidence: 0.75,
+      features: {
+        subagentIntent: true,
+        memoryRerank: true,
+      },
+    };
+
+    it('uses DecisionService classification when available and above minConfidence', async () => {
+      const decideMock = vi.fn(async () => ({
+        answers: {
+          intent: {
+            type: 'choice' as const,
+            choice: 'investigation',
+            probabilities: { investigation: 0.94, general: 0.06 },
+            confidence: 0.94,
+          },
+        },
+        latencyMs: 25,
+      }));
+      const decisionService = new DecisionService(enabledConfig, () => ({
+        decide: decideMock,
+      }));
+
+      const tailored = await DynamicSubagentHarness.tailorAsync({
+        taskPrompt: 'Please check how the billing pipeline handles retries',
+        role: 'Researcher',
+        availableTools: allTools,
+        decisionService,
+      });
+
+      expect(decideMock).toHaveBeenCalledTimes(1);
+      expect(tailored.intent).toBe('investigation');
+      expect(tailored.confidenceScore).toBe(0.94);
+      expect(tailored.classificationSource).toBe('decision_model');
+      expect(tailored.prunedTools).not.toContain('write_to_file');
+      expect(tailored.prunedTools).not.toContain('execute_command');
+    });
+
+    it('falls back transparently to heuristic classifier when DecisionService errors or returns low confidence', async () => {
+      const decideMock = vi.fn(async () => {
+        throw new Error('decision timeout');
+      });
+      const decisionService = new DecisionService(enabledConfig, () => ({
+        decide: decideMock,
+      }));
+
+      const tailored = await DynamicSubagentHarness.tailorAsync({
+        taskPrompt: 'Fix a typo in the auth middleware and replace string on line 42',
+        availableTools: allTools,
+        decisionService,
+      });
+
+      expect(decideMock).toHaveBeenCalledTimes(1);
+      expect(tailored.intent).toBe('surgical_edit');
+      expect(tailored.classificationSource).toBe('heuristic');
+      expect(tailored.prunedTools).not.toContain('execute_command');
     });
   });
 });

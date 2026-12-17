@@ -40,6 +40,7 @@ import { MemorySearchTool } from '../tools/memorySearch.js';
 import { MemorySaveTool } from '../tools/memorySave.js';
 import { MemoryForgetTool } from '../tools/memoryForget.js';
 import type { MemoryService } from '../memory/memoryService.js';
+import type { DecisionService } from '../decision/decisionService.js';
 import {
   auditAndRevertOutOfScopeChanges,
   hasActiveFileScope,
@@ -98,6 +99,7 @@ export interface SubagentManagerConfig {
   ) => Promise<{ answers: string[]; customInput?: string }>;
   pluginManager?: import('../plugins/pluginManager.js').WorkflowPluginManager;
   memoryService?: MemoryService;
+  decisionService?: DecisionService;
   getAvailableModelsWithQuota?: () => Promise<ModelQuotaResponse | null>;
   localOnlyMode?: boolean;
 }
@@ -130,6 +132,7 @@ export class SubagentManager extends EventEmitter {
   private localOnlyMode: boolean = false;
   private pluginManager?: import('../plugins/pluginManager.js').WorkflowPluginManager;
   private memoryService?: MemoryService;
+  private decisionService?: DecisionService;
   private getAvailableModelsWithQuota?: () => Promise<ModelQuotaResponse | null>;
   private getExperiencesForPrompt?: (
     query: string,
@@ -183,6 +186,7 @@ export class SubagentManager extends EventEmitter {
     this.askUserQuestion = config.askUserQuestion;
     this.pluginManager = config.pluginManager;
     this.memoryService = config.memoryService;
+    this.decisionService = config.decisionService;
     this.getAvailableModelsWithQuota = config.getAvailableModelsWithQuota;
     this.registry = new SubagentRegistry(true);
     if (config.modelTierMap) {
@@ -206,6 +210,10 @@ export class SubagentManager extends EventEmitter {
 
   public setMemoryService(memoryService?: MemoryService): void {
     this.memoryService = memoryService;
+  }
+
+  public setDecisionService(service?: DecisionService): void {
+    this.decisionService = service;
   }
 
   public setQuotaProvider(fn?: () => Promise<ModelQuotaResponse | null>): void {
@@ -579,13 +587,14 @@ export class SubagentManager extends EventEmitter {
                 ]
               : undefined;
 
-          const tailored = DynamicSubagentHarness.tailor({
+          const tailored = await DynamicSubagentHarness.tailorAsync({
             taskPrompt: params.prompt,
             role: effectiveRole,
             baseDefinition: definition,
             availableTools: availableToolsForTailor,
             experiences,
             skipIntentPruning,
+            decisionService: this.decisionService,
           });
 
           effectiveDefinition = {

@@ -58,3 +58,4 @@ env/
 apps/desktop/release/
 apps/desktop/resources/
 apps/desktop/.deploy/
+.agents

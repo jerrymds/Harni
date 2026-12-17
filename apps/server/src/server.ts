@@ -35,6 +35,7 @@ import { registerDbRoutes } from './routes/db.js';
 import { registerCheckpointRoutes } from './routes/checkpoint.js';
 import { registerPluginsRoutes } from './routes/plugins.js';
 import { registerMemoriesRoutes } from './routes/memories.js';
+import { registerDecisionRoutes, syncDecisionConfigFromDb } from './routes/decision.js';
 import { registerSwarmRoutes } from './routes/swarm.js';
 import type { McpServerConfig } from '@harni/agent-core';
 import { AntigravityQuotaService } from './services/antigravityQuotaService.js';
@@ -195,6 +196,8 @@ export function createApp(config: ServerConfig = {}): AppInstance {
     }
   }
 
+  syncDecisionConfigFromDb(dbService, engine);
+
   for (const [key, val] of Object.entries(savedSettings)) {
     if (key.startsWith('plugin_enabled_')) {
       const pluginId = key.slice('plugin_enabled_'.length);
@@ -249,6 +252,7 @@ export function createApp(config: ServerConfig = {}): AppInstance {
   registerCheckpointRoutes(router);
   registerPluginsRoutes(router);
   registerMemoriesRoutes(router);
+  registerDecisionRoutes(router);
   registerSwarmRoutes(router);
 
   const staticService = process.env.HARNI_STATIC_DIR

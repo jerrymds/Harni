@@ -53,6 +53,7 @@ import { McpManager } from './Mcp/McpManager.js';
 import { MemoryManager } from './Memory/MemoryManager.js';
 import { ProviderModal } from './Models/ProviderModal.js';
 import { AntigravityQuotaPool } from './Models/AntigravityQuotaPool.js';
+import { DecisionModelSection } from './Models/DecisionModelSection.js';
 import { getProviderConfig, resolveAllProviders } from './Models/providerRegistry.js';
 
 type SettingsTab = 'models' | 'tools' | 'skills' | 'memory' | 'mcp' | 'appearance';
@@ -798,6 +799,8 @@ ${t('settings.skills.templateStep3')}
                   </div>
                 )}
               </div>
+
+              <DecisionModelSection />
 
               <div className="flex flex-col md:flex-row gap-5">
               {/* LEFT SIDEBAR: Provider List & Add/Marketplace Action */}

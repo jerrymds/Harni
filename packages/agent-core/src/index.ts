@@ -58,5 +58,6 @@ export * from './utils/secretGuard.js';
 export * from './utils/fileScopeGuard.js';
 export * from './utils/localOnlyGuard.js';
 export * from './harness/index.js';
+export * from './decision/index.js';
 export * from './plugins/index.js';
 export * from '@harni/types';

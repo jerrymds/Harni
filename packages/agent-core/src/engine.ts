@@ -32,6 +32,10 @@ import { MemoryCompactionFlusher } from './memory/memoryCompactionFlusher.js';
 import { MemoryStalenessChecker } from './memory/memoryStaleness.js';
 import { MemoryPromoter } from './memory/memoryPromoter.js';
 import {
+  createDefaultDecisionModelConfig,
+  DecisionService,
+} from './decision/decisionService.js';
+import {
   auditAndRevertOutOfScopeChanges,
   captureBaselineChangedFiles,
   formatFileScopePromptSection,
@@ -61,6 +65,9 @@ import type {
   ContrastiveProbeResult,
   CreatePullRequestParams,
   CreatePullRequestResult,
+  DecisionModelConfig,
+  DecisionModelPublicConfig,
+  DecisionTestResult,
   EpisodicRecallItem,
   FileDiff,
   FileScopePolicy,
@@ -240,6 +247,9 @@ export class AgentCoreEngine extends EventEmitter {
   private _memoryReflectionConfig: MemoryReflectionModelConfig = {};
   private _reflectionBaseUrl?: string;
   private rawMemoryEmbeddingConfig?: MemoryEmbeddingConfig;
+  private decisionService = new DecisionService();
+  private rawDecisionModelConfig: DecisionModelConfig = createDefaultDecisionModelConfig();
+  private decisionKeyMeta = { hasOwnApiKey: false, hasSharedGeminiKey: false };
   private reflectionLlmCaller?: ReflectionLlmCaller;
   private memoryReflector?: MemoryReflector;
   private compactionFlusher?: MemoryCompactionFlusher;
@@ -378,6 +388,7 @@ export class AgentCoreEngine extends EventEmitter {
     }
 
     if (this.memoryService) {
+      this.memoryService.setDecisionService(this.decisionService);
       this.memoryReflector = new MemoryReflector(this.memoryService);
       this.compactionFlusher = new MemoryCompactionFlusher(
         this.memoryService,
@@ -418,6 +429,7 @@ export class AgentCoreEngine extends EventEmitter {
       gitCheckpointService: this.gitCheckpointService,
       pluginManager: this.pluginManager,
       memoryService: this.memoryService,
+      decisionService: this.decisionService,
       localOnlyMode: this.localOnlyMode,
       requestToolApproval: (sessionId, request, signal) =>
         this.handleSubagentToolApproval(sessionId, request, signal),
@@ -488,6 +500,7 @@ export class AgentCoreEngine extends EventEmitter {
     this.bindSubagentEvents();
     this.bindSchedulerEvents();
     this.bindSwarmEvents();
+    this.applyEffectiveDecisionModelConfig();
 
     if (this.gitCheckpointEnabled) {
       this.gitCheckpointService.pruneStaleBranches(this.workspaceRoot).catch((err) => {
@@ -1170,10 +1183,26 @@ export class AgentCoreEngine extends EventEmitter {
     this.memoryService.setEmbeddingConfig(effectiveConfig);
   }
 
+  private applyEffectiveDecisionModelConfig(): void {
+    const raw = this.rawDecisionModelConfig;
+    const blockedByLocalOnly =
+      this.localOnlyMode &&
+      !isLocalProviderConfig(raw.provider, raw.baseURL);
+
+    this.decisionService.updateConfig(
+      {
+        ...raw,
+        features: { ...raw.features },
+      },
+      blockedByLocalOnly,
+    );
+  }
+
   public setLocalOnlyMode(enabled: boolean): void {
     this.localOnlyMode = Boolean(enabled);
     this.subagentManager?.setLocalOnlyMode(this.localOnlyMode);
     this.applyEffectiveMemoryEmbeddingConfig();
+    this.applyEffectiveDecisionModelConfig();
   }
 
   public isLocalOnlyMode(): boolean {
@@ -1183,6 +1212,62 @@ export class AgentCoreEngine extends EventEmitter {
   public setMemoryEmbeddingConfig(config: MemoryEmbeddingConfig): void {
     this.rawMemoryEmbeddingConfig = { ...config };
     this.applyEffectiveMemoryEmbeddingConfig();
+  }
+
+  public setDecisionModelConfig(
+    config: DecisionModelConfig,
+    meta?: { hasOwnApiKey?: boolean; hasSharedGeminiKey?: boolean },
+  ): void {
+    this.rawDecisionModelConfig = {
+      ...config,
+      features: { ...config.features },
+    };
+    this.decisionKeyMeta = {
+      hasOwnApiKey:
+        meta?.hasOwnApiKey ??
+        Boolean(!config.useSharedGeminiKey && config.apiKey?.trim()),
+      hasSharedGeminiKey: meta?.hasSharedGeminiKey ?? false,
+    };
+    this.applyEffectiveDecisionModelConfig();
+  }
+
+  public getDecisionModelPublicConfig(): DecisionModelPublicConfig {
+    return this.decisionService.getPublicConfig(this.decisionKeyMeta);
+  }
+
+  public getDecisionService(): DecisionService {
+    return this.decisionService;
+  }
+
+  public async testDecisionConnection(
+    override?: {
+      apiKey?: string;
+      baseURL?: string;
+      model?: string;
+      timeoutMs?: number;
+    },
+    signal?: AbortSignal,
+  ): Promise<DecisionTestResult> {
+    const effectiveBaseURL =
+      override?.baseURL?.trim() || this.rawDecisionModelConfig.baseURL;
+    const effectiveModel =
+      override?.model?.trim() || this.rawDecisionModelConfig.model;
+    try {
+      assertLocalOnlyAllowed({
+        localOnlyMode: this.localOnlyMode,
+        provider: this.rawDecisionModelConfig.provider,
+        baseURL: effectiveBaseURL,
+        purpose: 'decision model connection test',
+      });
+    } catch (err: unknown) {
+      return {
+        ok: false,
+        model: effectiveModel,
+        latencyMs: 0,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+    return this.decisionService.testConnection(override, signal);
   }
 
   public getMemoryReflectionConfig(): MemoryReflectionModelConfig {

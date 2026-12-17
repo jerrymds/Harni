@@ -14,6 +14,7 @@ import type {
 } from '@harni/types';
 import {
   AgentCoreEngine,
+  DecisionService,
   EpisodicRecallService,
   ExperienceLearningPlugin,
   GitCheckpointService,
@@ -1037,6 +1038,81 @@ describe('Phase 3 Core Memory Features', () => {
         expect(report.verifiedCount).toBe(1);
         expect(memoryService.getMemory(memA.id)?.stale).toBe(true);
         expect(memoryService.getMemory(memB.id)?.stale).toBe(false);
+      } finally {
+        memoryService.close();
+      }
+    });
+
+    it('MemoryService.getPromptMemoriesAsync uses DecisionService rerankMemories when enabled and falls back on error', async () => {
+      const wsRoot = path.join(tempDir, 'ws-rerank');
+      await fs.mkdir(wsRoot, { recursive: true });
+      const memoryService = new MemoryService({ dbPath: ':memory:' });
+
+      try {
+        const m1 = memoryService.saveMemory({
+          scope: 'workspace',
+          workspaceRoot: wsRoot,
+          category: 'fact',
+          title: 'JWT Verification Helper',
+          content: 'Verify JWT tokens using RS256 public key.',
+        });
+        const m2 = memoryService.saveMemory({
+          scope: 'workspace',
+          workspaceRoot: wsRoot,
+          category: 'pitfall',
+          title: 'JWT Expiration Pitfall',
+          content: 'Ensure JWT exp claim is checked in UTC seconds.',
+        });
+
+        const decideMock = vi.fn(async () => ({
+          answers: {
+            m_0: { type: 'noul' as const, noul: 0.45, confidence: 0.55 },
+            m_1: { type: 'noul' as const, noul: 0.95, confidence: 0.95 },
+          },
+          latencyMs: 30,
+        }));
+
+        const decisionService = new DecisionService(
+          {
+            enabled: true,
+            provider: 'gemini',
+            baseURL: 'https://generativelanguage.googleapis.com',
+            model: 'gemini-decision-2',
+            useSharedGeminiKey: false,
+            apiKey: 'test-key',
+            timeoutMs: 2500,
+            minConfidence: 0.75,
+            features: {
+              subagentIntent: true,
+              memoryRerank: true,
+            },
+          },
+          () => ({ decide: decideMock }),
+        );
+        memoryService.setDecisionService(decisionService);
+
+        const reranked = await memoryService.getPromptMemoriesAsync(wsRoot, 'JWT');
+        expect(decideMock).toHaveBeenCalledTimes(1);
+        expect(reranked.relevant.map((m) => m.id)).toHaveLength(2);
+        expect(new Set(reranked.relevant.map((m) => m.id))).toEqual(
+          new Set([m1.id, m2.id]),
+        );
+
+        // When reranker returns empty array (all below threshold), respect [] rather than falling back
+        decideMock.mockResolvedValueOnce({
+          answers: {
+            m_0: { type: 'noul' as const, noul: 0.1, confidence: 0.9 },
+            m_1: { type: 'noul' as const, noul: 0.15, confidence: 0.85 },
+          },
+          latencyMs: 20,
+        });
+        const filteredOut = await memoryService.getPromptMemoriesAsync(wsRoot, 'JWT');
+        expect(filteredOut.relevant).toEqual([]);
+
+        // When reranker errors -> returns null -> falls back to hybrid search candidates
+        decideMock.mockRejectedValueOnce(new Error('network error'));
+        const fallback = await memoryService.getPromptMemoriesAsync(wsRoot, 'JWT');
+        expect(fallback.relevant.length).toBe(2);
       } finally {
         memoryService.close();
       }

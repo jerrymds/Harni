@@ -118,6 +118,21 @@ export const zhTW: ServerMessageCatalog = {
   'memories.notFound': '找不到指定的記憶項目',
   'memories.invalidPromoteTarget': "無效的 target，應為 'harnirules' 或 'skill'",
 
+  // Decision model routes
+  'decision.invalidProvider': "無效的 provider，應為 'gemini'",
+  'decision.enabledBoolean': 'enabled 必須為布林值',
+  'decision.baseUrlString': 'baseURL 必須為字串',
+  'decision.baseUrlInvalid': 'baseURL 必須為有效的 URL',
+  'decision.baseUrlProtocol': 'baseURL 必須使用 http: 或 https: 通訊協定',
+  'decision.modelString': 'model 必須為字串',
+  'decision.modelRequired': '啟用決策模型時，model 不可為空',
+  'decision.useSharedGeminiKeyBoolean': 'useSharedGeminiKey 必須為布林值',
+  'decision.timeoutRange': 'timeoutMs 必須為介於 500 與 15000 之間的整數',
+  'decision.minConfidenceRange': 'minConfidence 必須為介於 0.5 與 0.99 之間的有限數值',
+  'decision.featuresObject': 'features 必須為包含布林值 subagentIntent 與 memoryRerank 旗標的物件',
+  'decision.apiKeyString': 'apiKey 必須為字串',
+  'decision.missingApiKey': '測試決策模型連線需要提供 Gemini API 金鑰',
+
   // Workspace routes
   'workspace.browseDialogPrompt': '請選擇專案工作目錄',
 

@@ -17,6 +17,7 @@ import type {
   UpdateMemoryInput,
 } from '@harni/types';
 import { isRelativeOutside } from '../utils/pathSecurity.js';
+import type { DecisionService } from '../decision/decisionService.js';
 import { EpisodicRecallService, type EpisodicRecallOptions } from './episodicRecall.js';
 import {
   MemoryEmbeddingClient,
@@ -134,6 +135,7 @@ export class MemoryService {
   private readonly store: SqliteMemoryStore;
   private readonly episodicRecall: EpisodicRecallService;
   private embeddingClient?: MemoryEmbeddingClient;
+  private decisionService?: DecisionService;
   private closed = false;
 
   constructor(
@@ -165,6 +167,10 @@ export class MemoryService {
     fetchFn?: EmbeddingFetchFn,
   ): void {
     this.embeddingClient = new MemoryEmbeddingClient(config, fetchFn);
+  }
+
+  public setDecisionService(service?: DecisionService): void {
+    this.decisionService = service;
   }
 
   public getEmbeddingPublicConfig(): MemoryEmbeddingPublicConfig {
@@ -611,19 +617,34 @@ export class MemoryService {
 
     const pinnedIds = new Set(pinnedRes.memories.map((m) => m.id));
     const trimmedQuery = query?.trim();
+    const useRerank = Boolean(
+      trimmedQuery && this.decisionService?.isFeatureEnabled('memoryRerank'),
+    );
 
     const relevantRes = await this.searchMemoriesHybrid({
       ...(trimmedQuery ? { query: trimmedQuery } : {}),
       scope: 'all',
       workspaceRoot,
       excludeStale: true,
-      limit: 12,
+      limit: useRerank ? 20 : 12,
       recordAccess: false,
     });
 
-    const relevant = relevantRes.memories
-      .filter((m) => !pinnedIds.has(m.id) && m.stale !== true)
-      .slice(0, 5);
+    const candidates = relevantRes.memories.filter(
+      (m) => !pinnedIds.has(m.id) && m.stale !== true,
+    );
+
+    let relevant: MemoryItem[];
+    if (useRerank && candidates.length >= 2 && trimmedQuery) {
+      const reranked = await this.decisionService!.rerankMemories(
+        trimmedQuery,
+        candidates,
+        { topK: 5 },
+      );
+      relevant = reranked ?? candidates.slice(0, 5);
+    } else {
+      relevant = candidates.slice(0, 5);
+    }
 
     if (trimmedQuery && relevant.length > 0) {
       const now = Date.now();
