@@ -24,7 +24,7 @@
   "devDependencies": {
     "@electron/rebuild": "^4.2.0",
     "@types/node": "^22.13.5",
-    "electron": "^37.2.0",
+    "electron": "^42.11.16",
     "electron-builder": "^25.1.8",
     "typescript": "^5.7.3"
   },
