@@ -1375,6 +1375,7 @@ Reviewed report parser.
     expect(SubagentInstance.extractCleanFilePath('../src/app.ts')).toBe('../src/app.ts');
     expect(SubagentInstance.extractCleanFilePath('file:///Users/dev/app.ts')).toBe('/Users/dev/app.ts');
     expect(SubagentInstance.extractCleanFilePath('file:/Users/dev/app.ts')).toBe('/Users/dev/app.ts');
+    expect(SubagentInstance.extractCleanFilePath('file:////Users/dev/app.ts')).toBe('/Users/dev/app.ts');
     expect(SubagentInstance.extractCleanFilePath('D:/repo//src/a.ts', 'D:/repo')).toBe('src/a.ts');
     expect(SubagentInstance.extractCleanFilePath('D:/repo/', 'D:/repo')).toBeNull();
     expect(SubagentInstance.extractCleanFilePath('vscode://file/Users/dev/app.ts')).toBeNull();

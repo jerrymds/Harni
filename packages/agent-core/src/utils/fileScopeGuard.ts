@@ -179,10 +179,11 @@ export function normalizeScopeTargetPath(
   }
 
   if (workspaceRoot && workspaceRoot.trim()) {
+    const slashNormalized = trimmed.replace(/\\/g, '/');
     const resolvedRoot = path.resolve(workspaceRoot);
-    const resolvedTarget = path.isAbsolute(trimmed)
-      ? path.resolve(trimmed)
-      : path.resolve(resolvedRoot, trimmed);
+    const resolvedTarget = path.isAbsolute(slashNormalized)
+      ? path.resolve(slashNormalized)
+      : path.resolve(resolvedRoot, slashNormalized);
     const rel = path.relative(resolvedRoot, resolvedTarget);
     if (isRelativeOutside(rel)) {
       return {
@@ -190,7 +191,7 @@ export function normalizeScopeTargetPath(
         isOutsideWorkspace: true,
       };
     }
-    let posix = rel.split(path.sep).join('/');
+    let posix = rel.replace(/\\/g, '/');
     while (posix.startsWith('./')) {
       posix = posix.slice(2);
     }

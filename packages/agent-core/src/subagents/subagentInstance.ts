@@ -428,7 +428,7 @@ export class SubagentInstance extends EventEmitter {
     const stripFileProtocol = (val: string): string =>
       val
         .replace(/^file:[\\/]+([a-zA-Z]:[\\/])/i, '$1')
-        .replace(/^file:(?:\/\/|\/)(?=\/)/i, '')
+        .replace(/^file:\/+(?=\/)/i, '')
         .replace(/^file:(?=\/)/i, '')
         .replace(/^file:[\\]+/i, '');
 
