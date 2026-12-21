@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.7-blue.svg)](https://www.typescriptlang.org/)
-[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20.0.0-green.svg)](https://nodejs.org/)
+[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D26.0.0-green.svg)](https://nodejs.org/)
 [![pnpm](https://img.shields.io/badge/pnpm-%3E%3D9.0.0%20%2812.18.0%29-orange.svg)](https://pnpm.io/)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 
@@ -165,7 +165,7 @@ tools: run_command, read_file
   - **Web 版**：跨平台支援 **Windows / macOS / Linux**（建議使用現代瀏覽器）。
   - **Electron 桌面版（`apps/desktop`）**：完整支援 **Windows (NSIS `.exe`)**、**macOS (`.dmg` / `.zip`, arm64 + x64)** 與 **Linux (`.AppImage` / `.deb`, x64)** 跨平台打包，並配備 GitHub Actions 三平台自動化建置與 Draft Release 工作流（`.github/workflows/release-desktop.yml`，自動產出 `SHA256SUMS.txt`）。
 - **系統需求**：
-  - **Node.js** >= 20.0.0
+  - **Node.js** >= 26.0.0
   - **pnpm** >= 9.0.0（建議使用專案鎖定版本 `pnpm@12.18.0`）
   - **C/C++ 建置工具**（供原生終端模組 `node-pty` 編譯使用）：
     - **Windows**：Visual Studio Build Tools（勾選「使用 C++ 的桌面開發」）與 Python

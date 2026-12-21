@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.7-blue.svg)](https://www.typescriptlang.org/)
-[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20.0.0-green.svg)](https://nodejs.org/)
+[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D26.0.0-green.svg)](https://nodejs.org/)
 [![pnpm](https://img.shields.io/badge/pnpm-%3E%3D9.0.0%20%2812.18.0%29-orange.svg)](https://pnpm.io/)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 
@@ -166,7 +166,7 @@ tools: run_command, read_file
   - **Web Edition**: Cross-platform across **Windows / macOS / Linux** (any modern browser).
   - **Electron Desktop (`apps/desktop`)**: Full cross-platform packaging support for **Windows (NSIS `.exe`)**, **macOS (`.dmg` / `.zip`, arm64 + x64)**, and **Linux (`.AppImage` / `.deb`, x64)**, complete with an automated GitHub Actions multi-platform build and Draft Release workflow (`.github/workflows/release-desktop.yml`, generating `SHA256SUMS.txt`).
 - **Prerequisites**:
-  - **Node.js** >= 20.0.0
+  - **Node.js** >= 26.0.0
   - **pnpm** >= 9.0.0 (`pnpm@12.18.0` pinned in `packageManager`)
   - **C/C++ Build Tools** (required to compile the native `node-pty` terminal module):
     - **Windows**: Visual Studio Build Tools ("Desktop development with C++") and Python

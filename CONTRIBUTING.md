@@ -9,7 +9,7 @@ Please treat all community members with respect, patience, and professional cour
 ## Development Setup
 
 ### Prerequisites
-- **Node.js**: >= 20.0.0
+- **Node.js**: >= 26.0.0
 - **pnpm**: >= 9.0.0
 - **Git**
 
