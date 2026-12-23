@@ -2145,4 +2145,21 @@ Reviewed report parser.
     expect(definitions.get('legacy_editor')?.enableWriteTools).toBe(true);
     expect(definitions.get('readonly_custom')?.enableWriteTools).toBe(false);
   });
+
+  it('handles repeated formatting backticks and spaces without ReDoS in extractCleanFilePath and HarnirulesParser', () => {
+    const startClean = Date.now();
+    expect(SubagentInstance.extractCleanFilePath(`${'`'.repeat(4000)}src/a.ts`)).toBe('src/a.ts');
+    expect(SubagentInstance.extractCleanFilePath(`src/b.ts${'``'.repeat(2000)}`)).toBe('src/b.ts');
+    expect(Date.now() - startClean).toBeLessThan(200);
+
+    const spaces = ' '.repeat(2000);
+    const parsed = HarnirulesParser.parse(
+      `##${spaces}Subagents\n###${spaces}fast_role\n-${spaces}Writable Paths:${spaces}src/**\n-${spaces}Readonly Paths:${spaces}package.json\n-${spaces}Instructions:${spaces}Be concise`,
+    );
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0]?.name).toBe('fast_role');
+    expect(parsed[0]?.writablePaths).toEqual(['src/**']);
+    expect(parsed[0]?.readonlyPaths).toEqual(['package.json']);
+    expect(parsed[0]?.systemPrompt).toBe('Be concise');
+  });
 });

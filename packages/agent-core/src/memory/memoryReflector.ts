@@ -113,10 +113,21 @@ export function parseJsonObjectFromLlm(raw: string): Record<string, unknown> | n
   let text = raw.trim();
   if (!text) return null;
 
-  // Strip markdown code fences if present
-  const fenceMatch = text.match(/```(?:json|JSON)?\s*([\s\S]*?)```/);
-  if (fenceMatch && fenceMatch[1]) {
-    text = fenceMatch[1].trim();
+  // Strip markdown code fences if present (linear indexOf scan, no regex backtracking)
+  const fenceStart = text.indexOf('```');
+  if (fenceStart !== -1) {
+    let bodyStart = fenceStart + 3;
+    const maybeLang = text.slice(bodyStart, bodyStart + 4);
+    if (maybeLang === 'json' || maybeLang === 'JSON') {
+      bodyStart += 4;
+    }
+    const fenceEnd = text.indexOf('```', bodyStart);
+    if (fenceEnd !== -1) {
+      const inner = text.slice(bodyStart, fenceEnd).trim();
+      if (inner) {
+        text = inner;
+      }
+    }
   }
 
   // Find outermost balanced { ... } object respecting string literals

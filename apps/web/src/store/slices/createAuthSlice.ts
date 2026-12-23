@@ -10,6 +10,7 @@ import type { AgentStoreState, AuthSlice } from '../types.js';
 import {
   apiFetch,
   getApiBase,
+  isTrustedOAuthOrigin,
   loadGoogleAuthMetadata,
   persistGoogleAuthMetadata,
   safeStorageSet,
@@ -87,7 +88,18 @@ export const createAuthSlice: StateCreator<AgentStoreState, [], [], AuthSlice> =
       };
 
       const handleMessage = async (event: MessageEvent) => {
-        if (event.data && event.data.type === 'GOOGLE_AUTH_SUCCESS') {
+        if (!isTrustedOAuthOrigin(event.origin)) {
+          return;
+        }
+        if (authWindow && event.source && event.source !== authWindow) {
+          return;
+        }
+        if (
+          event.data &&
+          event.data.type === 'GOOGLE_AUTH_SUCCESS' &&
+          event.data.data &&
+          typeof event.data.data === 'object'
+        ) {
           cleanup();
           const authData = event.data.data;
           const newAuthInfo = {

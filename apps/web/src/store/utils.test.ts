@@ -13,6 +13,8 @@ import {
   stripAttachmentDataUrls,
   saveSessionsToStorage,
   persistGoogleAuthMetadata,
+  generateClientId,
+  isTrustedOAuthOrigin,
 } from './utils.js';
 
 describe('Store Utils & Network Helpers', () => {
@@ -298,6 +300,29 @@ describe('Store Utils & Network Helpers', () => {
       ];
 
       expect(() => saveSessionsToStorage(sessions, true)).not.toThrow();
+    });
+  });
+
+  describe('generateClientId & isTrustedOAuthOrigin', () => {
+    it('generates unique prefixed client IDs', () => {
+      const a = generateClientId('session');
+      const b = generateClientId('session');
+      expect(a.startsWith('session_')).toBe(true);
+      expect(b.startsWith('session_')).toBe(true);
+      expect(a).not.toBe(b);
+    });
+
+    it('accepts trusted local/same origins and rejects untrusted origins', () => {
+      expect(isTrustedOAuthOrigin(window.location.origin)).toBe(true);
+      expect(isTrustedOAuthOrigin('http://localhost:3001')).toBe(true);
+      expect(isTrustedOAuthOrigin('http://127.0.0.1:3001')).toBe(true);
+      expect(isTrustedOAuthOrigin('http://[::1]:3001')).toBe(true);
+
+      expect(isTrustedOAuthOrigin('https://evil.example')).toBe(false);
+      expect(isTrustedOAuthOrigin('null')).toBe(false);
+      expect(isTrustedOAuthOrigin('javascript://localhost')).toBe(false);
+      expect(isTrustedOAuthOrigin('file:///etc/passwd')).toBe(false);
+      expect(isTrustedOAuthOrigin('')).toBe(false);
     });
   });
 });

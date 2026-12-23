@@ -743,4 +743,31 @@ describe('GitCheckpointService & Worktree Unit Tests', () => {
     await execFileAsync('git', ['remote', 'remove', 'origin'], { cwd: worktreePath });
     await service.discardWorktree(gitRepoDir, 'pr-sess-1');
   }, 20000);
+
+  it('blocks disallowed git flags/subcommands in executeGit and avoids double-unescaping \\\\t in unquoteGitPath', async () => {
+    const opts = { cwd: gitRepoDir, timeout: 5000, windowsHide: true, maxBuffer: 1024 * 1024 };
+    await expect(service.executeGit(['status', '--upload-pack=evil'], opts)).rejects.toThrow(
+      /Disallowed git option/i,
+    );
+    await expect(service.executeGit(['status', '--receive-pack=evil'], opts)).rejects.toThrow(
+      /Disallowed git option/i,
+    );
+    await expect(service.executeGit(['status', '--exec=evil'], opts)).rejects.toThrow(
+      /Disallowed git option/i,
+    );
+    await expect(service.executeGit(['clone', 'https://example.com/repo.git'], opts)).rejects.toThrow(
+      /Disallowed git subcommand/i,
+    );
+    await expect(service.executeGit(['fetch', 'origin'], opts)).rejects.toThrow(
+      /Disallowed git subcommand/i,
+    );
+
+    const unquote = (service as unknown as { unquoteGitPath: (raw: string) => string }).unquoteGitPath.bind(
+      service,
+    );
+    expect(unquote('"dir\\\\tfile.txt"')).toBe('dir\\tfile.txt');
+    expect(unquote('"dir\\tfile.txt"')).toBe('dir\tfile.txt');
+    expect(unquote('"line1\\nline2"')).toBe('line1\nline2');
+    expect(unquote('"quote\\"here"')).toBe('quote"here');
+  });
 });

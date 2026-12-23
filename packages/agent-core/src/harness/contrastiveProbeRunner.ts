@@ -253,13 +253,21 @@ ${candidatesBlock}
     let parsed: unknown = null;
     const trimmed = (output || '').trim();
 
-    // 1. Attempt extracting from markdown code block
-    const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
-    if (fenceMatch) {
-      try {
-        parsed = JSON.parse(fenceMatch[1].trim());
-      } catch {
-        // continue to next attempts
+    // 1. Attempt extracting from markdown code block (linear indexOf scan)
+    const fenceStart = trimmed.indexOf('```');
+    if (fenceStart !== -1) {
+      let bodyStart = fenceStart + 3;
+      if (trimmed.slice(bodyStart, bodyStart + 4).toLowerCase() === 'json') {
+        bodyStart += 4;
+      }
+      const fenceEnd = trimmed.indexOf('```', bodyStart);
+      if (fenceEnd !== -1) {
+        const fenceBody = trimmed.slice(bodyStart, fenceEnd).trim();
+        try {
+          parsed = JSON.parse(fenceBody);
+        } catch {
+          // continue to next attempts
+        }
       }
     }
 

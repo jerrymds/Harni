@@ -7,6 +7,7 @@ import {
   cleanChangedFilePath,
   clearMessagesInDB,
   deleteSessionFromDB,
+  generateClientId,
   getInitialSavedProviderAndModel,
   loadSavedFolders,
   loadSavedSessions,
@@ -175,7 +176,7 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
   enqueuePrompt: (sessionId, item) => {
     const newItem: QueuedPromptItem = {
       ...item,
-      id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      id: generateClientId('q'),
       createdAt: Date.now(),
     };
     set((state) => ({
@@ -894,7 +895,7 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
 
     const forkedMessages = messages.slice(0, idx + 1).map((m) => ({ ...m }));
     const currentSession = sessions.find((s) => s.id === currentSessionId);
-    const forkedId = `session_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const forkedId = generateClientId('session');
     const now = Date.now();
     const forkedFolderId = currentSession?.folderId || activeFolderId;
 

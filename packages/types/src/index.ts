@@ -11,3 +11,5 @@ export * from './memory.js';
 export * from './i18n.js';
 export * from './localOnly.js';
 export * from './decision.js';
+export * from './stringUtils.js';
+export * from './urlSecurity.js';

@@ -117,11 +117,13 @@ export function classifySwarmMessageKind(
 
 export function extractScreenshots(content: string): SwarmScreenshot[] | undefined {
   const screenshots: SwarmScreenshot[] = [];
-  const regex = /^Screenshot:\s*(.+?)\s*\|\s*(.+)$/gm;
-  let match: RegExpExecArray | null;
-  while ((match = regex.exec(content)) !== null) {
-    const filePath = match[1]?.trim();
-    const caption = match[2]?.trim();
+  for (const rawLine of content.split(/\r?\n/)) {
+    if (!rawLine.startsWith('Screenshot:')) continue;
+    const rest = rawLine.slice('Screenshot:'.length);
+    const pipeIdx = rest.indexOf('|');
+    if (pipeIdx === -1) continue;
+    const filePath = rest.slice(0, pipeIdx).trim();
+    const caption = rest.slice(pipeIdx + 1).trim();
     if (filePath && caption) {
       screenshots.push({ path: filePath, caption });
     }

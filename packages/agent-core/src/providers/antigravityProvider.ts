@@ -399,7 +399,7 @@ export class AntigravityProvider extends BaseLLMProvider {
     }
 
     const activeTools: string[] = [];
-    const pattern = /\[ACP Tool\s+([a-zA-Z0-9_-]+):\s*([^\]]+)\]/g;
+    const pattern = /\[ACP Tool\s+([a-zA-Z0-9_-]+):([^\]]+)\]/g;
     let match: RegExpExecArray | null;
 
     while ((match = pattern.exec(thinking)) !== null) {

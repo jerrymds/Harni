@@ -54,6 +54,7 @@ export * from './git/gitCheckpointService.js';
 export * from './utils/rateLimit.js';
 export * from './utils/agyBinaryResolver.js';
 export * from './utils/pathSecurity.js';
+export * from './utils/safeFetch.js';
 export * from './utils/secretGuard.js';
 export * from './utils/fileScopeGuard.js';
 export * from './utils/localOnlyGuard.js';

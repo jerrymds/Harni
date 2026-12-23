@@ -1,23 +1,24 @@
 import { EventEmitter } from 'node:events';
-import type {
-  AppLocale,
-  ChatMessage,
-  FileDiagnosticsResult,
-  FileDiff,
-  FileScopePolicy,
-  ScopeViolationAuditResult,
-  SubagentDefinition,
-  SubagentInstanceInfo,
-  SubagentModelTier,
-  SubagentStatus,
-  SubagentStructuredReport,
-  SystemPromptSection,
-  TokenUsage,
-  ToolCall,
-  ToolCallMiddlewareContext,
-  ToolCallRequest,
-  ToolResult,
-  WorkflowPluginContext,
+import {
+  stripTrailingChars,
+  type AppLocale,
+  type ChatMessage,
+  type FileDiagnosticsResult,
+  type FileDiff,
+  type FileScopePolicy,
+  type ScopeViolationAuditResult,
+  type SubagentDefinition,
+  type SubagentInstanceInfo,
+  type SubagentModelTier,
+  type SubagentStatus,
+  type SubagentStructuredReport,
+  type SystemPromptSection,
+  type TokenUsage,
+  type ToolCall,
+  type ToolCallMiddlewareContext,
+  type ToolCallRequest,
+  type ToolResult,
+  type WorkflowPluginContext,
 } from '@harni/types';
 import { ContextManager } from '../context/contextManager.js';
 import { SystemPromptBuilder } from '../prompts/systemPrompt.js';
@@ -409,11 +410,14 @@ export class SubagentInstance extends EventEmitter {
       let prev: string;
       do {
         prev = cur;
-        cur = cur
-          .trim()
-          .replace(/^(?:\*\*|__|``|`)+/, '')
-          .replace(/(?:\*\*|__|``|`)+$/, '')
-          .trim();
+        cur = cur.trim();
+        while (cur.startsWith('**') || cur.startsWith('__') || cur.startsWith('`')) {
+          cur = cur.startsWith('`') ? cur.slice(1) : cur.slice(2);
+        }
+        while (cur.endsWith('**') || cur.endsWith('__') || cur.endsWith('`')) {
+          cur = cur.endsWith('`') ? cur.slice(0, -1) : cur.slice(0, -2);
+        }
+        cur = cur.trim();
         if (
           (cur.startsWith('"') && cur.endsWith('"') && cur.length >= 2) ||
           (cur.startsWith("'") && cur.endsWith("'") && cur.length >= 2) ||
@@ -487,7 +491,7 @@ export class SubagentInstance extends EventEmitter {
 
     s = s.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
     if (workspaceRoot && workspaceRoot.trim()) {
-      const normRoot = workspaceRoot.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+      const normRoot = stripTrailingChars(workspaceRoot.trim().replace(/\\/g, '/'), '/');
       if (normRoot) {
         const isWindowsDrive = /^[a-zA-Z]:(?:\/|$)/.test(normRoot);
         const matchesExactRoot = isWindowsDrive
@@ -516,16 +520,37 @@ export class SubagentInstance extends EventEmitter {
   ): SubagentStructuredReport | undefined {
     if (!text || typeof text !== 'string') return undefined;
 
-    const sectionRegex = /^#{1,4}\s+(.+)$/gm;
     const matches: Array<{ title: string; index: number; length: number }> = [];
-    let match: RegExpExecArray | null;
+    let lineStart = 0;
+    while (lineStart < text.length) {
+      const nlIdx = text.indexOf('\n', lineStart);
+      const lineEnd = nlIdx === -1 ? text.length : nlIdx;
+      const rawLine =
+        lineEnd > lineStart && text[lineEnd - 1] === '\r'
+          ? text.slice(lineStart, lineEnd - 1)
+          : text.slice(lineStart, lineEnd);
 
-    while ((match = sectionRegex.exec(text)) !== null) {
-      matches.push({
-        title: match[1].trim(),
-        index: match.index,
-        length: match[0].length,
-      });
+      let hashCount = 0;
+      while (hashCount < rawLine.length && hashCount < 4 && rawLine[hashCount] === '#') {
+        hashCount += 1;
+      }
+      if (
+        hashCount >= 1 &&
+        hashCount < rawLine.length &&
+        (rawLine[hashCount] === ' ' || rawLine[hashCount] === '\t')
+      ) {
+        const title = rawLine.slice(hashCount + 1).trim();
+        if (title.length > 0) {
+          matches.push({
+            title,
+            index: lineStart,
+            length: rawLine.length,
+          });
+        }
+      }
+
+      if (nlIdx === -1) break;
+      lineStart = nlIdx + 1;
     }
 
     if (matches.length === 0) {

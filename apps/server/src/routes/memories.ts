@@ -1,14 +1,15 @@
-import type {
-  CreateMemoryInput,
-  MemoryCategory,
-  MemoryEmbeddingConfig,
-  MemoryEmbeddingProvider,
-  MemoryLearningMode,
-  MemoryPromoteTarget,
-  MemoryReflectionModelConfig,
-  MemoryScope,
-  MemorySettingsResponse,
-  UpdateMemoryInput,
+import {
+  isUnsafeMetadataHost,
+  type CreateMemoryInput,
+  type MemoryCategory,
+  type MemoryEmbeddingConfig,
+  type MemoryEmbeddingProvider,
+  type MemoryLearningMode,
+  type MemoryPromoteTarget,
+  type MemoryReflectionModelConfig,
+  type MemoryScope,
+  type MemorySettingsResponse,
+  type UpdateMemoryInput,
 } from '@harni/types';
 import type { Router } from './router.js';
 import { readJsonBody, sendJsonError, sendJsonResponse } from '../utils/http.js';
@@ -170,6 +171,12 @@ export function registerMemoriesRoutes(router: Router): void {
           if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
             sendJsonResponse(res, 400, {
               error: st(locale, 'memories.embeddingBaseUrlProtocol'),
+            });
+            return;
+          }
+          if (isUnsafeMetadataHost(parsedUrl.hostname)) {
+            sendJsonResponse(res, 400, {
+              error: st(locale, 'memories.embeddingBaseUrlUnsafe'),
             });
             return;
           }

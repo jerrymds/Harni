@@ -13,6 +13,8 @@ import {
 import { DBService } from '../src/services/dbService.js';
 import { GoogleAuthPage, escapeHtml, serializeJsonForScript } from '../src/services/googleAuthPage.js';
 import { extractCookie } from '../src/utils/security.js';
+import { readRequestBody } from '../src/utils/http.js';
+import { Readable } from 'node:stream';
 
 describe('SecurityService, Vault & Authentication', () => {
   const tempDir = path.resolve('temp_server_test_security');
@@ -526,5 +528,20 @@ describe('SecurityService, Vault & Authentication', () => {
     const statusAfterFailed = await fetch(`http://localhost:${port}/api/auth/google/status`);
     const statusJson = (await statusAfterFailed.json()) as { authenticated: boolean };
     expect(statusJson.authenticated).toBe(false);
+  });
+
+  it('readRequestBody prevents prototype pollution on URLSearchParams bodies', async () => {
+    const req = Readable.from([
+      Buffer.from('__proto__=polluted&constructor=bad&prototype=evil&safe=ok'),
+    ]) as unknown as http.IncomingMessage;
+    req.headers = { 'content-type': 'application/x-www-form-urlencoded' };
+
+    const parsed = await readRequestBody(req);
+    expect(parsed.safe).toBe('ok');
+    expect(parsed['__proto__']).toBeUndefined();
+    expect(parsed['constructor']).toBeUndefined();
+    expect(parsed['prototype']).toBeUndefined();
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    expect(Object.getPrototypeOf(parsed)).toBeNull();
   });
 });

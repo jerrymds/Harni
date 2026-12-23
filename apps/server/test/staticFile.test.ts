@@ -137,6 +137,45 @@ describe('StaticFileService', () => {
     expect(res.body).toBe('<html>harni</html>');
   });
 
+  it('blocks null byte paths and adds X-Content-Type-Options: nosniff header', async () => {
+    const svc = new StaticFileService(root);
+    const nullRes = makeResponse();
+    await svc.handle(makeRequest('/assets/app.js%00.png'), nullRes);
+    expect(nullRes.status).toBe(403);
+    expect(svc.resolveSafePath('/index.html\0.png')).toBeNull();
+
+    const okRes = makeResponse();
+    await svc.handle(makeRequest('/assets/app.js'), okRes);
+    expect(okRes.status).toBe(200);
+    expect(okRes.headers['X-Content-Type-Options']).toBe('nosniff');
+  });
+
+  it('blocks symlinks escaping static root', async () => {
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'harni-static-outside-'));
+    const outsideFile = path.join(outsideDir, 'secret.txt');
+    fs.writeFileSync(outsideFile, 'top-secret');
+    const linkPath = path.join(root, 'escape-link');
+    try {
+      try {
+        fs.symlinkSync(outsideDir, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code === 'EPERM' || code === 'EACCES') {
+          return;
+        }
+        throw err;
+      }
+      const svc = new StaticFileService(root);
+      expect(svc.resolveSafePath('/escape-link/secret.txt')).toBeNull();
+      const res = makeResponse();
+      await svc.handle(makeRequest('/escape-link/secret.txt'), res);
+      expect(res.status).toBe(403);
+    } finally {
+      fs.rmSync(linkPath, { recursive: true, force: true });
+      fs.rmSync(outsideDir, { recursive: true, force: true });
+    }
+  });
+
   it('router without fallback still returns JSON 404', async () => {
     const { Router } = await import('../src/routes/router.js');
     const router = new Router();

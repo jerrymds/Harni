@@ -827,6 +827,25 @@ describe('Server Memories REST Endpoints', () => {
     });
     expect(invalidUrlRes.status).toBe(400);
 
+    for (const unsafeUrl of [
+      'http://169.254.169.254/v1',
+      'http://metadata.google.internal/v1',
+    ]) {
+      const unsafeEmbedRes = await fetch(`http://localhost:${port}/api/memories/settings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          embedding: {
+            enabled: true,
+            provider: 'custom',
+            baseURL: unsafeUrl,
+            model: 'text-embedding-3-small',
+          },
+        }),
+      });
+      expect(unsafeEmbedRes.status).toBe(400);
+    }
+
     const badPostConfidence = await fetch(`http://localhost:${port}/api/memories`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

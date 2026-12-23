@@ -2,12 +2,15 @@ import {
   DEFAULT_DECISION_BASE_URL,
   DEFAULT_DECISION_MODEL,
   DEFAULT_DECISION_TIMEOUT_MS,
+  isUnsafeMetadataHost,
+  stripTrailingChars,
   type DecisionAnswer,
   type DecisionQuestion,
   type DecisionRequest,
   type DecisionResponse,
   type DecisionUsage,
 } from '@harni/types';
+import { fetchWithSafeRedirects } from '../utils/safeFetch.js';
 import { redactSecrets } from '../utils/secretGuard.js';
 
 export type DecisionFetchFn = typeof fetch;
@@ -202,12 +205,26 @@ async function readResponseTextWithLimit(
  */
 export function normalizeGeminiDecisionsUrl(baseURL?: string): string {
   const trimmed = (baseURL ?? '').trim() || DEFAULT_DECISION_BASE_URL;
-  const stripped = trimmed
-    .replace(/\/+$/, '')
+  const withoutSuffix = stripTrailingChars(trimmed, '/')
     .replace(/\/v1beta\/(?:openai|decisions)$/i, '')
-    .replace(/\/v1beta$/i, '')
-    .replace(/\/+$/, '');
+    .replace(/\/v1beta$/i, '');
+  const stripped = stripTrailingChars(withoutSuffix, '/');
   return `${stripped || DEFAULT_DECISION_BASE_URL}/v1beta/decisions`;
+}
+
+function assertSafeDecisionEndpoint(rawUrl: string): void {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error('Invalid Gemini Decision API endpoint URL.');
+  }
+  if (
+    (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+    isUnsafeMetadataHost(parsed.hostname)
+  ) {
+    throw new Error(`Unsafe Gemini Decision API endpoint host '${parsed.hostname}'.`);
+  }
 }
 
 export class GeminiDecisionClient implements IDecisionClient {
@@ -286,15 +303,23 @@ export class GeminiDecisionClient implements IDecisionClient {
 
     const startTime = Date.now();
     try {
-      const res = await this.fetchFn(this.endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': this.apiKey,
+      assertSafeDecisionEndpoint(this.endpoint);
+      const res = await fetchWithSafeRedirects(
+        this.endpoint,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': this.apiKey,
+          },
+          body: JSON.stringify(payload),
+          signal: controller.signal,
         },
-        body: JSON.stringify(payload),
-        signal: controller.signal,
-      });
+        {
+          fetchFn: this.fetchFn,
+          validateUrl: assertSafeDecisionEndpoint,
+        },
+      );
 
       if (!res.ok) {
         let rawErrorBody = '';

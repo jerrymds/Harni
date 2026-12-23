@@ -2,23 +2,129 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import type {
-  CheckpointInfo,
-  CreatePullRequestParams,
-  CreatePullRequestResult,
-  FileDiff,
-  WorktreeStatusInfo,
-  GitBranchInfo,
-  GitBranchesResponse,
-  GitBranchSwitchResult,
-  GitChangedFileItem,
-  GitChangedFileStatus,
-  GitFileRevertResult,
-  GitWorkingTreeChangesResponse,
+import {
+  stripEdgeChars,
+  type CheckpointInfo,
+  type CreatePullRequestParams,
+  type CreatePullRequestResult,
+  type FileDiff,
+  type WorktreeStatusInfo,
+  type GitBranchInfo,
+  type GitBranchesResponse,
+  type GitBranchSwitchResult,
+  type GitChangedFileItem,
+  type GitChangedFileStatus,
+  type GitFileRevertResult,
+  type GitWorkingTreeChangesResponse,
 } from '@harni/types';
 import { resolveSafePath } from '../utils/pathSecurity.js';
 
 const execFileAsync = promisify(execFile);
+
+const ALLOWED_GIT_SUBCOMMANDS = new Map<string, string>([
+  ['rev-parse', 'rev-parse'],
+  ['symbolic-ref', 'symbolic-ref'],
+  ['branch', 'branch'],
+  ['checkout', 'checkout'],
+  ['status', 'status'],
+  ['diff', 'diff'],
+  ['show', 'show'],
+  ['ls-files', 'ls-files'],
+  ['restore', 'restore'],
+  ['cat-file', 'cat-file'],
+  ['reset', 'reset'],
+  ['stash', 'stash'],
+  ['update-ref', 'update-ref'],
+  ['worktree', 'worktree'],
+  ['add', 'add'],
+  ['commit', 'commit'],
+  ['merge', 'merge'],
+  ['remote', 'remote'],
+  ['push', 'push'],
+]);
+
+const ALLOWED_GIT_FLAGS = new Map<string, string>([
+  ['--abbrev-ref', '--abbrev-ref'],
+  ['--short', '--short'],
+  ['--format=%(HEAD)|%(refname:short)|%(objectname:short)', '--format=%(HEAD)|%(refname:short)|%(objectname:short)'],
+  ['-b', '-b'],
+  ['--porcelain', '--porcelain'],
+  ['--porcelain=v1', '--porcelain=v1'],
+  ['-uall', '-uall'],
+  ['-z', '-z'],
+  ['--stat', '--stat'],
+  ['--numstat', '--numstat'],
+  ['--cached', '--cached'],
+  ['--error-unmatch', '--error-unmatch'],
+  ['--', '--'],
+  ['--source=HEAD', '--source=HEAD'],
+  ['--staged', '--staged'],
+  ['--worktree', '--worktree'],
+  ['-e', '-e'],
+  ['--git-dir', '--git-dir'],
+  ['--hard', '--hard'],
+  ['--force', '--force'],
+  ['-D', '-D'],
+  ['-A', '-A'],
+  ['-m', '-m'],
+  ['--no-edit', '--no-edit'],
+  ['--abort', '--abort'],
+  ['-u', '-u'],
+  ['-d', '-d'],
+  ['--list', '--list'],
+]);
+
+function sanitizeGitArgs(args: string[]): string[] {
+  if (!Array.isArray(args) || args.length === 0) {
+    throw new Error('Invalid git arguments: command must not be empty');
+  }
+
+  const sanitized: string[] = [];
+  let idx = 0;
+
+  if (args[0] === '-c' && args[1] === 'core.quotepath=false') {
+    sanitized.push('-c', 'core.quotepath=false');
+    idx = 2;
+  }
+
+  const rawSubcommand = args[idx];
+  const safeSubcommand =
+    typeof rawSubcommand === 'string' ? ALLOWED_GIT_SUBCOMMANDS.get(rawSubcommand) : undefined;
+  if (!safeSubcommand) {
+    throw new Error(`Disallowed git subcommand: ${String(rawSubcommand)}`);
+  }
+  sanitized.push(safeSubcommand);
+  idx += 1;
+
+  let afterDoubleDash = false;
+  for (; idx < args.length; idx += 1) {
+    const arg = args[idx];
+    if (typeof arg !== 'string' || arg.includes('\0')) {
+      throw new Error('Invalid git argument');
+    }
+    if (arg.startsWith('-')) {
+      if (afterDoubleDash) {
+        sanitized.push(`./${arg}`);
+      } else {
+        if (arg === '-u' && safeSubcommand !== 'push') {
+          throw new Error(`Disallowed git option: ${arg}`);
+        }
+        const safeFlag = ALLOWED_GIT_FLAGS.get(arg);
+        if (!safeFlag) {
+          throw new Error(`Disallowed git option: ${arg}`);
+        }
+        sanitized.push(safeFlag);
+        if (safeFlag === '--') {
+          afterDoubleDash = true;
+        }
+      }
+    } else {
+      sanitized.push(arg);
+    }
+  }
+
+  return sanitized;
+}
 
 export interface CheckpointRecord extends CheckpointInfo {
   workspaceRoot: string;
@@ -74,7 +180,8 @@ export class GitCheckpointService {
       maxBuffer: number;
     },
   ): Promise<{ stdout: string; stderr: string }> {
-    return execFileAsync('git', args, options);
+    const safeArgs = sanitizeGitArgs(args);
+    return execFileAsync('git', safeArgs, options);
   }
 
   /**
@@ -335,10 +442,9 @@ export class GitCheckpointService {
     if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
       return trimmed
         .slice(1, -1)
-        .replace(/\\"/g, '"')
-        .replace(/\\\\/g, '\\')
-        .replace(/\\t/g, '\t')
-        .replace(/\\n/g, '\n');
+        .replace(/\\(["\\tn])/g, (_match, ch: string) =>
+          ch === 't' ? '\t' : ch === 'n' ? '\n' : ch,
+        );
     }
     return trimmed;
   }
@@ -1057,7 +1163,7 @@ export class GitCheckpointService {
       'venv',
     ]);
     const isExcluded = (relPath: string): boolean => {
-      const normalized = relPath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+      const normalized = stripEdgeChars(relPath.replace(/\\/g, '/'), '/');
       if (!normalized) return true;
       return normalized.split('/').some((seg) => EXCLUDED_SEGMENTS.has(seg));
     };
@@ -1167,7 +1273,8 @@ export class GitCheckpointService {
           if (addRes.exitCode !== 0) {
             throw new Error(`暫存 Worktree 變更失敗: ${addRes.stderr || addRes.stdout}`);
           }
-          const msg = commitMessage || `harni: completed task in session ${sessionId}`;
+          const rawMsg = commitMessage || `harni: completed task in session ${sessionId}`;
+          const msg = rawMsg.startsWith('-') ? `chore: ${rawMsg}` : rawMsg;
           const commitRes = await this.runGit(['commit', '-m', msg], worktreePath, 60000);
           if (
             commitRes.exitCode !== 0 &&
@@ -1345,7 +1452,10 @@ export class GitCheckpointService {
           message: `暫存 Worktree 變更失敗: ${addRes.stderr || addRes.stdout}`,
         };
       }
-      const commitMessage = params.title?.trim() || `harni: changes from ${branch}`;
+      const rawCommitMessage = params.title?.trim() || `harni: changes from ${branch}`;
+      const commitMessage = rawCommitMessage.startsWith('-')
+        ? `chore: ${rawCommitMessage}`
+        : rawCommitMessage;
       const commitRes = await this.runGit(['commit', '-m', commitMessage], workspaceRoot, 60000);
       if (
         commitRes.exitCode !== 0 &&

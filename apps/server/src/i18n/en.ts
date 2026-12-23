@@ -94,6 +94,8 @@ export const en = {
   'memories.embeddingBaseUrlRequired': 'embedding.baseURL must be non-empty when embedding is enabled',
   'memories.embeddingBaseUrlInvalid': 'embedding.baseURL must be a valid URL',
   'memories.embeddingBaseUrlProtocol': 'embedding.baseURL must use http: or https: protocol',
+  'memories.embeddingBaseUrlUnsafe':
+    'Unsafe embedding.baseURL is not allowed: blocked metadata/link-local host',
   'memories.embeddingModelString': 'embedding.model must be a string',
   'memories.embeddingModelRequired': 'embedding.model must be non-empty when embedding is enabled',
   'memories.embeddingApiKeyString': 'embedding.apiKey must be a string',
@@ -131,6 +133,10 @@ export const en = {
   'decision.baseUrlString': 'baseURL must be a string',
   'decision.baseUrlInvalid': 'baseURL must be a valid URL',
   'decision.baseUrlProtocol': 'baseURL must use http: or https: protocol',
+  'decision.baseUrlUnsafe':
+    'Unsafe baseURL is not allowed: blocked metadata/link-local host',
+  'decision.apiKeyRequiredForBaseUrlOverride':
+    'An explicit apiKey is required when testing an unsaved custom baseURL',
   'decision.modelString': 'model must be a string',
   'decision.modelRequired': 'model must be non-empty when decision model is enabled',
   'decision.useSharedGeminiKeyBoolean': 'useSharedGeminiKey must be a boolean',

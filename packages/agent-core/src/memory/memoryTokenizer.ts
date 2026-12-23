@@ -1,5 +1,7 @@
 import * as crypto from 'node:crypto';
 import * as path from 'node:path';
+import { stripTrailingChars } from '@harni/types';
+import { redactPemPrivateKeyBlocks } from '../utils/secretGuard.js';
 
 const ENGLISH_STOPWORDS = new Set([
   'the',
@@ -28,7 +30,7 @@ export function normalizeWorkspaceRoot(rootPath: string): string {
   if (resolved === parsed.root) {
     return resolved;
   }
-  return resolved.replace(/[\\/]+$/, '');
+  return stripTrailingChars(resolved, '/\\');
 }
 
 /**
@@ -121,11 +123,7 @@ export function buildFtsMatchQuery(rawQuery: string): string | null {
 export function redactSensitiveContent(value: string): string {
   if (!value) return value;
 
-  return value
-    .replace(
-      /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
-      '[REDACTED]',
-    )
+  return redactPemPrivateKeyBlocks(value, () => '[REDACTED]')
     .replace(/\bsk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{16,}\b/g, '[REDACTED]')
     .replace(/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g, '[REDACTED]')
     .replace(/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, '[REDACTED]')

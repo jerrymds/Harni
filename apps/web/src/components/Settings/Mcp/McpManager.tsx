@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { type McpPreset } from './mcpPresets.js';
 import { useI18n } from '../../../i18n/useI18n.js';
+import { apiFetch, isTrustedOAuthOrigin } from '../../../store/utils.js';
 import { McpEditModal, type McpServerEntry } from './McpEditModal.js';
 import {
   type McpServerLiveStatus,
@@ -55,16 +56,6 @@ function mapLiveStatuses(items?: ApiMcpServerStatusItem[]): Record<string, McpSe
   return map;
 }
 
-function isAllowedOAuthOrigin(origin: string): boolean {
-  if (origin === window.location.origin) return true;
-  try {
-    const parsed = new URL(origin);
-    return parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
-  } catch {
-    return false;
-  }
-}
-
 export const McpManager: React.FC<McpManagerProps> = ({
   mcpEnabled,
   onMcpEnabledChange,
@@ -103,7 +94,7 @@ export const McpManager: React.FC<McpManagerProps> = ({
 
   const fetchStatus = useCallback(async () => {
     try {
-      const res = await fetch('/api/mcp/status');
+      const res = await apiFetch('/api/mcp/status');
       if (res.ok) {
         const data = (await res.json()) as {
           servers?: ApiMcpServerStatusItem[];
@@ -122,7 +113,7 @@ export const McpManager: React.FC<McpManagerProps> = ({
   const handleRestart = async () => {
     setIsRefreshing(true);
     try {
-      const res = await fetch('/api/mcp/restart', { method: 'POST' });
+      const res = await apiFetch('/api/mcp/restart', { method: 'POST' });
       if (res.ok) {
         const data = (await res.json()) as {
           statuses?: ApiMcpServerStatusItem[];
@@ -146,7 +137,7 @@ export const McpManager: React.FC<McpManagerProps> = ({
 
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
-      if (!isAllowedOAuthOrigin(event.origin)) return;
+      if (!isTrustedOAuthOrigin(event.origin)) return;
       const payload = event.data as {
         type?: unknown;
         serverName?: unknown;
@@ -179,7 +170,7 @@ export const McpManager: React.FC<McpManagerProps> = ({
     setAuthorizingServerId(serverId);
     setOauthFeedback(null);
     try {
-      const res = await fetch(`/api/mcp/oauth/${encodeURIComponent(serverId)}/start`, {
+      const res = await apiFetch(`/api/mcp/oauth/${encodeURIComponent(serverId)}/start`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ config: serversMap[serverId] }),
@@ -226,7 +217,7 @@ export const McpManager: React.FC<McpManagerProps> = ({
   const handleRevokeAuth = async (serverId: string) => {
     setOauthFeedback(null);
     try {
-      const res = await fetch(`/api/mcp/oauth/${encodeURIComponent(serverId)}`, {
+      const res = await apiFetch(`/api/mcp/oauth/${encodeURIComponent(serverId)}`, {
         method: 'DELETE',
       });
       if (!res.ok) {

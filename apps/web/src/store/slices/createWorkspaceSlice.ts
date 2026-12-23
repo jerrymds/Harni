@@ -14,6 +14,7 @@ import {
   apiFetch,
   cleanChangedFilePath,
   deleteFolderFromDB,
+  generateClientId,
   getInitialSavedProviderAndModel,
   getServerAuthToken,
   loadSavedFolders,
@@ -36,10 +37,10 @@ const defaultFolderId = initialFolders[0]?.id || 'folder_default';
 const initialSessionsData = loadSavedSessions(savedMode, defaultFolderId, savedProvider, savedModel);
 
 // --- Stream Buffering Helpers to eliminate V8 GC churn & Chrome high-frequency DOM/state thrashing ---
-let thinkingBuffer: Record<string, string> = {};
+let thinkingBuffer = new Map<string, string>();
 let thinkingFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
-let tokenBuffer: Record<string, string> = {};
+let tokenBuffer = new Map<string, string>();
 let tokenFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
 interface SubagentTokenDelta {
@@ -47,7 +48,7 @@ interface SubagentTokenDelta {
   thinking: string;
 }
 
-let subagentTokenBuffer: Record<string, Record<string, SubagentTokenDelta>> = {};
+let subagentTokenBuffer = new Map<string, Map<string, SubagentTokenDelta>>();
 let subagentTokenFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
 export function flushThinkingBuffer(
@@ -58,17 +59,16 @@ export function flushThinkingBuffer(
     clearTimeout(thinkingFlushTimer);
     thinkingFlushTimer = null;
   }
-  const sessionIds = Object.keys(thinkingBuffer);
-  if (sessionIds.length === 0) return;
+  if (thinkingBuffer.size === 0) return;
 
-  const currentBuffer = { ...thinkingBuffer };
-  thinkingBuffer = {};
+  const currentBuffer = thinkingBuffer;
+  thinkingBuffer = new Map<string, string>();
 
   const { sessions, currentSessionId } = get();
   let updatedCurrentThinking: string | null = null;
 
   const updatedSessions = sessions.map((s) => {
-    const chunk = currentBuffer[s.id];
+    const chunk = currentBuffer.get(s.id);
     if (chunk) {
       const newThinking = (s.activeThinking || '') + chunk;
       if (s.id === currentSessionId) {
@@ -103,17 +103,17 @@ export function flushTokenBuffer(
     clearTimeout(tokenFlushTimer);
     tokenFlushTimer = null;
   }
-  const sessionIds = Object.keys(tokenBuffer);
-  if (sessionIds.length === 0) return;
+  if (tokenBuffer.size === 0) return;
 
-  const currentTokens = { ...tokenBuffer };
-  tokenBuffer = {};
+  const currentTokens = tokenBuffer;
+  tokenBuffer = new Map<string, string>();
+  const sessionIds = Array.from(currentTokens.keys());
 
   const { sessions, currentSessionId } = get();
   let updatedMessages: ChatMessage[] | null = null;
 
   const updatedSessions = sessions.map((s) => {
-    const appendedText = currentTokens[s.id];
+    const appendedText = currentTokens.get(s.id);
     if (appendedText) {
       const sMessages = [...(s.messages || [])];
       const last = sMessages[sMessages.length - 1];
@@ -169,26 +169,23 @@ export function flushSubagentTokenBuffer(
     clearTimeout(subagentTokenFlushTimer);
     subagentTokenFlushTimer = null;
   }
-  const sessionIds = Object.keys(subagentTokenBuffer);
-  if (sessionIds.length === 0) return;
+  if (subagentTokenBuffer.size === 0) return;
 
   const pendingBySession = subagentTokenBuffer;
-  subagentTokenBuffer = {};
+  subagentTokenBuffer = new Map<string, Map<string, SubagentTokenDelta>>();
 
   const { subagents } = get();
   let changed = false;
   const nextSubagents = { ...subagents };
   const now = Date.now();
 
-  for (const sid of sessionIds) {
-    const deltas = pendingBySession[sid];
-    if (!deltas) continue;
+  for (const [sid, deltas] of pendingBySession.entries()) {
     const existing = nextSubagents[sid];
     if (!existing || existing.length === 0) continue;
 
     let sessionChanged = false;
     const updatedList = existing.map((s) => {
-      const delta = deltas[s.id];
+      const delta = deltas.get(s.id);
       if (!delta || (!delta.text && !delta.thinking)) return s;
       sessionChanged = true;
       return {
@@ -515,10 +512,13 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
           case 'chat:token': {
             const targetSessionId = msg.payload.sessionId || get().currentSessionId;
             // If there is pending thinking text for this session, flush it first to preserve ordering
-            if (thinkingBuffer[targetSessionId]) {
+            if (thinkingBuffer.has(targetSessionId)) {
               flushThinkingBuffer(get, set);
             }
-            tokenBuffer[targetSessionId] = (tokenBuffer[targetSessionId] || '') + msg.payload.text;
+            tokenBuffer.set(
+              targetSessionId,
+              (tokenBuffer.get(targetSessionId) || '') + msg.payload.text,
+            );
 
             // Batch stream token updates to ~50ms window to eliminate V8 GC churn and continuous React/DOM reflows
             if (!tokenFlushTimer) {
@@ -531,7 +531,10 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
 
           case 'chat:thinking': {
             const targetSessionId = msg.payload.sessionId || get().currentSessionId;
-            thinkingBuffer[targetSessionId] = (thinkingBuffer[targetSessionId] || '') + msg.payload.thought;
+            thinkingBuffer.set(
+              targetSessionId,
+              (thinkingBuffer.get(targetSessionId) || '') + msg.payload.thought,
+            );
 
             // Batch stream thinking updates to ~50ms window (~20fps instead of 80fps+)
             if (!thinkingFlushTimer) {
@@ -714,16 +717,20 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
           case 'subagent:token': {
             const sid = msg.payload.sessionId || get().currentSessionId;
             const { subagentId, text, isThinking } = msg.payload;
-            if (!subagentTokenBuffer[sid]) {
-              subagentTokenBuffer[sid] = {};
+            let sessionMap = subagentTokenBuffer.get(sid);
+            if (!sessionMap) {
+              sessionMap = new Map<string, SubagentTokenDelta>();
+              subagentTokenBuffer.set(sid, sessionMap);
             }
-            if (!subagentTokenBuffer[sid][subagentId]) {
-              subagentTokenBuffer[sid][subagentId] = { text: '', thinking: '' };
+            let entry = sessionMap.get(subagentId);
+            if (!entry) {
+              entry = { text: '', thinking: '' };
+              sessionMap.set(subagentId, entry);
             }
             if (isThinking) {
-              subagentTokenBuffer[sid][subagentId].thinking += text;
+              entry.thinking += text;
             } else {
-              subagentTokenBuffer[sid][subagentId].text += text;
+              entry.text += text;
             }
             if (!subagentTokenFlushTimer) {
               subagentTokenFlushTimer = setTimeout(() => {
@@ -849,7 +856,7 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
             const sid = msg.payload.sessionId;
             const prevLogs = wakeupLogs[sid] || [];
             const nextEntry = {
-              id: `wakeup_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+              id: generateClientId('wakeup'),
               sessionId: sid,
               source: msg.payload.source,
               sourceId: msg.payload.sourceId,
@@ -976,7 +983,7 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
             const sid = msg.payload.sessionId;
             const prev = swarmAlerts[sid] || [];
             const nextAlert: import('../types.js').SwarmAlertItem = {
-              id: `quota_${msg.payload.timestamp}_${Math.random().toString(36).slice(2, 7)}`,
+              id: generateClientId('quota'),
               type: 'quota',
               sessionId: sid,
               memberName: msg.payload.memberName,
@@ -999,7 +1006,7 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
             const sid = msg.payload.sessionId;
             const prev = swarmAlerts[sid] || [];
             const nextAlert: import('../types.js').SwarmAlertItem = {
-              id: `stall_${msg.payload.timestamp}_${Math.random().toString(36).slice(2, 7)}`,
+              id: generateClientId('stall'),
               type: 'stall',
               sessionId: sid,
               idleMs: msg.payload.idleMs,

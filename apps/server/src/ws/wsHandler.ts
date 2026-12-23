@@ -4,8 +4,10 @@ import * as path from 'node:path';
 import { type AgentCoreEngine, composeAntigravityModel, isPathWithinRoot } from '@harni/agent-core';
 import {
   isSupportedLocale,
+  isUnsafeMetadataHost,
   normalizeAgentMode,
   normalizeLocale,
+  stripTrailingChars,
   type AppLocale,
   type ClientMessage,
   type ServerMessage,
@@ -39,6 +41,22 @@ const ALLOWED_SHELL_BASENAMES = new Set<string>([
   'zsh',
   'sh',
   'fish',
+]);
+
+const ALLOWED_UNIX_SHELL_PATHS = new Set<string>([
+  '/bin/bash',
+  '/usr/bin/bash',
+  '/bin/sh',
+  '/usr/bin/sh',
+  '/bin/zsh',
+  '/usr/bin/zsh',
+  '/usr/local/bin/bash',
+  '/usr/local/bin/zsh',
+  '/usr/local/bin/fish',
+  '/usr/bin/fish',
+  '/opt/homebrew/bin/bash',
+  '/opt/homebrew/bin/zsh',
+  '/opt/homebrew/bin/fish',
 ]);
 
 const SWARM_SLASH_REGEX = /^\/swarm(?:\s+([\s\S]*))?$/i;
@@ -504,8 +522,21 @@ export class WebSocketHandler {
         const dbBaseUrl = provider && this.dbService
           ? (this.dbService.getSetting(`base_url_${provider}`) || (provider === 'custom' ? this.dbService.getSetting('custom_base_url') : null) || undefined)
           : undefined;
+        const normalizedClientBaseUrl =
+          typeof baseURL === 'string' && baseURL.trim()
+            ? stripTrailingChars(baseURL.trim(), '/').toLowerCase()
+            : undefined;
+        const normalizedDbBaseUrl =
+          dbBaseUrl && dbBaseUrl.trim()
+            ? stripTrailingChars(dbBaseUrl.trim(), '/').toLowerCase()
+            : undefined;
+        const isBaseUrlOverride =
+          Boolean(normalizedClientBaseUrl) && normalizedClientBaseUrl !== normalizedDbBaseUrl;
         const allowClientBaseUrl = !(usingDbApiKey && provider !== 'custom');
         const effectiveBaseURL = (allowClientBaseUrl ? (baseURL || dbBaseUrl) : dbBaseUrl) || undefined;
+        if (provider === 'custom' && usingDbApiKey && isBaseUrlOverride) {
+          effectiveApiKey = undefined;
+        }
 
         if (effectiveBaseURL && provider) {
           try {
@@ -518,6 +549,24 @@ export class WebSocketHandler {
               sessionId,
             });
             break;
+          }
+        }
+        if (effectiveBaseURL) {
+          try {
+            const parsedEffective = new URL(effectiveBaseURL);
+            if (isUnsafeMetadataHost(parsedEffective.hostname)) {
+              throw new Error(`Unsafe baseURL host '${parsedEffective.hostname}'`);
+            }
+          } catch (err: unknown) {
+            if (provider && provider !== 'antigravity') {
+              const errorMsg = err instanceof Error ? err.message : String(err);
+              this.send(ws, 'error', {
+                code: 'TASK_EXECUTION_ERROR',
+                message: errorMsg,
+                sessionId,
+              });
+              break;
+            }
           }
         }
 
@@ -942,13 +991,26 @@ export class WebSocketHandler {
                   st(this.getClientLocale(ws), 'ws.invalidShellPath', { shell: trimmedShell }),
                 );
               }
-              const shellBase = path.win32.basename(trimmedShell).toLowerCase();
-              if (!ALLOWED_SHELL_BASENAMES.has(shellBase)) {
-                throw new Error(
-                  st(this.getClientLocale(ws), 'ws.shellNotAllowed', { shell: trimmedShell }),
-                );
+              const hasPathSyntax =
+                trimmedShell.includes('/') ||
+                trimmedShell.includes('\\') ||
+                trimmedShell.includes(':');
+              if (hasPathSyntax) {
+                if (process.platform === 'win32' || !ALLOWED_UNIX_SHELL_PATHS.has(trimmedShell)) {
+                  throw new Error(
+                    st(this.getClientLocale(ws), 'ws.shellNotAllowed', { shell: trimmedShell }),
+                  );
+                }
+                validatedShell = trimmedShell;
+              } else {
+                const shellBase = trimmedShell.toLowerCase();
+                if (!ALLOWED_SHELL_BASENAMES.has(shellBase)) {
+                  throw new Error(
+                    st(this.getClientLocale(ws), 'ws.shellNotAllowed', { shell: trimmedShell }),
+                  );
+                }
+                validatedShell = shellBase;
               }
-              validatedShell = trimmedShell;
             }
           }
 

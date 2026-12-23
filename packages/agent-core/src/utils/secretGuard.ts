@@ -1,5 +1,6 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
+import { stripLeadingChars, stripTrailingChars } from '@harni/types';
 import { isRelativeOutside } from './pathSecurity.js';
 
 export interface SecretGuardOptions {
@@ -174,14 +175,14 @@ function parseIgnoreRule(
   let dirOnly = false;
   if (pattern.endsWith('/')) {
     dirOnly = true;
-    pattern = pattern.replace(/\/+$/, '');
+    pattern = stripTrailingChars(pattern, '/');
     if (!pattern) return null;
   }
 
   let anchored = false;
   if (pattern.startsWith('/')) {
     anchored = true;
-    pattern = pattern.replace(/^\/+/, '');
+    pattern = stripLeadingChars(pattern, '/');
     if (!pattern) return null;
   } else if (pattern.includes('/')) {
     anchored = true;
@@ -683,6 +684,74 @@ function isPlaceholderOrCodeValue(rawValue: string): boolean {
   return false;
 }
 
+function isPemLabelChar(code: number): boolean {
+  return (
+    (code >= 65 && code <= 90) || // A-Z
+    (code >= 48 && code <= 57) || // 0-9
+    code === 32 // space
+  );
+}
+
+function findNextPemMarker(
+  input: string,
+  prefix: '-----BEGIN ' | '-----END ',
+  fromIndex: number,
+): { start: number; end: number } | null {
+  let pos = fromIndex;
+  while (pos < input.length) {
+    const markerIdx = input.indexOf(prefix, pos);
+    if (markerIdx === -1) return null;
+    const labelStart = markerIdx + prefix.length;
+    let scan = labelStart;
+    while (scan < input.length && isPemLabelChar(input.charCodeAt(scan))) {
+      scan += 1;
+    }
+    if (
+      input.startsWith('-----', scan) &&
+      scan - labelStart >= 11 &&
+      input.slice(scan - 11, scan) === 'PRIVATE KEY'
+    ) {
+      return { start: markerIdx, end: scan + 5 };
+    }
+    pos = Math.max(labelStart, scan);
+  }
+  return null;
+}
+
+/**
+ * Linear-time O(n) scanner that replaces PEM private key blocks without
+ * polynomial regex backtracking on repeated BEGIN markers.
+ */
+export function redactPemPrivateKeyBlocks(
+  input: string,
+  replacer: (block: string) => string,
+): string {
+  if (!input || !input.includes('PRIVATE KEY-----')) {
+    return input;
+  }
+
+  let result = '';
+  let cursor = 0;
+
+  while (cursor < input.length) {
+    const begin = findNextPemMarker(input, '-----BEGIN ', cursor);
+    if (!begin) {
+      result += input.slice(cursor);
+      return result;
+    }
+    const end = findNextPemMarker(input, '-----END ', begin.end);
+    if (!end) {
+      result += input.slice(cursor);
+      return result;
+    }
+    result += input.slice(cursor, begin.start);
+    result += replacer(input.slice(begin.start, end.end));
+    cursor = end.end;
+  }
+
+  return result;
+}
+
 /** 對文字輸出進行高風險憑證脫敏 */
 export function redactSecrets(input: string): RedactSecretsResult {
   if (!input) {
@@ -698,15 +767,12 @@ export function redactSecrets(input: string): RedactSecretsResult {
     matchedTypes.add(type);
   };
 
-  // 1. PEM Private Key Block (multiline)
-  output = output.replace(
-    /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
-    (match) => {
-      if (match.includes('[REDACTED:')) return match;
-      recordHit('private-key');
-      return '[REDACTED:private-key]';
-    },
-  );
+  // 1. PEM Private Key Block (multiline, linear-time scanner)
+  output = redactPemPrivateKeyBlocks(output, (match) => {
+    if (match.includes('[REDACTED:')) return match;
+    recordHit('private-key');
+    return '[REDACTED:private-key]';
+  });
 
   // 2. Database connection strings with embedded password
   output = output.replace(

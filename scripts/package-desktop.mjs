@@ -19,8 +19,24 @@ const INSTALLER_EXTENSIONS = new Set(['.exe', '.dmg', '.zip', '.appimage', '.deb
 
 function quoteWinArg(arg) {
   if (arg === '') return '""';
-  if (!/[\s"&|<>^()]/.test(arg)) return arg;
-  return `"${arg.replace(/"/g, '\\"')}"`;
+  if (!/[\s"&|<>^()\\]/.test(arg)) return arg;
+  let result = '"';
+  let pendingBackslashes = 0;
+  for (let i = 0; i < arg.length; i += 1) {
+    const ch = arg[i];
+    if (ch === '\\') {
+      pendingBackslashes += 1;
+      continue;
+    }
+    if (ch === '"') {
+      result += '\\'.repeat(pendingBackslashes * 2 + 1) + '"';
+    } else {
+      result += '\\'.repeat(pendingBackslashes) + ch;
+    }
+    pendingBackslashes = 0;
+  }
+  result += '\\'.repeat(pendingBackslashes * 2) + '"';
+  return result;
 }
 
 function runPnpm(args, opts = {}) {

@@ -1,6 +1,8 @@
 import { createDefaultDecisionModelConfig, type AgentCoreEngine } from '@harni/agent-core';
 import {
   DEFAULT_DECISION_BASE_URL,
+  isUnsafeMetadataHost,
+  stripTrailingChars,
   type AppLocale,
   type DecisionFeatureFlags,
   type DecisionModelConfig,
@@ -63,6 +65,10 @@ function validateOptionalHttpBaseUrl(
 
   if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
     return { ok: false, error: st(locale, 'decision.baseUrlProtocol') };
+  }
+
+  if (isUnsafeMetadataHost(parsedUrl.hostname)) {
+    return { ok: false, error: st(locale, 'decision.baseUrlUnsafe') };
   }
 
   return { ok: true, value: trimmed };
@@ -409,6 +415,21 @@ export function registerDecisionRoutes(router: Router): void {
         !isMaskedApiKey(rawBody.apiKey)
           ? rawBody.apiKey.trim()
           : undefined;
+      const storedBaseURL = current.baseURL || DEFAULT_DECISION_BASE_URL;
+      const normalizedOverrideBaseURL = overrideBaseURL
+        ? stripTrailingChars(overrideBaseURL, '/').toLowerCase()
+        : undefined;
+      const isOverridingBaseURL =
+        Boolean(normalizedOverrideBaseURL) &&
+        normalizedOverrideBaseURL !== stripTrailingChars(storedBaseURL, '/').toLowerCase() &&
+        normalizedOverrideBaseURL !==
+          stripTrailingChars(DEFAULT_DECISION_BASE_URL, '/').toLowerCase();
+      if (isOverridingBaseURL && !bodyApiKey) {
+        sendJsonResponse(res, 400, {
+          error: st(locale, 'decision.apiKeyRequiredForBaseUrlOverride'),
+        });
+        return;
+      }
       const effectiveApiKey =
         bodyApiKey ?? (effectiveUseSharedGeminiKey ? sharedGeminiKey || ownKey : ownKey);
 

@@ -102,7 +102,7 @@ export function parseAcceptLanguage(header?: string | null): string[] {
     let q = 1;
     for (let j = 1; j < segments.length; j++) {
       const param = segments[j].trim();
-      const match = /^q\s*=\s*([0-9]*\.?[0-9]+)$/i.exec(param);
+      const match = /^q\s*=\s*(\d+(?:\.\d+)?|\.\d+)$/i.exec(param);
       if (match) {
         const parsedQ = Number.parseFloat(match[1]);
         if (Number.isFinite(parsedQ)) {

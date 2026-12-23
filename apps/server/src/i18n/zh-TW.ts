@@ -88,6 +88,8 @@ export const zhTW: ServerMessageCatalog = {
   'memories.embeddingBaseUrlRequired': '啟用 embedding 時，embedding.baseURL 不可為空',
   'memories.embeddingBaseUrlInvalid': 'embedding.baseURL 必須為有效的 URL',
   'memories.embeddingBaseUrlProtocol': 'embedding.baseURL 必須使用 http: 或 https: 通訊協定',
+  'memories.embeddingBaseUrlUnsafe':
+    '不允許使用不安全的 embedding.baseURL：已封鎖 metadata 或本機連結位址',
   'memories.embeddingModelString': 'embedding.model 必須為字串',
   'memories.embeddingModelRequired': '啟用 embedding 時，embedding.model 不可為空',
   'memories.embeddingApiKeyString': 'embedding.apiKey 必須為字串',
@@ -124,6 +126,10 @@ export const zhTW: ServerMessageCatalog = {
   'decision.baseUrlString': 'baseURL 必須為字串',
   'decision.baseUrlInvalid': 'baseURL 必須為有效的 URL',
   'decision.baseUrlProtocol': 'baseURL 必須使用 http: 或 https: 通訊協定',
+  'decision.baseUrlUnsafe':
+    '不允許使用不安全的 baseURL：已封鎖 metadata 或本機連結位址',
+  'decision.apiKeyRequiredForBaseUrlOverride':
+    '測試未儲存的自訂 baseURL 時，必須明確提供 apiKey',
   'decision.modelString': 'model 必須為字串',
   'decision.modelRequired': '啟用決策模型時，model 不可為空',
   'decision.useSharedGeminiKeyBoolean': 'useSharedGeminiKey 必須為布林值',

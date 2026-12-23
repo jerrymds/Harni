@@ -1,7 +1,15 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { AgyBinaryResolver } from '@harni/agent-core';
-import type { LLMProviderType, ModelInfo } from '@harni/types';
+import { AgyBinaryResolver, fetchWithSafeRedirects } from '@harni/agent-core';
+import {
+  hasLocalHostnameWithoutScheme,
+  isUnsafeMetadataHost,
+  stripTrailingChars,
+  type LLMProviderType,
+  type ModelInfo,
+} from '@harni/types';
+
+export { isUnsafeMetadataHost };
 
 const execFileAsync = promisify(execFile);
 const AGY_MODELS_CACHE_TTL_MS = 5 * 60_000;
@@ -81,50 +89,6 @@ export class UnsafeBaseUrlError extends Error {
     super(message);
     this.name = 'UnsafeBaseUrlError';
   }
-}
-
-/**
- * Checks whether a hostname targets cloud metadata endpoints or link-local ranges
- * (`169.254.0.0/16`, `fe80::/10`, `::ffff:169.254.*`, `metadata.google.internal`, `metadata.goog`).
- */
-export function isUnsafeMetadataHost(rawHost: string): boolean {
-  let host = rawHost.trim().toLowerCase().replace(/\.+$/, '');
-  if (host.startsWith('[') && host.endsWith(']')) {
-    host = host.slice(1, -1);
-  }
-  const zoneIdx = host.indexOf('%');
-  if (zoneIdx !== -1) {
-    host = host.slice(0, zoneIdx);
-  }
-  if (!host) {
-    return true;
-  }
-
-  if (
-    host === 'metadata.google.internal' ||
-    host.endsWith('.metadata.google.internal') ||
-    host === 'metadata.goog' ||
-    host.endsWith('.metadata.goog')
-  ) {
-    return true;
-  }
-
-  // IPv4 link-local / cloud metadata range 169.254.0.0/16
-  if (/^169\.254\.\d{1,3}\.\d{1,3}$/.test(host)) {
-    return true;
-  }
-
-  // IPv4-mapped IPv6 link-local (dotted-quad or WHATWG canonical hex ::ffff:a9fe:xxxx)
-  if (/^(?:::ffff:|(?:0{1,4}:){5}ffff:)(?:169\.254\.\d{1,3}\.\d{1,3}|a9fe:[0-9a-f]{1,4})$/.test(host)) {
-    return true;
-  }
-
-  // IPv6 link-local fe80::/10 (fe80..febf)
-  if (/^fe[89ab][0-9a-f](?::|$)/.test(host)) {
-    return true;
-  }
-
-  return false;
 }
 
 /**
@@ -510,11 +474,10 @@ export class ModelService {
       // 1. Cline API (Prioritizes the 13 official Cline Pass models)
       if (provider === 'cline') {
         const effectiveKey = apiKey || process.env.CLINE_API_KEY || '';
-        const effectiveUrl = (
-          baseURL ||
-          process.env.CLINE_BASE_URL ||
-          'https://api.cline.bot/api/v1'
-        ).replace(/\/+$/, '');
+        const effectiveUrl = stripTrailingChars(
+          baseURL || process.env.CLINE_BASE_URL || 'https://api.cline.bot/api/v1',
+          '/',
+        );
 
         const targetUrl = effectiveUrl.endsWith('/models')
           ? effectiveUrl
@@ -523,15 +486,23 @@ export class ModelService {
         let apiModels: ModelInfo[] = [];
 
         try {
-          const res = await fetch(targetUrl, {
-            method: 'GET',
-            headers: {
-              authorization: `Bearer ${effectiveKey}`,
-              'x-api-key': effectiveKey,
-              'content-type': 'application/json',
+          const res = await fetchWithSafeRedirects(
+            targetUrl,
+            {
+              method: 'GET',
+              headers: {
+                authorization: `Bearer ${effectiveKey}`,
+                'x-api-key': effectiveKey,
+                'content-type': 'application/json',
+              },
+              signal: AbortSignal.timeout(4000),
             },
-            signal: AbortSignal.timeout(4000),
-          });
+            {
+              validateUrl: (u) => {
+                assertSafeProviderBaseUrl(u, provider);
+              },
+            },
+          );
 
           if (res.ok) {
             const json = (await res.json()) as RawOpenAIModelsPayload | RawOpenAIModelItem[];
@@ -565,20 +536,31 @@ export class ModelService {
         const effectiveKey = apiKey || process.env.ANTHROPIC_API_KEY || '';
         if (!effectiveKey) return [];
 
-        const rawAnthropicBase = (baseURL || 'https://api.anthropic.com/v1').trim().replace(/\/+$/, '');
+        const rawAnthropicBase = stripTrailingChars(
+          (baseURL || 'https://api.anthropic.com/v1').trim(),
+          '/',
+        );
         const anthropicModelsUrl = rawAnthropicBase.endsWith('/models')
           ? rawAnthropicBase
           : `${rawAnthropicBase}/models`;
 
         try {
-          const res = await fetch(anthropicModelsUrl, {
-            method: 'GET',
-            headers: {
-              'x-api-key': effectiveKey,
-              'anthropic-version': '2023-06-01',
+          const res = await fetchWithSafeRedirects(
+            anthropicModelsUrl,
+            {
+              method: 'GET',
+              headers: {
+                'x-api-key': effectiveKey,
+                'anthropic-version': '2023-06-01',
+              },
+              signal: AbortSignal.timeout(4000),
             },
-            signal: AbortSignal.timeout(4000),
-          });
+            {
+              validateUrl: (u) => {
+                assertSafeProviderBaseUrl(u, provider);
+              },
+            },
+          );
 
           if (res.ok) {
             const data = (await res.json()) as { data?: RawAnthropicModelItem[] };
@@ -599,19 +581,24 @@ export class ModelService {
 
       // 3. Ollama /api/tags or /v1/models
       if (provider === 'ollama' || provider.startsWith('ollama-')) {
-        let effectiveUrl = (baseURL || 'http://localhost:11434').trim().replace(
-          /\/+$/,
-          '',
-        );
+        let effectiveUrl = stripTrailingChars((baseURL || 'http://localhost:11434').trim(), '/');
         if (!effectiveUrl.startsWith('http://') && !effectiveUrl.startsWith('https://')) {
           effectiveUrl = `http://${effectiveUrl}`;
         }
 
         // Try /v1/models first, then fallback to /api/tags
         try {
-          const v1Res = await fetch(`${effectiveUrl}/v1/models`, {
-            signal: AbortSignal.timeout(2500),
-          });
+          const v1Res = await fetchWithSafeRedirects(
+            `${effectiveUrl}/v1/models`,
+            {
+              signal: AbortSignal.timeout(2500),
+            },
+            {
+              validateUrl: (u) => {
+                assertSafeProviderBaseUrl(u, provider);
+              },
+            },
+          );
           if (v1Res.ok) {
             const json = (await v1Res.json()) as RawOpenAIModelsPayload | RawOpenAIModelItem[];
             const parsed = this.parseOpenAIModelsResponse(json);
@@ -620,9 +607,17 @@ export class ModelService {
         } catch {}
 
         try {
-          const res = await fetch(`${effectiveUrl}/api/tags`, {
-            signal: AbortSignal.timeout(2500),
-          });
+          const res = await fetchWithSafeRedirects(
+            `${effectiveUrl}/api/tags`,
+            {
+              signal: AbortSignal.timeout(2500),
+            },
+            {
+              validateUrl: (u) => {
+                assertSafeProviderBaseUrl(u, provider);
+              },
+            },
+          );
           if (res.ok) {
             const data = (await res.json()) as { models?: RawOllamaModelItem[] };
             const items = Array.isArray(data.models) ? data.models : [];
@@ -653,9 +648,9 @@ export class ModelService {
       const effectiveKey = apiKey || defaultKey || '';
       const fallbackModels = PRESET_CURATED_MODELS[provider] || [];
 
-      let rawUrl = (baseURL || defaultBaseUrl).trim().replace(/\/+$/, '');
+      let rawUrl = stripTrailingChars((baseURL || defaultBaseUrl).trim(), '/');
       if (!rawUrl.startsWith('http://') && !rawUrl.startsWith('https://')) {
-        rawUrl = rawUrl.includes('localhost') || rawUrl.includes('127.0.0.1')
+        rawUrl = hasLocalHostnameWithoutScheme(rawUrl)
           ? `http://${rawUrl}`
           : `https://${rawUrl}`;
       }
@@ -665,15 +660,23 @@ export class ModelService {
         : `${rawUrl}/models`;
 
       try {
-        const res = await fetch(targetUrl, {
-          method: 'GET',
-          headers: {
-            ...(effectiveKey ? { authorization: `Bearer ${effectiveKey}` } : {}),
-            ...(provider === 'openrouter' ? { 'HTTP-Referer': 'https://harni.dev', 'X-Title': 'Harni' } : {}),
-            'content-type': 'application/json',
+        const res = await fetchWithSafeRedirects(
+          targetUrl,
+          {
+            method: 'GET',
+            headers: {
+              ...(effectiveKey ? { authorization: `Bearer ${effectiveKey}` } : {}),
+              ...(provider === 'openrouter' ? { 'HTTP-Referer': 'https://harni.dev', 'X-Title': 'Harni' } : {}),
+              'content-type': 'application/json',
+            },
+            signal: AbortSignal.timeout(4000),
           },
-          signal: AbortSignal.timeout(4000),
-        });
+          {
+            validateUrl: (u) => {
+              assertSafeProviderBaseUrl(u, provider);
+            },
+          },
+        );
 
         if (!res.ok) {
           const errBody = await res.text();

@@ -7,6 +7,8 @@ import { isAllowedOrigin } from './security.js';
 /** Default maximum request body size (10MB) to protect against DoS / OOM attacks */
 export const DEFAULT_MAX_BODY_SIZE = 10 * 1024 * 1024;
 
+const DANGEROUS_FORM_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 /** Error thrown when incoming request body exceeds the maximum permitted size */
 export class PayloadTooLargeError extends Error {
   readonly statusCode = 413;
@@ -139,8 +141,9 @@ export function readRequestBody(
         resolve(parsed);
       } catch {
         const params = new URLSearchParams(body);
-        const res: Record<string, string> = {};
+        const res: Record<string, string> = Object.create(null) as Record<string, string>;
         for (const [k, v] of params.entries()) {
+          if (DANGEROUS_FORM_KEYS.has(k)) continue;
           res[k] = v;
         }
         resolve(res);

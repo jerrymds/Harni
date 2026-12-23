@@ -582,4 +582,14 @@ describe('McpOAuthService', () => {
     const statusAfterJson = (await statusAfter.json()) as { authorized: boolean };
     expect(statusAfterJson.authorized).toBe(false);
   });
+
+  it('validateOAuthEndpointUrl blocks metadata/link-local hosts', () => {
+    expect(() => validateOAuthEndpointUrl('https://metadata.google.internal/oauth')).toThrow(
+      /metadata/i,
+    );
+    expect(() => validateOAuthEndpointUrl('http://169.254.169.254/latest/meta-data')).toThrow(
+      /metadata/i,
+    );
+    expect(() => validateOAuthEndpointUrl('http://[fe80::1]/oauth')).toThrow(/metadata/i);
+  });
 });

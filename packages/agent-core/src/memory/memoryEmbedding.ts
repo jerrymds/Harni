@@ -1,7 +1,10 @@
-import type {
-  MemoryEmbeddingConfig,
-  MemoryEmbeddingPublicConfig,
+import {
+  isUnsafeMetadataHost,
+  stripTrailingChars,
+  type MemoryEmbeddingConfig,
+  type MemoryEmbeddingPublicConfig,
 } from '@harni/types';
+import { fetchWithSafeRedirects } from '../utils/safeFetch.js';
 
 export type EmbeddingFetchFn = typeof fetch;
 
@@ -181,7 +184,22 @@ export class MemoryEmbeddingClient {
       return null;
     }
 
-    const endpoint = `${this.config.baseURL.replace(/\/+$/, '')}/embeddings`;
+    let parsedBaseUrl: URL;
+    try {
+      parsedBaseUrl = new URL(this.config.baseURL.trim());
+    } catch {
+      console.warn('[MemoryEmbeddingClient] Invalid embedding baseURL');
+      return null;
+    }
+    if (
+      (parsedBaseUrl.protocol !== 'http:' && parsedBaseUrl.protocol !== 'https:') ||
+      isUnsafeMetadataHost(parsedBaseUrl.hostname)
+    ) {
+      console.warn('[MemoryEmbeddingClient] Blocked unsafe embedding baseURL');
+      return null;
+    }
+
+    const endpoint = `${stripTrailingChars(this.config.baseURL.trim(), '/')}/embeddings`;
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
     };
@@ -204,15 +222,30 @@ export class MemoryEmbeddingClient {
     }
 
     try {
-      const response = await this.fetchFn(endpoint, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          model: this.config.model,
-          input: trimmedInput.slice(0, MAX_EMBEDDING_INPUT_CHARS),
-        }),
-        signal: timeoutController.signal,
-      });
+      const response = await fetchWithSafeRedirects(
+        endpoint,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            model: this.config.model,
+            input: trimmedInput.slice(0, MAX_EMBEDDING_INPUT_CHARS),
+          }),
+          signal: timeoutController.signal,
+        },
+        {
+          fetchFn: this.fetchFn,
+          validateUrl: (targetUrl) => {
+            const parsed = new URL(targetUrl);
+            if (
+              (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+              isUnsafeMetadataHost(parsed.hostname)
+            ) {
+              throw new Error('Unsafe embedding redirect URL');
+            }
+          },
+        },
+      );
 
       if (!response.ok) {
         console.warn(
@@ -286,7 +319,22 @@ export class MemoryEmbeddingClient {
       return results;
     }
 
-    const endpoint = `${this.config.baseURL.replace(/\/+$/, '')}/embeddings`;
+    let parsedBaseUrl: URL;
+    try {
+      parsedBaseUrl = new URL(this.config.baseURL.trim());
+    } catch {
+      console.warn('[MemoryEmbeddingClient] Invalid embedding baseURL');
+      return results;
+    }
+    if (
+      (parsedBaseUrl.protocol !== 'http:' && parsedBaseUrl.protocol !== 'https:') ||
+      isUnsafeMetadataHost(parsedBaseUrl.hostname)
+    ) {
+      console.warn('[MemoryEmbeddingClient] Blocked unsafe embedding baseURL');
+      return results;
+    }
+
+    const endpoint = `${stripTrailingChars(this.config.baseURL.trim(), '/')}/embeddings`;
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
     };
@@ -320,15 +368,30 @@ export class MemoryEmbeddingClient {
       let shouldFallback = false;
       let shouldAbortBatch = false;
       try {
-        const response = await this.fetchFn(endpoint, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            model: this.config.model,
-            input: chunk.length === 1 ? chunk[0]!.text : chunk.map((c) => c.text),
-          }),
-          signal: timeoutController.signal,
-        });
+        const response = await fetchWithSafeRedirects(
+          endpoint,
+          {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              model: this.config.model,
+              input: chunk.length === 1 ? chunk[0]!.text : chunk.map((c) => c.text),
+            }),
+            signal: timeoutController.signal,
+          },
+          {
+            fetchFn: this.fetchFn,
+            validateUrl: (targetUrl) => {
+              const parsed = new URL(targetUrl);
+              if (
+                (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+                isUnsafeMetadataHost(parsed.hostname)
+              ) {
+                throw new Error('Unsafe embedding redirect URL');
+              }
+            },
+          },
+        );
 
         if (!response.ok) {
           if (response.status === 401 || response.status === 403 || response.status === 404) {

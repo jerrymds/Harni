@@ -282,6 +282,27 @@ describe('Server Session Pub/Sub & Workspace Isolation', () => {
       ).toBe(true);
       expect(app.ptyService.hasSession('term_bad_shell')).toBe(false);
 
+      // 1b. Path-prefixed lookalike shells are rejected
+      for (const spoofedShell of [
+        'C:\\evil\\powershell.exe',
+        '/tmp/evil/bash',
+        '\\\\attacker\\share\\cmd.exe',
+      ]) {
+        ws1Messages.length = 0;
+        ws1.send(
+          JSON.stringify({
+            type: 'terminal:create',
+            payload: { terminalId: 'term_spoof_shell', shell: spoofedShell },
+          }),
+        );
+        await waitForCondition(() =>
+          ws1Messages.some(
+            (m) => m.type === 'error' && (m.payload as any)?.code === 'TERMINAL_CREATE_ERROR',
+          ),
+        );
+        expect(app.ptyService.hasSession('term_spoof_shell')).toBe(false);
+      }
+
       // 2. Allowed shell creates terminal and isolates terminal:data to ws1 only
       const allowedShell = process.platform === 'win32' ? 'powershell.exe' : 'bash';
       ws1Messages.length = 0;

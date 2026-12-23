@@ -5,7 +5,15 @@ import {
   type ProviderOptions,
   type StreamChunk,
 } from './baseProvider.js';
-import type { ChatMessage, LLMProviderType, ToolCall, ToolDefinition } from '@harni/types';
+import {
+  hasLocalHostnameWithoutScheme,
+  isLocalUrl,
+  stripTrailingChars,
+  type ChatMessage,
+  type LLMProviderType,
+  type ToolCall,
+  type ToolDefinition,
+} from '@harni/types';
 
 const OPENAI_COMPATIBLE_DEFAULTS: Record<
   string,
@@ -120,11 +128,11 @@ export class OpenAIProvider extends BaseLLMProvider {
     }
 
     if (this.baseURL && !this.baseURL.startsWith('http://') && !this.baseURL.startsWith('https://')) {
-      this.baseURL = this.baseURL.includes('localhost') || this.baseURL.includes('127.0.0.1')
+      this.baseURL = hasLocalHostnameWithoutScheme(this.baseURL)
         ? `http://${this.baseURL}`
         : `https://${this.baseURL}`;
     }
-    this.baseURL = this.baseURL.replace(/\/+$/, '');
+    this.baseURL = stripTrailingChars(this.baseURL, '/');
 
     this.model = options.model || this.defaultModel;
   }
@@ -140,8 +148,7 @@ export class OpenAIProvider extends BaseLLMProvider {
     const dynamicEnvKeyName =
       preset?.envKey || `${this.providerType.toUpperCase().replace(/[^A-Z0-9]/g, '_')}_API_KEY`;
     const isLocalEndpoint =
-      typeof this.baseURL === 'string' &&
-      (this.baseURL.includes('localhost') || this.baseURL.includes('127.0.0.1'));
+      typeof this.baseURL === 'string' && isLocalUrl(this.baseURL);
     const isKeylessAllowed =
       Boolean(preset?.keyless) ||
       this.providerType === 'ollama' ||

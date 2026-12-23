@@ -1,6 +1,7 @@
 import * as crypto from 'node:crypto';
-import type { AppLocale } from '@harni/types';
+import { isUnsafeMetadataHost, stripTrailingChars, type AppLocale } from '@harni/types';
 import {
+  fetchWithSafeRedirects,
   parseWwwAuthenticateHeader,
   resolveMcpServerUrl,
   validateRemoteMcpUrl,
@@ -177,6 +178,11 @@ export function validateOAuthEndpointUrl(rawUrl: string, label = 'OAuth endpoint
     const msg = err instanceof Error ? err.message : String(err);
     throw new Error(`Invalid ${label} URL '${rawUrl}': ${msg}`);
   }
+  if (isUnsafeMetadataHost(parsed.hostname)) {
+    throw new Error(
+      `Unsafe ${label} URL '${rawUrl}': blocked metadata/link-local host '${parsed.hostname}'`,
+    );
+  }
   if (parsed.protocol === 'https:') {
     return parsed;
   }
@@ -335,11 +341,19 @@ export class McpOAuthService {
 
   private async fetchJsonSafe(url: string): Promise<Record<string, unknown> | null> {
     try {
-      const res = await fetch(url, {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-        signal: AbortSignal.timeout(DISCOVERY_TIMEOUT_MS),
-      });
+      const res = await fetchWithSafeRedirects(
+        url,
+        {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+          signal: AbortSignal.timeout(DISCOVERY_TIMEOUT_MS),
+        },
+        {
+          validateUrl: (u) => {
+            validateOAuthEndpointUrl(u, 'OAuth redirect');
+          },
+        },
+      );
       if (!res.ok) return null;
       const data: unknown = await res.json();
       return isPlainObject(data) ? data : null;
@@ -350,24 +364,32 @@ export class McpOAuthService {
 
   private async probeServerChallenge(serverUrl: string): Promise<McpAuthChallenge | undefined> {
     try {
-      const res = await fetch(serverUrl, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json, text/event-stream',
-        },
-        body: JSON.stringify({
-          jsonrpc: '2.0',
-          id: 1,
-          method: 'initialize',
-          params: {
-            protocolVersion: '2025-03-26',
-            capabilities: {},
-            clientInfo: { name: 'harni', version: '0.1.0' },
+      const res = await fetchWithSafeRedirects(
+        serverUrl,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json, text/event-stream',
           },
-        }),
-        signal: AbortSignal.timeout(DISCOVERY_TIMEOUT_MS),
-      });
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'initialize',
+            params: {
+              protocolVersion: '2025-03-26',
+              capabilities: {},
+              clientInfo: { name: 'harni', version: '0.1.0' },
+            },
+          }),
+          signal: AbortSignal.timeout(DISCOVERY_TIMEOUT_MS),
+        },
+        {
+          validateUrl: (u) => {
+            validateOAuthEndpointUrl(u, 'OAuth redirect');
+          },
+        },
+      );
       if (res.status !== 401) return undefined;
       return parseWwwAuthenticateHeader(res.headers.get('www-authenticate'));
     } catch {
@@ -422,7 +444,7 @@ export class McpOAuthService {
       }
     }
 
-    const cleanServerPath = parsedServerUrl.pathname.replace(/\/+$/, '');
+    const cleanServerPath = stripTrailingChars(parsedServerUrl.pathname, '/');
     if (cleanServerPath) {
       addPrmCandidate(`${parsedServerUrl.origin}/.well-known/oauth-protected-resource${cleanServerPath}`);
     }
@@ -445,7 +467,7 @@ export class McpOAuthService {
         : parsedServerUrl.origin;
 
     const issuerUrl = validateOAuthEndpointUrl(rawIssuer, 'issuer');
-    const cleanIssuerPath = issuerUrl.pathname.replace(/\/+$/, '');
+    const cleanIssuerPath = stripTrailingChars(issuerUrl.pathname, '/');
     const asCandidates = cleanIssuerPath
       ? [
           `${issuerUrl.origin}/.well-known/oauth-authorization-server${cleanIssuerPath}`,
@@ -535,21 +557,29 @@ export class McpOAuthService {
     }
 
     const validatedRegUrl = validateOAuthEndpointUrl(registrationEndpoint, 'registration_endpoint');
-    const regRes = await fetch(validatedRegUrl.toString(), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
+    const regRes = await fetchWithSafeRedirects(
+      validatedRegUrl.toString(),
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({
+          client_name: 'Harni MCP Client',
+          redirect_uris: [redirectUri],
+          grant_types: ['authorization_code', 'refresh_token'],
+          response_types: ['code'],
+          token_endpoint_auth_method: 'none',
+        }),
+        signal: AbortSignal.timeout(TOKEN_REQUEST_TIMEOUT_MS),
       },
-      body: JSON.stringify({
-        client_name: 'Harni MCP Client',
-        redirect_uris: [redirectUri],
-        grant_types: ['authorization_code', 'refresh_token'],
-        response_types: ['code'],
-        token_endpoint_auth_method: 'none',
-      }),
-      signal: AbortSignal.timeout(TOKEN_REQUEST_TIMEOUT_MS),
-    });
+      {
+        validateUrl: (u) => {
+          validateOAuthEndpointUrl(u, 'OAuth redirect');
+        },
+      },
+    );
 
     if (!regRes.ok) {
       const detail = await regRes.text().catch(() => '');
@@ -718,15 +748,23 @@ export class McpOAuthService {
         form.set('resource', flow.resource);
       }
 
-      const tokenRes = await fetch(tokenUrl.toString(), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-          Accept: 'application/json',
+      const tokenRes = await fetchWithSafeRedirects(
+        tokenUrl.toString(),
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            Accept: 'application/json',
+          },
+          body: form,
+          signal: AbortSignal.timeout(TOKEN_REQUEST_TIMEOUT_MS),
         },
-        body: form,
-        signal: AbortSignal.timeout(TOKEN_REQUEST_TIMEOUT_MS),
-      });
+        {
+          validateUrl: (u) => {
+            validateOAuthEndpointUrl(u, 'OAuth redirect');
+          },
+        },
+      );
 
       const rawText = await tokenRes.text().catch(() => '');
       let tokenJson: OAuthTokenResponseJson | null = null;
@@ -832,15 +870,23 @@ export class McpOAuthService {
         form.set('resource', record.resource);
       }
 
-      const res = await fetch(tokenUrl.toString(), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-          Accept: 'application/json',
+      const res = await fetchWithSafeRedirects(
+        tokenUrl.toString(),
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            Accept: 'application/json',
+          },
+          body: form,
+          signal: AbortSignal.timeout(TOKEN_REQUEST_TIMEOUT_MS),
         },
-        body: form,
-        signal: AbortSignal.timeout(TOKEN_REQUEST_TIMEOUT_MS),
-      });
+        {
+          validateUrl: (u) => {
+            validateOAuthEndpointUrl(u, 'OAuth redirect');
+          },
+        },
+      );
 
       if (!res.ok) {
         return null;

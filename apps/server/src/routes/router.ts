@@ -16,12 +16,16 @@ export class Router {
 
   public add(method: string, path: string, handler: RouteHandler): void {
     const paramNames: string[] = [];
-    const regexSource = path
-      .replace(/:([a-zA-Z0-9_]+)/g, (_, name) => {
-        paramNames.push(name);
-        return '([^/]+)';
-      })
-      .replace(/\//g, '\\/');
+    const regexSource = path.replace(
+      /:([a-zA-Z0-9_]+)|[.*+?^${}()|[\]\\/]/g,
+      (token, paramName: string | undefined) => {
+        if (paramName !== undefined) {
+          paramNames.push(paramName);
+          return '([^/]+)';
+        }
+        return `\\${token}`;
+      },
+    );
 
     const pattern = new RegExp(`^${regexSource}$`);
     this.routes.push({

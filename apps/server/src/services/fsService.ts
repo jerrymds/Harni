@@ -3,7 +3,7 @@ import type { Dirent } from 'node:fs';
 import * as path from 'node:path';
 import { watch, type ChokidarOptions, type FSWatcher } from 'chokidar';
 import { resolveSafePath as resolveSafeWorkspacePath } from '@harni/agent-core';
-import type { FileNode, WorkspaceInfo } from '@harni/types';
+import { stripEdgeChars, type FileNode, type WorkspaceInfo } from '@harni/types';
 
 export interface WatcherLimits {
   /** Watcher scanning depth below the workspace root. Default 2. */
@@ -256,7 +256,7 @@ export class FSService {
   }
 
   private getCacheKey(root: string, relPath: string): string {
-    const normalized = relPath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    const normalized = stripEdgeChars(relPath.replace(/\\/g, '/'), '/');
     return `${root}::${normalized}`;
   }
 
@@ -298,7 +298,7 @@ export class FSService {
       return;
     }
 
-    const normalized = relPath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    const normalized = stripEdgeChars(relPath.replace(/\\/g, '/'), '/');
     let current: string | null = normalized;
     while (current !== null) {
       this.dirCache.delete(this.getCacheKey(root, current));
@@ -317,7 +317,7 @@ export class FSService {
   public async getDirectoryNodes(targetRelativePath = '', customRoot?: string): Promise<FileNode[]> {
     const root = path.resolve(customRoot || this.workspaceRoot);
     const safeDirPath = this.resolveSafePath(targetRelativePath, root);
-    const normalizedRelDir = path.relative(root, safeDirPath).replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    const normalizedRelDir = stripEdgeChars(path.relative(root, safeDirPath).replace(/\\/g, '/'), '/');
     const cacheKey = this.getCacheKey(root, normalizedRelDir);
 
     const cached = this.dirCache.get(cacheKey);

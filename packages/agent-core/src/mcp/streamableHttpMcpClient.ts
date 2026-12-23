@@ -1,3 +1,5 @@
+import { isUnsafeMetadataHost } from '@harni/types';
+import { fetchWithSafeRedirects } from '../utils/safeFetch.js';
 import type {
   IMcpClient,
   McpAuthChallenge,
@@ -59,19 +61,97 @@ export class McpAuthRequiredError extends Error {
   }
 }
 
+function isHeaderKeyStartChar(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    ch === '_'
+  );
+}
+
+function isHeaderKeyChar(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (
+    isHeaderKeyStartChar(ch) ||
+    (code >= 48 && code <= 57) ||
+    ch === '-'
+  );
+}
+
 /**
  * Parse a `WWW-Authenticate` header (e.g. `Bearer resource_metadata="...", scope="..."`)
- * into structured challenge metadata. Supports quoted and unquoted parameter values.
+ * into structured challenge metadata using a single-pass O(n) scanner.
+ * Supports quoted and unquoted parameter values.
  */
 export function parseWwwAuthenticateHeader(header: string | null): McpAuthChallenge {
   if (!header) return {};
   const challenge: McpAuthChallenge = {};
-  const paramRegex = /([a-zA-Z_][a-zA-Z0-9_-]*)=(?:"((?:\\.|[^"\\])*)"|([^,\s]+))/g;
-  let match: RegExpExecArray | null;
-  while ((match = paramRegex.exec(header)) !== null) {
-    const key = match[1].toLowerCase();
-    const rawValue =
-      match[2] !== undefined ? match[2].replace(/\\(["\\])/g, '$1') : match[3];
+  const len = header.length;
+  let i = 0;
+
+  while (i < len) {
+    // Skip delimiters and whitespace
+    while (i < len && (header[i] === ' ' || header[i] === '\t' || header[i] === ',')) {
+      i += 1;
+    }
+    if (i >= len) break;
+
+    if (!isHeaderKeyStartChar(header[i]!)) {
+      i += 1;
+      continue;
+    }
+
+    const keyStart = i;
+    while (i < len && isHeaderKeyChar(header[i]!)) {
+      i += 1;
+    }
+    const key = header.slice(keyStart, i).toLowerCase();
+
+    if (i >= len || header[i] !== '=') {
+      // Token without '=' (e.g. auth scheme name like "Bearer") — skip until whitespace/comma
+      while (i < len && header[i] !== ' ' && header[i] !== '\t' && header[i] !== ',') {
+        i += 1;
+      }
+      continue;
+    }
+
+    i += 1; // skip '='
+    let rawValue = '';
+
+    if (i < len && header[i] === '"') {
+      i += 1; // skip opening quote
+      let closed = false;
+      while (i < len) {
+        const ch = header[i]!;
+        if (ch === '\\' && i + 1 < len) {
+          const next = header[i + 1]!;
+          rawValue += next === '"' || next === '\\' ? next : `\\${next}`;
+          i += 2;
+          continue;
+        }
+        if (ch === '"') {
+          i += 1;
+          closed = true;
+          break;
+        }
+        rawValue += ch;
+        i += 1;
+      }
+      if (!closed) {
+        break;
+      }
+    } else {
+      const valStart = i;
+      while (i < len && header[i] !== ',' && header[i] !== ' ' && header[i] !== '\t') {
+        i += 1;
+      }
+      if (i === valStart) {
+        continue;
+      }
+      rawValue = header.slice(valStart, i);
+    }
+
     switch (key) {
       case 'resource_metadata':
         challenge.resourceMetadataUrl = rawValue;
@@ -97,7 +177,7 @@ export function parseWwwAuthenticateHeader(header: string | null): McpAuthChalle
 
 /**
  * Validate a remote MCP Streamable HTTP endpoint URL.
- * Requires a valid URL with `http:` or `https:` protocol.
+ * Requires a valid URL with `http:` or `https:` protocol and blocks metadata/link-local hosts.
  */
 export function validateRemoteMcpUrl(rawUrl: string): URL {
   const trimmed = rawUrl.trim();
@@ -114,6 +194,11 @@ export function validateRemoteMcpUrl(rawUrl: string): URL {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error(
       `Unsupported MCP server URL protocol '${parsed.protocol}': only http: and https: are allowed`,
+    );
+  }
+  if (isUnsafeMetadataHost(parsed.hostname)) {
+    throw new Error(
+      `Unsafe MCP server URL '${rawUrl}': blocked metadata/link-local host '${parsed.hostname}'`,
     );
   }
   return parsed;
@@ -238,11 +323,19 @@ export class StreamableHttpMcpClient implements IMcpClient {
       const timer = setTimeout(() => controller.abort(), DELETE_TIMEOUT_MS);
       try {
         const headers = await this.buildHeaders(undefined, activeSessionId);
-        await fetch(activeEndpoint.toString(), {
-          method: 'DELETE',
-          headers,
-          signal: controller.signal,
-        });
+        await fetchWithSafeRedirects(
+          activeEndpoint.toString(),
+          {
+            method: 'DELETE',
+            headers,
+            signal: controller.signal,
+          },
+          {
+            validateUrl: (targetUrl) => {
+              validateRemoteMcpUrl(targetUrl);
+            },
+          },
+        );
       } catch {
         // Best-effort session cleanup; ignore network/abort errors.
       } finally {
@@ -374,12 +467,20 @@ export class StreamableHttpMcpClient implements IMcpClient {
     }, options.timeoutMs);
 
     try {
-      const res = await fetch(endpoint.toString(), {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(payload),
-        signal: controller.signal,
-      });
+      const res = await fetchWithSafeRedirects(
+        endpoint.toString(),
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(payload),
+          signal: controller.signal,
+        },
+        {
+          validateUrl: (targetUrl) => {
+            validateRemoteMcpUrl(targetUrl);
+          },
+        },
+      );
 
       const returnedSessionId = res.headers.get('mcp-session-id');
       if (returnedSessionId) {

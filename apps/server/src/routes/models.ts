@@ -1,5 +1,5 @@
 import type * as http from 'node:http';
-import type { LLMProviderType } from '@harni/types';
+import { stripTrailingChars, type LLMProviderType } from '@harni/types';
 import type { Router } from './router.js';
 import { sendJsonResponse } from '../utils/http.js';
 import { OpenAIAuthPage } from '../services/openaiAuthPage.js';
@@ -23,18 +23,30 @@ export function registerModelRoutes(router: Router): void {
           : (trimmedExplicitKey || dbKey);
 
       const explicitBaseURL = url.searchParams.get('baseURL');
+      const trimmedExplicitBaseURL = explicitBaseURL?.trim() || '';
       const dbBaseURL =
         ctx.dbService.getSetting(`base_url_${provider}`) ||
         (provider === 'custom' ? ctx.dbService.getSetting('custom_base_url') : null);
-      const allowExplicitBaseUrlOverride = !(
-        usingDbKey &&
-        provider !== 'custom' &&
-        !LOCAL_KEYLESS_PROVIDERS.has(provider)
-      );
-      const baseURL =
-        allowExplicitBaseUrlOverride && explicitBaseURL && explicitBaseURL.trim()
-          ? explicitBaseURL.trim()
-          : (dbBaseURL || undefined);
+      const trimmedDbBaseURL = dbBaseURL?.trim() || '';
+      const isBaseUrlOverride =
+        Boolean(trimmedExplicitBaseURL) &&
+        stripTrailingChars(trimmedExplicitBaseURL, '/').toLowerCase() !==
+          stripTrailingChars(trimmedDbBaseURL, '/').toLowerCase();
+      const allowKeylessOverride =
+        provider === 'custom' || LOCAL_KEYLESS_PROVIDERS.has(provider);
+
+      let baseURL: string | undefined;
+      let effectiveApiKey = apiKey;
+      if (usingDbKey && isBaseUrlOverride) {
+        if (allowKeylessOverride) {
+          baseURL = trimmedExplicitBaseURL;
+          effectiveApiKey = undefined;
+        } else {
+          baseURL = trimmedDbBaseURL || undefined;
+        }
+      } else {
+        baseURL = trimmedExplicitBaseURL || trimmedDbBaseURL || undefined;
+      }
 
       // Claude subscription login: /v1/models doesn't accept OAuth tokens cleanly,
       // so serve the curated subscription model list.
@@ -61,7 +73,7 @@ export function registerModelRoutes(router: Router): void {
       }
 
       const { ModelService } = await import('../services/modelService.js');
-      const models = await ModelService.fetchModels({ provider, apiKey, baseURL });
+      const models = await ModelService.fetchModels({ provider, apiKey: effectiveApiKey, baseURL });
 
       sendJsonResponse(res, 200, { models });
     } catch (err: unknown) {

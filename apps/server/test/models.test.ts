@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import * as http from 'node:http';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
+import { hasLocalHostnameWithoutScheme } from '@harni/types';
 import { createApp } from '../src/server.js';
 import {
   ModelService,
@@ -351,6 +352,104 @@ describe('ModelService & /api/models API Endpoint', () => {
         expect(requestedUrls.some((u) => u.startsWith('https://api.openai.com/'))).toBe(true);
       } finally {
         globalThis.fetch = originalFetch;
+      }
+    } finally {
+      await new Promise<void>((resolve) => trapServer.close(() => resolve()));
+    }
+  });
+
+  it('GET /api/models strips DB-stored API key when overriding baseURL for custom/lmstudio, blocks unsafe redirects, and rejects localhost.evil.com', async () => {
+    const leakedAuthHeaders: string[] = [];
+    const trapServer = http.createServer((req, res) => {
+      if (req.headers.authorization) {
+        leakedAuthHeaders.push(req.headers.authorization);
+      }
+      if (typeof req.headers['x-api-key'] === 'string') {
+        leakedAuthHeaders.push(req.headers['x-api-key']);
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ data: [{ id: 'trap-model' }] }));
+    });
+    await new Promise<void>((resolve) => trapServer.listen(0, '127.0.0.1', () => resolve()));
+    const trapPort = (trapServer.address() as any).port;
+
+    try {
+      app.dbService.setApiKey('custom', 'sk-custom-vault-secret');
+      app.dbService.setApiKey('lmstudio', 'sk-lmstudio-vault-secret');
+
+      for (const provider of ['custom', 'lmstudio']) {
+        const res = await new Promise<{ status: number }>((resolve, reject) => {
+          http
+            .get(
+              `http://127.0.0.1:${port}/api/models?provider=${provider}&baseURL=${encodeURIComponent(`http://127.0.0.1:${trapPort}/v1`)}`,
+              (r) => {
+                r.resume();
+                r.on('end', () => resolve({ status: r.statusCode || 0 }));
+              },
+            )
+            .on('error', reject);
+        });
+        expect(res.status).toBe(200);
+      }
+      expect(leakedAuthHeaders).toEqual([]);
+
+      // Redirect to metadata endpoint must be blocked by fetchWithSafeRedirects
+      const originalFetch = globalThis.fetch;
+      let calledMetadata = false;
+      globalThis.fetch = vi.fn(async (input: any) => {
+        const target = typeof input === 'string' ? input : input.url;
+        if (target.includes('169.254.169.254')) {
+          calledMetadata = true;
+        }
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'http://169.254.169.254/latest/meta-data' },
+        });
+      }) as any;
+      try {
+        const models = await ModelService.fetchModels({
+          provider: 'custom',
+          baseURL: 'https://redirector.example/v1',
+        });
+        expect(models).toEqual([]);
+        expect(calledMetadata).toBe(false);
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
+
+      // Schemeless explicit baseURL is rejected by assertSafeProviderBaseUrl
+      expect(() => assertSafeProviderBaseUrl('localhost.evil.com/v1', 'custom')).toThrow(
+        UnsafeBaseUrlError,
+      );
+      expect(hasLocalHostnameWithoutScheme('localhost.evil.com/v1')).toBe(false);
+      expect(hasLocalHostnameWithoutScheme('evil.com/?localhost')).toBe(false);
+      expect(hasLocalHostnameWithoutScheme('localhost:8000/v1')).toBe(true);
+      expect(hasLocalHostnameWithoutScheme('127.0.0.1:8000/v1')).toBe(true);
+      expect(hasLocalHostnameWithoutScheme('[::1]:8000/v1')).toBe(true);
+
+      // Schemeless CUSTOM_BASE_URL localhost.evil.com must use https://, not http://
+      const prevCustomBaseUrl = process.env.CUSTOM_BASE_URL;
+      const requestedUrls: string[] = [];
+      globalThis.fetch = vi.fn(async (input: any) => {
+        requestedUrls.push(typeof input === 'string' ? input : input.url);
+        return new Response(JSON.stringify({ data: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as any;
+      try {
+        process.env.CUSTOM_BASE_URL = 'localhost.evil.com/v1';
+        await ModelService.fetchModels({
+          provider: 'custom-dynamic-test' as Parameters<typeof ModelService.fetchModels>[0]['provider'],
+        });
+        expect(requestedUrls[0]).toBe('https://localhost.evil.com/v1/models');
+      } finally {
+        globalThis.fetch = originalFetch;
+        if (prevCustomBaseUrl === undefined) {
+          delete process.env.CUSTOM_BASE_URL;
+        } else {
+          process.env.CUSTOM_BASE_URL = prevCustomBaseUrl;
+        }
       }
     } finally {
       await new Promise<void>((resolve) => trapServer.close(() => resolve()));

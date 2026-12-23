@@ -1,10 +1,6 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import type {
-  MemoryItem,
-  MemoryPromoteResult,
-  MemoryPromoteTarget,
-} from '@harni/types';
+import { stripEdgeChars, stripTrailingChars, type MemoryItem, type MemoryPromoteResult, type MemoryPromoteTarget } from '@harni/types';
 import type { SkillRegistry } from '../skills/skillRegistry.js';
 import { resolveSafePath } from '../utils/pathSecurity.js';
 import type { MemoryService } from './memoryService.js';
@@ -73,12 +69,10 @@ export class MemoryPromoter {
     const idAlnum = id.replace(/[^a-zA-Z0-9]/g, '');
     const id6 = (idAlnum.slice(-6) || 'mem').toLowerCase();
 
-    const asciiSlug = title
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 40)
-      .replace(/-+$/g, '');
+    const asciiSlug = stripTrailingChars(
+      stripEdgeChars(title.toLowerCase().replace(/[^a-z0-9]+/g, '-'), '-').slice(0, 40),
+      '-',
+    );
 
     const prefix = asciiSlug || 'rule';
     return `${prefix}-${id6}`;

@@ -2814,5 +2814,49 @@ describe('useAgentStore and Slices', () => {
       globalThis.WebSocket = originalWS;
     }
   });
+
+  it('loginWithGoogle ignores untrusted postMessage origins and accepts valid local origin', async () => {
+    const fakePopup = { closed: false, close: vi.fn() } as unknown as Window;
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue(fakePopup);
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(
+      async () => new Response(JSON.stringify({ credentials: {}, models: [] }), { status: 200 }),
+    );
+    useAgentStore.setState({ googleAuthInfo: { authenticated: false } });
+
+    try {
+      const loginPromise = useAgentStore.getState().loginWithGoogle();
+
+      // Untrusted origin must be ignored
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: 'https://evil.example',
+          data: {
+            type: 'GOOGLE_AUTH_SUCCESS',
+            data: { email: 'attacker@evil.example', name: 'Evil', authenticatedAt: 1 },
+          },
+        }),
+      );
+      await new Promise((r) => setTimeout(r, 20));
+      expect(useAgentStore.getState().googleAuthInfo?.authenticated).toBe(false);
+
+      // Trusted origin accepted
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: 'http://localhost:3001',
+          data: {
+            type: 'GOOGLE_AUTH_SUCCESS',
+            data: { email: 'legit@example.com', name: 'Legit', authenticatedAt: 2 },
+          },
+        }),
+      );
+
+      const ok = await loginPromise;
+      expect(ok).toBe(true);
+      expect(useAgentStore.getState().googleAuthInfo?.email).toBe('legit@example.com');
+    } finally {
+      openSpy.mockRestore();
+      fetchSpy.mockRestore();
+    }
+  });
 });
 

@@ -580,6 +580,8 @@ describe('StreamableHttpMcpClient & OAuth integration', () => {
     expect(() => validateRemoteMcpUrl('file:///etc/passwd')).toThrow(/protocol/i);
     expect(() => validateRemoteMcpUrl('')).toThrow(/required/i);
     expect(() => validateRemoteMcpUrl('not a url')).toThrow(/Invalid MCP HTTP server URL/i);
+    expect(() => validateRemoteMcpUrl('http://169.254.169.254/mcp')).toThrow(/metadata/i);
+    expect(() => validateRemoteMcpUrl('http://[fe80::1]/mcp')).toThrow(/metadata/i);
 
     const httpsUrl = validateRemoteMcpUrl('https://mcp.example.com/v1');
     expect(httpsUrl.protocol).toBe('https:');
@@ -600,6 +602,9 @@ describe('StreamableHttpMcpClient & OAuth integration', () => {
       errorDescription: 'Token expired',
     });
     expect(parseWwwAuthenticateHeader(null)).toEqual({});
+    const start = Date.now();
+    expect(parseWwwAuthenticateHeader('A'.repeat(20000))).toEqual({});
+    expect(Date.now() - start).toBeLessThan(200);
 
     expect(resolveMcpServerTransport({ url: 'https://mcp.example.com' })).toBe('http');
     expect(resolveMcpServerTransport({ serverUrl: 'https://legacy.example.com' })).toBe('http');

@@ -1,4 +1,4 @@
-import type { SubagentDefinition, SubagentModelTier } from '@harni/types';
+import { stripEdgeChars, type SubagentDefinition, type SubagentModelTier } from '@harni/types';
 
 export interface ParsedSubagentRule {
   name: string;
@@ -17,7 +17,7 @@ export interface ParsedSubagentRule {
 function parsePathList(raw: string): string[] {
   return raw
     .split(/[,，]/)
-    .map((item) => item.trim().replace(/^[`'"]+|[`'"]+$/g, '').trim())
+    .map((item) => stripEdgeChars(item.trim(), '`\'"').trim())
     .filter(Boolean);
 }
 
@@ -53,11 +53,14 @@ export class HarnirulesParser {
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
 
-      // Check for section or role headers (#, ##, ###, ####)
-      const headingMatch = line.match(/^(#{1,4})\s+(.*)$/);
-      if (headingMatch) {
-        const level = headingMatch[1].length;
-        const title = headingMatch[2].trim();
+      // Check for section or role headers (#, ##, ###, ####) without overlapping regex
+      let hashCount = 0;
+      while (hashCount < line.length && hashCount < 4 && line[hashCount] === '#') {
+        hashCount += 1;
+      }
+      if (hashCount >= 1 && hashCount < line.length && /\s/.test(line[hashCount]!)) {
+        const level = hashCount;
+        const title = line.slice(level + 1).trim();
         const lowerTitle = title.toLowerCase();
 
         // 1. Detect entering a subagent section
@@ -107,9 +110,13 @@ export class HarnirulesParser {
 
       // Inside a subagent definition, parse bullet points
       if (currentRule) {
-        const bulletMatch = line.match(/^\s*[-*]\s+(.*)$/);
-        if (bulletMatch) {
-          const itemText = bulletMatch[1].trim();
+        const trimmedLine = line.trimStart();
+        if (
+          trimmedLine.length >= 2 &&
+          (trimmedLine[0] === '-' || trimmedLine[0] === '*') &&
+          /\s/.test(trimmedLine[1]!)
+        ) {
+          const itemText = trimmedLine.slice(2).trim();
 
           // Model Tier: fast | reasoning | inherit
           const tierMatch = itemText.match(
@@ -158,12 +165,19 @@ export class HarnirulesParser {
             continue;
           }
 
+          const colonIdx = itemText.indexOf(':');
+          const keyPart = colonIdx !== -1 ? itemText.slice(0, colonIdx).trim() : '';
+          const valuePart = colonIdx !== -1 ? itemText.slice(colonIdx + 1).trim() : '';
+
           // Writable Paths: apps/web/**, packages/types/src/ui.ts
-          const writableMatch = itemText.match(
-            /^(?:\*{1,2}|_{1,2})?(?:writable\s*paths?|writable|可寫路徑|允許修改(?:路徑)?)(?:\*{1,2}|_{1,2})?\s*:\s*(.+)$/i,
-          );
-          if (writableMatch) {
-            const parsedPaths = parsePathList(writableMatch[1]);
+          if (
+            colonIdx !== -1 &&
+            valuePart &&
+            /^(?:\*{1,2}|_{1,2})?(?:writable\s*paths?|writable|可寫路徑|允許修改(?:路徑)?)(?:\*{1,2}|_{1,2})?$/i.test(
+              keyPart,
+            )
+          ) {
+            const parsedPaths = parsePathList(valuePart);
             if (parsedPaths.length > 0) {
               currentRule.writablePaths = parsedPaths;
             }
@@ -171,11 +185,14 @@ export class HarnirulesParser {
           }
 
           // Readonly Paths: apps/web/package.json, *.lock
-          const readonlyMatch = itemText.match(
-            /^(?:\*{1,2}|_{1,2})?(?:read[-_\s]?only\s*paths?|readonly|唯讀路徑|禁止修改(?:路徑)?)(?:\*{1,2}|_{1,2})?\s*:\s*(.+)$/i,
-          );
-          if (readonlyMatch) {
-            const parsedPaths = parsePathList(readonlyMatch[1]);
+          if (
+            colonIdx !== -1 &&
+            valuePart &&
+            /^(?:\*{1,2}|_{1,2})?(?:read[-_\s]?only\s*paths?|readonly|唯讀路徑|禁止修改(?:路徑)?)(?:\*{1,2}|_{1,2})?$/i.test(
+              keyPart,
+            )
+          ) {
+            const parsedPaths = parsePathList(valuePart);
             if (parsedPaths.length > 0) {
               currentRule.readonlyPaths = parsedPaths;
             }
@@ -183,11 +200,14 @@ export class HarnirulesParser {
           }
 
           // Instructions: 專門進行長上下文搜索
-          const instMatch = itemText.match(
-            /^(?:\*{1,2}|_{1,2})?(?:instructions?|system\s*prompt|prompt|指引|提示詞)(?:\*{1,2}|_{1,2})?\s*:\s*(.+)$/i,
-          );
-          if (instMatch) {
-            currentRule.systemPrompt = instMatch[1].trim();
+          if (
+            colonIdx !== -1 &&
+            valuePart &&
+            /^(?:\*{1,2}|_{1,2})?(?:instructions?|system\s*prompt|prompt|指引|提示詞)(?:\*{1,2}|_{1,2})?$/i.test(
+              keyPart,
+            )
+          ) {
+            currentRule.systemPrompt = valuePart;
             continue;
           }
 

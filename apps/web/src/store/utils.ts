@@ -78,6 +78,64 @@ export function loadSavedCustomProviders(): LLMProviderConfig[] {
 
 export const getApiBase = () => `http://${window.location.hostname}:3001`;
 
+/**
+ * Generates a unique client-side identifier using Web Crypto instead of Math.random().
+ */
+export function generateClientId(prefix: string): string {
+  const globalCrypto = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined;
+  if (globalCrypto && typeof globalCrypto.randomUUID === 'function') {
+    return `${prefix}_${Date.now()}_${globalCrypto.randomUUID()}`;
+  }
+  if (globalCrypto && typeof globalCrypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(8);
+    globalCrypto.getRandomValues(bytes);
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    return `${prefix}_${Date.now()}_${hex}`;
+  }
+  return `${prefix}_${Date.now()}_${performance.now().toString(36).replace('.', '')}`;
+}
+
+/**
+ * Validates that a `postMessage` event origin belongs to the same origin,
+ * the Harni API origin, or a local loopback HTTP(S) origin.
+ */
+export function isTrustedOAuthOrigin(origin: string): boolean {
+  if (!origin || typeof origin !== 'string') return false;
+  const trimmed = origin.trim();
+  if (!trimmed || trimmed === 'null') return false;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return false;
+  }
+
+  if (
+    typeof window !== 'undefined' &&
+    window.location?.origin &&
+    window.location.origin !== 'null' &&
+    parsed.origin === window.location.origin
+  ) {
+    return true;
+  }
+
+  try {
+    if (parsed.origin === new URL(getApiBase()).origin) {
+      return true;
+    }
+  } catch {
+    // ignore malformed API base in non-browser contexts
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  return host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
+}
+
 export const getServerAuthToken = (): string => {
   try {
     return (
@@ -343,7 +401,7 @@ export function loadSavedSessions(
           const isLegacyRemovedProvider = s.provider === 'cline';
           return {
             ...s,
-            id: s.id || `session_${Date.now()}_${Math.random()}`,
+            id: s.id || generateClientId('session'),
             folderId: s.folderId || defaultFolderId,
             title: s.title || t('notifications.defaults.conversation'),
             createdAt: typeof s.createdAt === 'number' && !isNaN(s.createdAt) ? s.createdAt : Date.now(),
@@ -361,7 +419,7 @@ export function loadSavedSessions(
             messages: Array.isArray(s.messages)
               ? s.messages.map((m) => ({
                   ...m,
-                  id: m.id || `msg_${Date.now()}_${Math.random()}`,
+                  id: m.id || generateClientId('msg'),
                   role: m.role || 'user',
                   content: m.content || '',
                   timestamp: typeof m.timestamp === 'number' && !isNaN(m.timestamp) ? m.timestamp : Date.now(),

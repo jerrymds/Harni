@@ -446,5 +446,21 @@ describe('SecretGuard — Secret File Protection, Ignore Rules & Output Redactio
       expect(readRes.isError).toBe(true);
       expect(String(readRes.output)).toContain('SecretGuard');
     });
+
+    it('redacts valid PEM private keys and avoids polynomial backtracking on repeated BEGIN markers', () => {
+      const validPem =
+        'before\n-----BEGIN PRIVATE KEY-----\nMIIBVQIBADAN\n-----END PRIVATE KEY-----\nafter';
+      const redacted = redactSecrets(validPem);
+      expect(redacted.text).toBe('before\n[REDACTED:private-key]\nafter');
+      expect(redacted.redactionCount).toBe(1);
+      expect(redacted.matchedTypes).toContain('private-key');
+
+      const start = Date.now();
+      const repeated = '-----BEGIN PRIVATE KEY-----'.repeat(500);
+      const res = redactSecrets(repeated);
+      expect(res.text).toBe(repeated);
+      expect(res.redactionCount).toBe(0);
+      expect(Date.now() - start).toBeLessThan(200);
+    });
   });
 });

@@ -1,6 +1,14 @@
 import * as http from 'node:http';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { stripLeadingChars } from '@harni/types';
+
+function isWithinRoot(candidate: string, root: string): boolean {
+  const normCandidate = process.platform === 'win32' ? candidate.toLowerCase() : candidate;
+  const normRoot = process.platform === 'win32' ? root.toLowerCase() : root;
+  const rootWithSep = normRoot.endsWith(path.sep) ? normRoot : normRoot + path.sep;
+  return normCandidate === normRoot || normCandidate.startsWith(rootWithSep);
+}
 
 /**
  * MIME type map for common static assets served by the desktop build.
@@ -50,31 +58,126 @@ export class StaticFileService {
     return fs.existsSync(path.join(this.root, 'index.html'));
   }
 
+  private getRealRoot(): string {
+    try {
+      return fs.realpathSync(this.root);
+    } catch {
+      return this.root;
+    }
+  }
+
+  private isRealPathWithinRoot(candidatePath: string, visited = new Set<string>(), depth = 0): boolean {
+    if (depth > 40) return false;
+    const realRoot = this.getRealRoot();
+    let cursor = path.resolve(candidatePath);
+
+    while (true) {
+      let lstat: fs.Stats;
+      try {
+        lstat = fs.lstatSync(cursor);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code === 'ENOENT') {
+          const parent = path.dirname(cursor);
+          if (parent === cursor) {
+            return isWithinRoot(candidatePath, realRoot);
+          }
+          cursor = parent;
+          continue;
+        }
+        return false;
+      }
+
+      if (lstat.isSymbolicLink()) {
+        if (visited.has(cursor)) return false;
+        visited.add(cursor);
+        try {
+          const realTarget = fs.realpathSync(cursor);
+          return isWithinRoot(realTarget, realRoot);
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException).code;
+          if (code !== 'ENOENT') return false;
+          try {
+            const rawLinkTarget = fs.readlinkSync(cursor);
+            const parentDir = path.dirname(cursor);
+            const realParent = fs.existsSync(parentDir) ? fs.realpathSync(parentDir) : parentDir;
+            const resolvedTarget = path.resolve(realParent, rawLinkTarget);
+            if (!isWithinRoot(resolvedTarget, realRoot)) {
+              return false;
+            }
+            return this.isRealPathWithinRoot(resolvedTarget, visited, depth + 1);
+          } catch {
+            return false;
+          }
+        }
+      }
+
+      try {
+        const realTarget = fs.realpathSync(cursor);
+        return isWithinRoot(realTarget, realRoot);
+      } catch {
+        return false;
+      }
+    }
+  }
+
   /**
    * Resolve a request pathname to an absolute file path inside the root.
-   * Returns null when the resolved path escapes the root (path traversal).
+   * Returns null when the resolved path escapes the root (path traversal or symlink escape).
    */
   public resolveSafePath(pathname: string): string | null {
-    // Strip query string and decode; ignore absolute URIs.
-    let clean = pathname.split('?')[0];
+    // Strip query string and decode; reject null bytes.
+    let clean = pathname.split('?')[0] ?? '';
     try {
       clean = decodeURIComponent(clean);
     } catch {
       return null;
     }
-    const resolved = path.resolve(this.root, path.join(this.root, '.' + clean));
+    if (clean.includes('\0')) {
+      return null;
+    }
+    const normalizedSlashes = clean.replace(/\\/g, '/');
+    const relativePart = stripLeadingChars(normalizedSlashes, '/');
+    const resolved = path.resolve(this.root, relativePart);
     const rootWithSep = this.root.endsWith(path.sep) ? this.root : this.root + path.sep;
-    if (resolved !== this.root && !resolved.startsWith(rootWithSep)) {
+    if (
+      (resolved !== this.root && !resolved.startsWith(rootWithSep)) ||
+      !isWithinRoot(resolved, this.root)
+    ) {
+      return null;
+    }
+    if (!this.isRealPathWithinRoot(resolved)) {
       return null;
     }
     return resolved;
   }
 
   private sendFile(res: http.ServerResponse, filePath: string, status = 200): void {
-    const ext = path.extname(filePath).toLowerCase();
+    const rootWithSep = this.root.endsWith(path.sep) ? this.root : this.root + path.sep;
+    const safePath = path.resolve(filePath);
+    if (!safePath.startsWith(rootWithSep) || !isWithinRoot(safePath, this.root)) {
+      sendJson(res, 403, { error: 'Forbidden' });
+      return;
+    }
+
+    const realRoot = this.getRealRoot();
+    const realRootWithSep = realRoot.endsWith(path.sep) ? realRoot : realRoot + path.sep;
+    let realFilePath: string;
+    try {
+      realFilePath = fs.realpathSync(safePath);
+    } catch {
+      sendJson(res, 500, { error: 'Internal Server Error' });
+      return;
+    }
+    if (!realFilePath.startsWith(realRootWithSep) || !isWithinRoot(realFilePath, realRoot)) {
+      sendJson(res, 403, { error: 'Forbidden' });
+      return;
+    }
+
+    const ext = path.extname(realFilePath).toLowerCase();
     let data: Buffer;
     try {
-      data = fs.readFileSync(filePath);
+      data = fs.readFileSync(realFilePath);
     } catch {
       sendJson(res, 500, { error: 'Internal Server Error' });
       return;
@@ -83,6 +186,7 @@ export class StaticFileService {
       'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
       'Content-Length': data.length,
       'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=3600',
+      'X-Content-Type-Options': 'nosniff',
     });
     res.end(data);
   }
@@ -104,7 +208,13 @@ export class StaticFileService {
       return true;
     }
 
-    let filePath = resolved;
+    const rootWithSep = this.root.endsWith(path.sep) ? this.root : this.root + path.sep;
+    let filePath = path.resolve(resolved);
+    if (filePath !== this.root && !filePath.startsWith(rootWithSep)) {
+      sendJson(res, 403, { error: 'Forbidden' });
+      return true;
+    }
+
     let stat: fs.Stats | null = null;
     try {
       stat = await fs.promises.stat(filePath);
@@ -113,7 +223,12 @@ export class StaticFileService {
     }
 
     if (stat?.isDirectory()) {
-      filePath = path.join(filePath, 'index.html');
+      const dirIndex = path.resolve(filePath, 'index.html');
+      if (!dirIndex.startsWith(rootWithSep) || !this.isRealPathWithinRoot(dirIndex)) {
+        sendJson(res, 403, { error: 'Forbidden' });
+        return true;
+      }
+      filePath = dirIndex;
       try {
         stat = await fs.promises.stat(filePath);
       } catch {
@@ -128,8 +243,12 @@ export class StaticFileService {
         sendJson(res, 404, { error: 'Not Found' });
         return true;
       }
-      const indexPath = this.resolveSafePath('/index.html');
-      if (!indexPath || !fs.existsSync(indexPath)) {
+      const indexPath = path.resolve(this.root, 'index.html');
+      if (
+        !indexPath.startsWith(rootWithSep) ||
+        !this.isRealPathWithinRoot(indexPath) ||
+        !fs.existsSync(indexPath)
+      ) {
         sendJson(res, 404, { error: 'Not Found' });
         return true;
       }

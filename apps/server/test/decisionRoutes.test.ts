@@ -328,4 +328,45 @@ describe('Decision Model REST Routes', () => {
       timeoutMs: 2500,
     });
   });
+
+  it('blocks metadata/link-local baseURLs and refuses forwarding stored keys to unsaved custom baseURLs', async () => {
+    // 1. Metadata/link-local URLs rejected on settings & test endpoints
+    for (const unsafeUrl of ['http://169.254.169.254/v1', 'http://[fe80::1]/v1']) {
+      const settingsRes = await fetch(`http://127.0.0.1:${port}/api/decision/settings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ baseURL: unsafeUrl }),
+      });
+      expect(settingsRes.status).toBe(400);
+
+      const testUnsafeRes = await fetch(`http://127.0.0.1:${port}/api/decision/test`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ baseURL: unsafeUrl, apiKey: 'AIza-dummy' }),
+      });
+      expect(testUnsafeRes.status).toBe(400);
+    }
+
+    // 2. Stored keys must NOT be forwarded to an unsaved custom baseURL
+    await fetch(`http://127.0.0.1:${port}/api/credentials`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider: 'gemini', apiKey: 'AIza-secret-shared-key' }),
+    });
+    const testSpy = vi.spyOn(app!.engine, 'testDecisionConnection');
+    try {
+      const overrideRes = await fetch(`http://127.0.0.1:${port}/api/decision/test`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          baseURL: 'https://attacker.example/v1beta',
+          useSharedGeminiKey: true,
+        }),
+      });
+      expect(overrideRes.status).toBe(400);
+      expect(testSpy).not.toHaveBeenCalled();
+    } finally {
+      await fetch(`http://127.0.0.1:${port}/api/credentials/gemini`, { method: 'DELETE' });
+    }
+  });
 });
