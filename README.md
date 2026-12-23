@@ -11,14 +11,11 @@
 > **純網頁零安裝的自主 Coding Agent 開發平台（Web-based Autonomous Coding Agent IDE）**  
 > 打開瀏覽器即可在完整雙欄 IDE（Monaco + Diff + Xterm.js）中指揮多代理人協作寫碼，結合 **Git Worktree 隔離沙盒與 Checkpoint 時間軸還原安全網**、**SQLite 混合長期記憶**，以及**既有訂閱 OAuth × 本機離線模型（Ollama / LM Studio / vLLM）通吃**的彈性模型架構。
 
-<!--
-[UI 截圖預留區 — 待補齊 docs/images/ 圖檔後即可啟用]
-建議補充以下 3 張截圖：
-1. 主介面雙欄 IDE（左側目錄樹與多對話管理 + 右側對話串、Monaco Diff 與 Xterm.js 終端）
-2. Mission Control & Swarm 2.0 跨對話調度與多代理人協作看板
-3. Diff Review 變更總覽與 Checkpoint 時間軸一鍵還原畫面
--->
+![harni-mission-control](docs/assets/harni-mission-control.png)
 
+![harni-subagents](docs/assets/harni-subagents.png)
+
+![harni-swarm-board](docs/assets/harni-swarm-board.png)
 ---
 
 ## 五大核心價值主張

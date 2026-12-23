@@ -11,14 +11,11 @@
 > **Web-based Autonomous Coding Agent IDE — Zero-Install, Browser-First**  
 > Open any modern browser to orchestrate multi-agent coding workflows inside a full two-column IDE (Monaco + Diff + Xterm.js), backed by **Git Worktree isolation & Checkpoint timeline rollback**, **SQLite hybrid long-term memory**, and flexible support for **existing subscription OAuth & local offline models (Ollama / LM Studio / vLLM)**.
 
-<!--
-[UI Screenshots Placeholder — Ready to enable once assets are added under docs/images/]
-Recommended screenshots to add:
-1. Main two-column IDE (left file tree & multi-session sidebar + right chat stream, Monaco Diff, and Xterm.js terminal)
-2. Mission Control & Swarm 2.0 cross-session orchestrator and multi-agent collaboration board
-3. Diff Review overview and Checkpoint timeline one-click rollback
--->
+![harni-mission-control](docs/assets/harni-mission-control.png)
 
+![harni-subagents](docs/assets/harni-subagents.png)
+
+![harni-swarm-board](docs/assets/harni-swarm-board.png)
 ---
 
 ## Five Core Value Propositions
