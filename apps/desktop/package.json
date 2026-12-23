@@ -22,10 +22,10 @@
     "@harni/server": "workspace:*"
   },
   "devDependencies": {
-    "@electron/rebuild": "^4.2.0",
+    "@electron/rebuild": "^4.2.1",
     "@types/node": "^26.6.12",
     "electron": "^42.11.16",
-    "electron-builder": "^25.1.8",
+    "electron-builder": "^26.18.0",
     "typescript": "^5.7.3"
   },
   "build": {

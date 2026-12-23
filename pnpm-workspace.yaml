@@ -12,8 +12,30 @@ onlyBuiltDependencies:
 
 allowBuilds:
   electron: true
+  electron-winstaller: false
   esbuild: true
   node-pty: true
 
+overrides:
+  # Critical / High / Moderate: tar >=8.0.2; pair with node-gyp 13 (native tar v8 + Node 26 support)
+  '@electron/rebuild>node-gyp': '^13.2.0'
+  'tar': '^8.1.12'
+  # High: http-cache-semantics >=4.3.0 (via app-builder-lib > @electron/get > got > cacheable-request)
+  'http-cache-semantics': '^4.3.0'
+  # High: plist >=5.0.1 (stay on v5.x to preserve number semantics vs v6 bigint default)
+  'plist': '^5.2.2'
+  # High / Moderate / Low: dompurify >=3.5.0 (overrides monaco-editor exact pin & aligns with mermaid)
+  'dompurify': '^3.5.2'
+  # High: parse5 >=8.1.1 (forces lockfile refresh under jsdom@30.x)
+  'parse5@>=7.0.0 <8.1.1': '^8.1.1'
+  # High: zod >=4.6.6 (forces lockfile refresh under eslint-plugin-react-hooks)
+  'zod@>=4.0.0 <4.6.6': '^4.6.7'
+  # Moderate: minimatch >=11.0.8 for v7-v10 callers (app-builder-lib, @electron/universal), leaving v3/v5 untouched
+  'minimatch@>=7.0.0 <11.0.8': '^11.0.22'
+  # Moderate: semver >=7.8.6 (app-builder-lib pins ~7.7.3) and >=6.3.2 (Babel @babel/core)
+  'semver@>=7.0.0 <7.8.6': '^7.8.6'
+  'semver@>=6.0.0 <6.3.2': '^6.3.2'
 
-
+minimumReleaseAgeExclude:
+  - '@isaacs/nonrecursive-glob-match@1.1.10'
+  - minimatch@11.0.22
