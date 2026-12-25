@@ -8,6 +8,7 @@ export interface SafeRedirectFetchOptions {
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const SENSITIVE_REDIRECT_HEADERS = new Set([
   'authorization',
+  'api-key',
   'x-api-key',
   'x-goog-api-key',
   'x-auth-token',

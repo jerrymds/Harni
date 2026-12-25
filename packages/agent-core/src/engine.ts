@@ -50,7 +50,11 @@ import {
   isLocalProviderConfig,
   LocalOnlyModeError,
 } from './utils/localOnlyGuard.js';
-import { normalizeAgentMode } from '@harni/types';
+import {
+  getDecisionProviderPreset,
+  isDecisionProviderType,
+  normalizeAgentMode,
+} from '@harni/types';
 import type { ToolExecutionContext } from './tools/baseTool.js';
 import type {
   AgentMode,
@@ -65,8 +69,12 @@ import type {
   ContrastiveProbeResult,
   CreatePullRequestParams,
   CreatePullRequestResult,
+  DecisionAuthMode,
   DecisionModelConfig,
   DecisionModelPublicConfig,
+  DecisionProviderType,
+  DecisionStatsPersistenceAdapter,
+  DecisionStatsSnapshot,
   DecisionTestResult,
   EpisodicRecallItem,
   FileDiff,
@@ -249,7 +257,11 @@ export class AgentCoreEngine extends EventEmitter {
   private rawMemoryEmbeddingConfig?: MemoryEmbeddingConfig;
   private decisionService = new DecisionService();
   private rawDecisionModelConfig: DecisionModelConfig = createDefaultDecisionModelConfig();
-  private decisionKeyMeta = { hasOwnApiKey: false, hasSharedGeminiKey: false };
+  private decisionKeyMeta = {
+    hasOwnApiKey: false,
+    hasSharedGeminiKey: false,
+    hasSharedProviderKey: false,
+  };
   private reflectionLlmCaller?: ReflectionLlmCaller;
   private memoryReflector?: MemoryReflector;
   private compactionFlusher?: MemoryCompactionFlusher;
@@ -1216,17 +1228,31 @@ export class AgentCoreEngine extends EventEmitter {
 
   public setDecisionModelConfig(
     config: DecisionModelConfig,
-    meta?: { hasOwnApiKey?: boolean; hasSharedGeminiKey?: boolean },
+    meta?: {
+      hasOwnApiKey?: boolean;
+      hasSharedGeminiKey?: boolean;
+      hasSharedProviderKey?: boolean;
+    },
   ): void {
     this.rawDecisionModelConfig = {
       ...config,
       features: { ...config.features },
     };
+    const sharedProviderKeyFlag =
+      meta?.hasSharedProviderKey ??
+      (config.provider === 'gemini' ? meta?.hasSharedGeminiKey ?? false : false);
     this.decisionKeyMeta = {
       hasOwnApiKey:
         meta?.hasOwnApiKey ??
-        Boolean(!config.useSharedGeminiKey && config.apiKey?.trim()),
-      hasSharedGeminiKey: meta?.hasSharedGeminiKey ?? false,
+        Boolean(
+          !(config.useSharedProviderKey ?? config.useSharedGeminiKey) &&
+            config.apiKey?.trim(),
+        ),
+      hasSharedGeminiKey:
+        config.provider === 'gemini'
+          ? meta?.hasSharedGeminiKey ?? sharedProviderKeyFlag
+          : meta?.hasSharedGeminiKey ?? false,
+      hasSharedProviderKey: sharedProviderKeyFlag,
     };
     this.applyEffectiveDecisionModelConfig();
   }
@@ -1239,8 +1265,26 @@ export class AgentCoreEngine extends EventEmitter {
     return this.decisionService;
   }
 
+  public setDecisionStatsPersistenceAdapter(
+    adapter?: DecisionStatsPersistenceAdapter,
+  ): void {
+    this.decisionService.setStatsPersistenceAdapter(adapter);
+  }
+
+  public getDecisionStats(options?: {
+    recentLimit?: number;
+  }): DecisionStatsSnapshot {
+    return this.decisionService.getStats(options);
+  }
+
+  public resetDecisionStats(): void {
+    this.decisionService.resetStats();
+  }
+
   public async testDecisionConnection(
     override?: {
+      provider?: DecisionProviderType;
+      authMode?: DecisionAuthMode;
       apiKey?: string;
       baseURL?: string;
       model?: string;
@@ -1248,23 +1292,44 @@ export class AgentCoreEngine extends EventEmitter {
     },
     signal?: AbortSignal,
   ): Promise<DecisionTestResult> {
+    const effectiveProvider = isDecisionProviderType(override?.provider)
+      ? override.provider
+      : this.rawDecisionModelConfig.provider;
+    const isSameProvider = effectiveProvider === this.rawDecisionModelConfig.provider;
+    const effectivePreset = getDecisionProviderPreset(effectiveProvider);
     const effectiveBaseURL =
-      override?.baseURL?.trim() || this.rawDecisionModelConfig.baseURL;
+      override?.baseURL?.trim() ||
+      (isSameProvider
+        ? this.rawDecisionModelConfig.baseURL
+        : effectivePreset.defaultBaseURL);
     const effectiveModel =
-      override?.model?.trim() || this.rawDecisionModelConfig.model;
+      override?.model?.trim() ||
+      (isSameProvider
+        ? this.rawDecisionModelConfig.model
+        : effectivePreset.defaultModel);
     try {
       assertLocalOnlyAllowed({
         localOnlyMode: this.localOnlyMode,
-        provider: this.rawDecisionModelConfig.provider,
+        provider: effectiveProvider,
         baseURL: effectiveBaseURL,
         purpose: 'decision model connection test',
       });
     } catch (err: unknown) {
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      this.decisionService.recordCallEvent({
+        feature: 'connectionTest',
+        provider: effectiveProvider,
+        model: effectiveModel,
+        outcome: 'failure',
+        latencyMs: 0,
+        errorType: 'local_only_blocked',
+        errorMessage: errorMsg,
+      });
       return {
         ok: false,
         model: effectiveModel,
         latencyMs: 0,
-        error: err instanceof Error ? err.message : String(err),
+        error: errorMsg,
       };
     }
     return this.decisionService.testConnection(override, signal);

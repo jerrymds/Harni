@@ -2,13 +2,22 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as fs from 'node:fs/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { DecisionModelConfig, MemoryItem } from '@harni/types';
+import type {
+  DecisionModelConfig,
+  DecisionStatsPersistenceAdapter,
+  MemoryItem,
+} from '@harni/types';
 import {
   AgentCoreEngine,
   DecisionService,
   GeminiDecisionClient,
+  SystemOneDecisionClient,
+  classifyDecisionError,
   createDefaultDecisionModelConfig,
+  fetchWithSafeRedirects,
   normalizeGeminiDecisionsUrl,
+  normalizeSystemOneUrl,
+  sanitizeDecisionErrorSummary,
   type DecisionFetchFn,
 } from '../src/index.js';
 
@@ -343,9 +352,14 @@ describe('Decision Model Architecture (Stage A)', () => {
         provider: 'gemini',
         baseURL: 'https://generativelanguage.googleapis.com',
         model: 'gemini-decision-2',
+        authMode: 'x-goog-api-key',
+        useSharedProviderKey: true,
         useSharedGeminiKey: true,
+        sharedKeyProvider: 'gemini',
         hasOwnApiKey: true,
+        hasSharedProviderKey: false,
         hasSharedGeminiKey: false,
+        requiresApiKey: true,
         effectiveAvailable: true,
         blockedByLocalOnly: false,
         timeoutMs: 2500,
@@ -539,6 +553,718 @@ describe('Decision Model Architecture (Stage A)', () => {
         expect(unblockedPub.blockedByLocalOnly).toBe(false);
         expect(unblockedPub.effectiveAvailable).toBe(true);
         expect(engine.getDecisionService().isAvailable()).toBe(true);
+      } finally {
+        await fs.rm(wsDir, { recursive: true, force: true });
+      }
+    });
+
+    it('allows local ollama decision provider while localOnlyMode is enabled even when stored provider is gemini', async () => {
+      const wsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'harni-decision-ollama-'));
+      try {
+        const fetchMock = vi.fn<DecisionFetchFn>(async () => {
+          return new Response(
+            JSON.stringify({
+              answers: {
+                probe: { noul: 0.99 },
+              },
+            }),
+            { status: 200 },
+          );
+        });
+        vi.stubGlobal('fetch', fetchMock);
+
+        const engine = new AgentCoreEngine({
+          workspaceRoot: wsDir,
+          localOnlyMode: true,
+        });
+
+        engine.setDecisionModelConfig(makeEnabledConfig(), {
+          hasOwnApiKey: true,
+          hasSharedGeminiKey: false,
+        });
+        expect(engine.getDecisionModelPublicConfig().blockedByLocalOnly).toBe(true);
+
+        const ollamaTest = await engine.testDecisionConnection({
+          provider: 'ollama',
+          baseURL: 'http://127.0.0.1:11434',
+          model: 'd1',
+        });
+        expect(ollamaTest.ok).toBe(true);
+        expect(ollamaTest.model).toBe('d1');
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        const [url, init] = fetchMock.mock.calls[0]!;
+        expect(url).toBe('http://127.0.0.1:11434/v1/systemone');
+        const headers = init?.headers as Record<string, string>;
+        expect(headers.Authorization).toBeUndefined();
+        expect(headers['api-key']).toBeUndefined();
+        expect(headers['x-goog-api-key']).toBeUndefined();
+
+        engine.setDecisionModelConfig({
+          ...createDefaultDecisionModelConfig('ollama'),
+          enabled: true,
+        });
+        expect(engine.getDecisionModelPublicConfig().blockedByLocalOnly).toBe(false);
+        expect(engine.getDecisionModelPublicConfig().effectiveAvailable).toBe(true);
+        expect(engine.getDecisionModelPublicConfig().requiresApiKey).toBe(false);
+      } finally {
+        vi.unstubAllGlobals();
+        await fs.rm(wsDir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe('normalizeSystemOneUrl', () => {
+    it('normalizes endpoints across all SystemOne native providers', () => {
+      expect(normalizeSystemOneUrl('typesafe')).toBe(
+        'https://api.typesafe.ai/v1/systemone',
+      );
+      expect(normalizeSystemOneUrl('typesafe', 'https://api.typesafe.ai/v1/')).toBe(
+        'https://api.typesafe.ai/v1/systemone',
+      );
+      expect(normalizeSystemOneUrl('liquid')).toBe(
+        'https://api.liquid.ai/decisions/v1/systemone',
+      );
+      expect(normalizeSystemOneUrl('liquid', 'https://api.liquid.ai/decisions/v1')).toBe(
+        'https://api.liquid.ai/decisions/v1/systemone',
+      );
+      expect(() => normalizeSystemOneUrl('microsoft')).toThrow(/base URL is required/i);
+      expect(
+        normalizeSystemOneUrl('microsoft', 'https://my-res.services.ai.azure.com/'),
+      ).toBe(
+        'https://my-res.services.ai.azure.com/providers/microsoft/v1/systemone',
+      );
+      expect(
+        normalizeSystemOneUrl(
+          'microsoft',
+          'https://my-res.services.ai.azure.com/providers/microsoft',
+        ),
+      ).toBe(
+        'https://my-res.services.ai.azure.com/providers/microsoft/v1/systemone',
+      );
+      expect(
+        normalizeSystemOneUrl(
+          'microsoft',
+          'https://my-res.services.ai.azure.com/providers/microsoft/v1',
+        ),
+      ).toBe(
+        'https://my-res.services.ai.azure.com/providers/microsoft/v1/systemone',
+      );
+      expect(normalizeSystemOneUrl('levanto')).toBe(
+        'https://sage.levanto.ai/v1/decisions',
+      );
+      expect(normalizeSystemOneUrl('levanto', 'https://sage.levanto.ai/v1')).toBe(
+        'https://sage.levanto.ai/v1/decisions',
+      );
+      expect(normalizeSystemOneUrl('openrouter')).toBe(
+        'https://openrouter.ai/api/v1/decisions',
+      );
+      expect(normalizeSystemOneUrl('openrouter', 'https://openrouter.ai')).toBe(
+        'https://openrouter.ai/api/v1/decisions',
+      );
+      expect(normalizeSystemOneUrl('openrouter', 'https://openrouter.ai/api/v1/')).toBe(
+        'https://openrouter.ai/api/v1/decisions',
+      );
+      expect(normalizeSystemOneUrl('ollama')).toBe(
+        'http://127.0.0.1:11434/v1/systemone',
+      );
+      expect(normalizeSystemOneUrl('ollama', 'http://localhost:11434/v1/')).toBe(
+        'http://localhost:11434/v1/systemone',
+      );
+      expect(normalizeSystemOneUrl('custom', 'http://127.0.0.1:8000')).toBe(
+        'http://127.0.0.1:8000/v1/systemone',
+      );
+      expect(normalizeSystemOneUrl('custom', 'http://127.0.0.1:8000/v1/decisions')).toBe(
+        'http://127.0.0.1:8000/v1/decisions',
+      );
+      expect(normalizeSystemOneUrl('custom', 'http://127.0.0.1:8000/v1beta/decisions')).toBe(
+        'http://127.0.0.1:8000/v1beta/decisions',
+      );
+    });
+  });
+
+  describe('SystemOneDecisionClient & Redirect Security', () => {
+    it('supports TypeSafe bearer auth, state payload, and inferred noul confidence', async () => {
+      const fetchMock = vi.fn<DecisionFetchFn>(async () => {
+        return new Response(
+          JSON.stringify({
+            answers: {
+              rel: { noul: 0.2 },
+            },
+            usage: { input_tokens: 15, output_tokens: 0 },
+          }),
+          { status: 200 },
+        );
+      });
+
+      const client = new SystemOneDecisionClient(
+        {
+          provider: 'typesafe',
+          apiKey: 'ts-secret-key',
+          model: 'jev-latest',
+        },
+        fetchMock,
+      );
+
+      const res = await client.decide({
+        input: 'Check with key sk-ant-abcdefghijklmnop1234',
+        questions: {
+          rel: { type: 'noul', instructions: 'Is relevant?' },
+        },
+      });
+
+      const [url, init] = fetchMock.mock.calls[0]!;
+      expect(url).toBe('https://api.typesafe.ai/v1/systemone');
+      expect((init?.headers as Record<string, string>).Authorization).toBe(
+        'Bearer ts-secret-key',
+      );
+      const body = JSON.parse(String(init?.body)) as {
+        model: string;
+        state: string;
+        input?: string;
+      };
+      expect(body.model).toBe('jev-latest');
+      expect(body.input).toBeUndefined();
+      expect(body.state).toContain('[REDACTED:anthropic-key]');
+
+      expect(res.answers.rel).toEqual({
+        type: 'noul',
+        noul: 0.2,
+        confidence: 0.8,
+      });
+      expect(res.usage).toEqual({
+        totalInputTokens: 15,
+        totalOutputTokens: 0,
+        totalTokens: 15,
+      });
+    });
+
+    it('supports Liquid probability variant, Microsoft Foundry api-key + Entra bearer, and rubric -> criteria mapping', async () => {
+      const liquidFetch = vi.fn<DecisionFetchFn>(async () => {
+        return new Response(
+          JSON.stringify({
+            answers: {
+              q: { probability: 0.77 },
+            },
+            usage: { prompt_tokens: 20, completion_tokens: 0, total_tokens: 20 },
+          }),
+          { status: 200 },
+        );
+      });
+      const liquidClient = new SystemOneDecisionClient(
+        { provider: 'liquid', apiKey: 'lq-key' },
+        liquidFetch,
+      );
+      const liquidRes = await liquidClient.decide({
+        input: 'liquid test',
+        questions: { q: { type: 'noul', instructions: 'ok?' } },
+      });
+      expect(liquidRes.answers.q).toEqual({
+        type: 'noul',
+        noul: 0.77,
+        confidence: 0.77,
+      });
+      expect(liquidRes.usage?.totalInputTokens).toBe(20);
+
+      const msFetch = vi
+        .fn<DecisionFetchFn>()
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              answers: {
+                quality: { score: 2, level: 'good', probabilities: [0.1, 0.2, 0.7] },
+              },
+            }),
+            { status: 200 },
+          ),
+        )
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              answers: {
+                q: { noul: 0.9 },
+              },
+            }),
+            { status: 200 },
+          ),
+        );
+      const msClient = new SystemOneDecisionClient(
+        {
+          provider: 'microsoft',
+          baseURL: 'https://foundry.services.ai.azure.com',
+          apiKey: 'azure-api-key',
+          authMode: 'api-key',
+        },
+        msFetch,
+      );
+      const msRes = await msClient.decide({
+        input: 'rate this patch',
+        questions: {
+          quality: {
+            type: 'score',
+            instructions: 'Rate patch quality',
+            rubric: ['poor', 'fair', 'good'],
+          },
+        },
+      });
+      const [msUrl, msInit] = msFetch.mock.calls[0]!;
+      expect(msUrl).toBe(
+        'https://foundry.services.ai.azure.com/providers/microsoft/v1/systemone',
+      );
+      const msHeaders = msInit?.headers as Record<string, string>;
+      expect(msHeaders['api-key']).toBe('azure-api-key');
+      expect(msHeaders.Authorization).toBeUndefined();
+      const msBody = JSON.parse(String(msInit?.body)) as {
+        questions: { quality: { criteria?: string[]; rubric?: string[] } };
+      };
+      expect(msBody.questions.quality.criteria).toEqual(['poor', 'fair', 'good']);
+      expect(msBody.questions.quality.rubric).toBeUndefined();
+      expect(msRes.answers.quality).toEqual({
+        type: 'score',
+        score: 2,
+        level: 'good',
+        probabilities: [0.1, 0.2, 0.7],
+        confidence: 0.7,
+      });
+
+      // Entra ID Bearer mode
+      const entraClient = new SystemOneDecisionClient(
+        {
+          provider: 'microsoft',
+          baseURL: 'https://foundry.services.ai.azure.com',
+          apiKey: 'entra-jwt-token',
+          authMode: 'bearer',
+        },
+        msFetch,
+      );
+      await entraClient.decide({
+        input: 'rate',
+        questions: { q: { type: 'noul', instructions: 'ok?' } },
+      });
+      const entraHeaders = msFetch.mock.calls[1]?.[1]?.headers as Record<string, string>;
+      expect(entraHeaders.Authorization).toBe('Bearer entra-jwt-token');
+      expect(entraHeaders['api-key']).toBeUndefined();
+    });
+
+    it('supports Levanto array answers, OpenRouter gateway, and Ollama keyless/optional bearer', async () => {
+      const levantoFetch = vi.fn<DecisionFetchFn>(async () => {
+        return new Response(
+          JSON.stringify({
+            answers: [
+              { id: 'c1', value: 'review_testing', selected_probability: 0.84 },
+              { key: 's1', value: 3, level: 'strong', confidence: 0.9 },
+            ],
+          }),
+          { status: 200 },
+        );
+      });
+      const levantoClient = new SystemOneDecisionClient(
+        { provider: 'levanto', apiKey: 'lv-key' },
+        levantoFetch,
+      );
+      const levantoRes = await levantoClient.decide({
+        input: 'run vitest',
+        questions: {
+          c1: {
+            type: 'choice',
+            instructions: 'intent',
+            criteria: { review_testing: 'tests', general: 'other' },
+          },
+          s1: {
+            type: 'score',
+            instructions: 'strength',
+            rubric: ['weak', 'ok', 'strong'],
+          },
+        },
+      });
+      expect(levantoFetch.mock.calls[0]?.[0]).toBe(
+        'https://sage.levanto.ai/v1/decisions',
+      );
+      expect(levantoRes.answers.c1).toEqual({
+        type: 'choice',
+        choice: 'review_testing',
+        probabilities: { review_testing: 0.84 },
+        confidence: 0.84,
+      });
+      expect(levantoRes.answers.s1).toEqual({
+        type: 'score',
+        score: 3,
+        level: 'strong',
+        confidence: 0.9,
+      });
+
+      const orFetch = vi.fn<DecisionFetchFn>(async () => {
+        return new Response(
+          JSON.stringify({
+            answers: { q: { probabilities: { yes: 0.88, no: 0.12 } } },
+          }),
+          { status: 200 },
+        );
+      });
+      const orClient = new SystemOneDecisionClient(
+        { provider: 'openrouter', apiKey: 'or-key' },
+        orFetch,
+      );
+      const orRes = await orClient.decide({
+        input: 'hello',
+        questions: { q: { type: 'noul', instructions: 'yes?' } },
+      });
+      expect(orFetch.mock.calls[0]?.[0]).toBe(
+        'https://openrouter.ai/api/v1/decisions',
+      );
+      expect(orRes.answers.q).toEqual({
+        type: 'noul',
+        noul: 0.88,
+        confidence: 0.88,
+      });
+
+      // Ollama keyless vs optional bearer token
+      const ollamaFetch = vi.fn<DecisionFetchFn>(async () => {
+        return new Response(
+          JSON.stringify({ answers: { q: { noul: 0.9 } } }),
+          { status: 200 },
+        );
+      });
+      const ollamaKeyless = new SystemOneDecisionClient(
+        { provider: 'ollama' },
+        ollamaFetch,
+      );
+      await ollamaKeyless.decide({
+        input: 'local',
+        questions: { q: { type: 'noul', instructions: 'ok?' } },
+      });
+      expect((ollamaFetch.mock.calls[0]?.[1]?.headers as Record<string, string>).Authorization).toBeUndefined();
+
+      const ollamaWithToken = new SystemOneDecisionClient(
+        { provider: 'ollama', apiKey: 'ollama-token' },
+        ollamaFetch,
+      );
+      await ollamaWithToken.decide({
+        input: 'local',
+        questions: { q: { type: 'noul', instructions: 'ok?' } },
+      });
+      expect((ollamaFetch.mock.calls[1]?.[1]?.headers as Record<string, string>).Authorization).toBe(
+        'Bearer ollama-token',
+      );
+    });
+
+    it('strips api-key header on cross-origin GET redirect and blocks cross-origin POST redirects', async () => {
+      const seenHeaders: Array<Record<string, string>> = [];
+      const redirectGetFetch = vi.fn<DecisionFetchFn>(async (url, init) => {
+        seenHeaders.push({ ...(init?.headers as Record<string, string>) });
+        if (String(url).startsWith('https://source.example')) {
+          return new Response(null, {
+            status: 302,
+            headers: { location: 'https://target.example/done' },
+          });
+        }
+        return new Response('ok', { status: 200 });
+      });
+
+      const res = await fetchWithSafeRedirects(
+        'https://source.example/start',
+        {
+          method: 'GET',
+          headers: { 'api-key': 'secret-azure-key', 'x-custom': 'keep' },
+        },
+        {
+          fetchFn: redirectGetFetch,
+          validateUrl: () => {},
+        },
+      );
+      expect(res.status).toBe(200);
+      expect(seenHeaders[0]?.['api-key']).toBe('secret-azure-key');
+      expect(seenHeaders[1]?.['api-key']).toBeUndefined();
+      expect(seenHeaders[1]?.['x-custom']).toBe('keep');
+
+      const redirectPostFetch = vi.fn<DecisionFetchFn>(async () => {
+        return new Response(null, {
+          status: 307,
+          headers: { location: 'https://evil.example/steal' },
+        });
+      });
+      await expect(
+        fetchWithSafeRedirects(
+          'https://source.example/post',
+          {
+            method: 'POST',
+            headers: { 'api-key': 'secret-azure-key' },
+            body: '{}',
+          },
+          {
+            fetchFn: redirectPostFetch,
+            validateUrl: () => {},
+          },
+        ),
+      ).rejects.toThrow(/cross-origin redirect/i);
+    });
+
+    it('never leaks stored provider apiKey when testing a different provider in DecisionService', async () => {
+      const capturedConfigs: Array<{ provider: string; apiKey?: string }> = [];
+      const service = new DecisionService(
+        makeEnabledConfig({ provider: 'gemini', apiKey: 'gemini-only-key' }),
+        (cfg) => {
+          capturedConfigs.push({ provider: cfg.provider, apiKey: cfg.apiKey });
+          return {
+            decide: async () => ({
+              answers: { probe: { type: 'noul', noul: 0.9, confidence: 0.9 } },
+              latencyMs: 5,
+            }),
+          };
+        },
+      );
+
+      const missingKeyRes = await service.testConnection({ provider: 'typesafe' });
+      expect(missingKeyRes.ok).toBe(false);
+      expect(capturedConfigs).toHaveLength(0);
+
+      const ollamaRes = await service.testConnection({ provider: 'ollama' });
+      expect(ollamaRes.ok).toBe(true);
+      expect(capturedConfigs).toEqual([{ provider: 'ollama', apiKey: undefined }]);
+    });
+  });
+
+  describe('Execution Statistics & Error Classification', () => {
+    it('classifies decision errors accurately across categories', () => {
+      const localErr = new Error('Blocked by Local-Only Mode');
+      localErr.name = 'LocalOnlyModeError';
+      expect(classifyDecisionError(localErr)).toBe('local_only_blocked');
+
+      expect(classifyDecisionError(new Error('Gemini Decision request timed out after 2500ms'))).toBe('timeout');
+
+      const abortController = new AbortController();
+      abortController.abort();
+      expect(classifyDecisionError(new Error('stopped'), abortController.signal)).toBe('aborted');
+      expect(classifyDecisionError(new DOMException('Aborted', 'AbortError'))).toBe('aborted');
+
+      expect(classifyDecisionError(new Error('API error (HTTP 401): Unauthorized'))).toBe('http_401');
+      expect(classifyDecisionError(new Error('API error (HTTP 403): Forbidden'))).toBe('http_403');
+      expect(classifyDecisionError(new Error('API error (HTTP 429): Rate limit'))).toBe('http_429');
+      expect(classifyDecisionError(new Error('API error (HTTP 400): Bad request'))).toBe('http_4xx');
+      expect(classifyDecisionError(new Error('API error (HTTP 503): Unavailable'))).toBe('http_5xx');
+
+      expect(classifyDecisionError(new Error("Unsafe Decision API endpoint host '169.254.169.254'."))).toBe('unsafe_endpoint');
+      expect(classifyDecisionError(new Error('Blocked cross-origin redirect'))).toBe('unsafe_endpoint');
+      expect(classifyDecisionError(new Error('Failed to parse Gemini Decision API JSON response'))).toBe('invalid_response');
+      expect(classifyDecisionError(new Error('Decision model returned an unexpected probe answer.'))).toBe('invalid_response');
+      expect(classifyDecisionError(new Error('Decision model API key is missing.'))).toBe('config_error');
+      expect(classifyDecisionError(new TypeError('fetch failed'))).toBe('network');
+      expect(classifyDecisionError(new Error('ECONNREFUSED 127.0.0.1:11434'))).toBe('network');
+      expect(classifyDecisionError(new Error('something completely unexpected'))).toBe('unknown');
+    });
+
+    it('sanitizes secrets and truncates long error summaries', () => {
+      const secretMsg =
+        'Failed with sk-ant-abcdefghijklmnop1234 and postgres://admin:supersecretpass@db.internal:5432/app ' +
+        'x'.repeat(400);
+      const summary = sanitizeDecisionErrorSummary(new Error(secretMsg));
+      expect(summary).not.toContain('sk-ant-abcdefghijklmnop1234');
+      expect(summary).not.toContain('supersecretpass');
+      expect(summary).toContain('[REDACTED:anthropic-key]');
+      expect(summary).toContain('[REDACTED:db-url]');
+      expect(summary.endsWith('...')).toBe(true);
+      expect(summary.length).toBeLessThanOrEqual(303);
+    });
+
+    it('tracks success, fallback, failure, excludes connectionTest from totals, enforces 50-event cap, and resets cleanly', async () => {
+      const decideMock = vi.fn();
+      const service = new DecisionService(
+        makeEnabledConfig({ minConfidence: 0.75 }),
+        () => ({ decide: decideMock }),
+      );
+
+      // Guarded calls must NOT record stats
+      await service.classifySubagentIntent('   ', '  ');
+      await service.rerankMemories('query', [makeMemory('only-one')]);
+      expect(service.getStats().totals.totalCalls).toBe(0);
+
+      // 1. subagentIntent success
+      decideMock.mockResolvedValueOnce({
+        answers: {
+          intent: {
+            type: 'choice',
+            choice: 'investigation',
+            probabilities: { investigation: 0.91 },
+            confidence: 0.91,
+          },
+        },
+        latencyMs: 40,
+      });
+      await service.classifySubagentIntent('Trace login flow', 'Researcher');
+
+      // 2. subagentIntent low-confidence fallback
+      decideMock.mockResolvedValueOnce({
+        answers: {
+          intent: {
+            type: 'choice',
+            choice: 'general',
+            probabilities: { general: 0.6 },
+            confidence: 0.6,
+          },
+        },
+        latencyMs: 20,
+      });
+      await service.classifySubagentIntent('Unclear request');
+
+      // 3. subagentIntent invalid choice answer -> failure / invalid_response
+      decideMock.mockResolvedValueOnce({
+        answers: {
+          intent: { type: 'noul', noul: 0.5, confidence: 0.5 },
+        },
+        latencyMs: 10,
+      });
+      await service.classifySubagentIntent('Bad response');
+
+      // 4. subagentIntent thrown error -> failure with redacted summary
+      decideMock.mockRejectedValueOnce(new Error('HTTP 429 sk-ant-abcdefghijklmnop1234'));
+      await service.classifySubagentIntent('Rate limited call');
+
+      // 5. rerankMemories success (including filtered empty array [])
+      decideMock.mockResolvedValueOnce({
+        answers: {
+          m_0: { type: 'noul', noul: 0.1, confidence: 0.9 },
+          m_1: { type: 'noul', noul: 0.2, confidence: 0.8 },
+        },
+        latencyMs: 50,
+      });
+      const rerankedEmpty = await service.rerankMemories('query', [
+        makeMemory('a'),
+        makeMemory('b'),
+      ]);
+      expect(rerankedEmpty).toEqual([]);
+
+      // 6. rerankMemories zero valid answers -> failure
+      decideMock.mockResolvedValueOnce({
+        answers: {
+          m_0: { type: 'choice', choice: 'bad', probabilities: {}, confidence: 1 },
+        },
+        latencyMs: 15,
+      });
+      expect(await service.rerankMemories('query', [makeMemory('a'), makeMemory('b')])).toBeNull();
+
+      // 7. rerankMemories timeout -> failure / timeout
+      decideMock.mockRejectedValueOnce(new Error('Gemini Decision request timed out after 2500ms'));
+      expect(await service.rerankMemories('query', [makeMemory('a'), makeMemory('b')])).toBeNull();
+
+      // 8. connectionTest success -> must NOT pollute totals
+      decideMock.mockResolvedValueOnce({
+        answers: { probe: { type: 'noul', noul: 0.99, confidence: 0.99 } },
+        latencyMs: 25,
+      });
+      expect((await service.testConnection()).ok).toBe(true);
+
+      const snapshot = service.getStats();
+      expect(snapshot.byFeature.subagentIntent.successCount).toBe(1);
+      expect(snapshot.byFeature.subagentIntent.fallbackCount).toBe(1);
+      expect(snapshot.byFeature.subagentIntent.failureCount).toBe(2);
+      expect(snapshot.byFeature.memoryRerank.successCount).toBe(1);
+      expect(snapshot.byFeature.memoryRerank.failureCount).toBe(2);
+      expect(snapshot.byFeature.connectionTest.successCount).toBe(1);
+      expect(snapshot.byFeature.connectionTest.totalCalls).toBe(1);
+
+      // Runtime totals exclude connectionTest
+      expect(snapshot.totals.totalCalls).toBe(7);
+      expect(snapshot.totals.successCount).toBe(2);
+      expect(snapshot.totals.fallbackCount).toBe(1);
+      expect(snapshot.totals.failureCount).toBe(4);
+      expect(snapshot.totals.lastErrorType).toBe('timeout');
+      expect(snapshot.totals.lastErrorMessage).toContain('timed out');
+      expect(
+        snapshot.recentEvents.some((e) => e.errorMessage?.includes('sk-ant-abcdefghijklmnop1234')),
+      ).toBe(false);
+      expect(
+        snapshot.recentEvents.some((e) => e.errorMessage?.includes('[REDACTED:anthropic-key]')),
+      ).toBe(true);
+
+      // Ring buffer cap: 60 more runtime calls -> totalCalls grows, recentEvents capped at 50
+      service.resetStats();
+      expect(service.getStats().totals.totalCalls).toBe(0);
+      expect(service.getStats().recentEvents).toHaveLength(0);
+
+      for (let i = 0; i < 60; i++) {
+        service.recordCallEvent({
+          feature: 'subagentIntent',
+          provider: 'gemini',
+          model: 'gemini-decision-2',
+          outcome: 'success',
+          latencyMs: 10,
+          detail: `call-${i}`,
+          timestamp: 1000 + i,
+        });
+      }
+      const capped = service.getStats();
+      expect(capped.totals.totalCalls).toBe(60);
+      expect(capped.recentEvents).toHaveLength(50);
+      expect(capped.recentEvents[0]?.detail).toBe('call-59');
+      expect(capped.recentEvents[49]?.detail).toBe('call-10');
+    });
+
+    it('delegates to stats persistence adapter and swallows adapter errors safely', async () => {
+      const adapter: DecisionStatsPersistenceAdapter = {
+        recordDecisionCall: vi.fn(() => {
+          throw new Error('disk full');
+        }),
+        getDecisionStats: vi.fn(() => {
+          throw new Error('db locked');
+        }),
+        resetDecisionStats: vi.fn(() => {
+          throw new Error('read only');
+        }),
+      };
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      const service = new DecisionService(makeEnabledConfig(), () => ({
+        decide: async () => ({
+          answers: {
+            intent: {
+              type: 'choice',
+              choice: 'implementation',
+              probabilities: { implementation: 0.9 },
+              confidence: 0.9,
+            },
+          },
+          latencyMs: 30,
+        }),
+      }));
+      service.setStatsPersistenceAdapter(adapter);
+
+      const res = await service.classifySubagentIntent('Implement feature X');
+      expect(res?.intent).toBe('implementation');
+      expect(adapter.recordDecisionCall).toHaveBeenCalledTimes(1);
+
+      // Falls back to in-memory snapshot when adapter throws
+      const stats = service.getStats();
+      expect(stats.totals.successCount).toBe(1);
+      expect(adapter.getDecisionStats).toHaveBeenCalledTimes(1);
+
+      service.resetStats();
+      expect(adapter.resetDecisionStats).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalled();
+    });
+
+    it('records local_only_blocked failure on AgentCoreEngine.testDecisionConnection under Local-Only Mode', async () => {
+      const wsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'harni-decision-stats-lo-'));
+      try {
+        const engine = new AgentCoreEngine({
+          workspaceRoot: wsDir,
+          localOnlyMode: true,
+        });
+        engine.setDecisionModelConfig(makeEnabledConfig(), {
+          hasOwnApiKey: true,
+          hasSharedGeminiKey: false,
+        });
+
+        const res = await engine.testDecisionConnection({ apiKey: 'AIzaTestKey' });
+        expect(res.ok).toBe(false);
+
+        const stats = engine.getDecisionStats();
+        expect(stats.totals.totalCalls).toBe(0);
+        expect(stats.byFeature.connectionTest.failureCount).toBe(1);
+        expect(stats.byFeature.connectionTest.lastErrorType).toBe('local_only_blocked');
+        expect(stats.recentEvents[0]).toMatchObject({
+          feature: 'connectionTest',
+          outcome: 'failure',
+          errorType: 'local_only_blocked',
+        });
       } finally {
         await fs.rm(wsDir, { recursive: true, force: true });
       }

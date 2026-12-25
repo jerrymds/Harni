@@ -22,6 +22,7 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  Scale,
   Search,
   Server,
   Shield,
@@ -56,7 +57,7 @@ import { AntigravityQuotaPool } from './Models/AntigravityQuotaPool.js';
 import { DecisionModelSection } from './Models/DecisionModelSection.js';
 import { getProviderConfig, resolveAllProviders } from './Models/providerRegistry.js';
 
-type SettingsTab = 'models' | 'tools' | 'skills' | 'memory' | 'mcp' | 'appearance';
+type SettingsTab = 'models' | 'decision' | 'tools' | 'skills' | 'memory' | 'mcp' | 'appearance';
 
 function getDefaultTierPlaceholder(
   provider: string,
@@ -381,7 +382,7 @@ export const SettingsModal: React.FC = () => {
       setNotificationPermission(getNotificationPermission());
       if (
         settingsInitialTab &&
-        (['models', 'tools', 'skills', 'memory', 'mcp', 'appearance'] as const).includes(
+        (['models', 'decision', 'tools', 'skills', 'memory', 'mcp', 'appearance'] as const).includes(
           settingsInitialTab as SettingsTab,
         )
       ) {
@@ -687,6 +688,7 @@ ${t('settings.skills.templateStep3')}
         <div className="flex border-b border-ag-border bg-ag-sidebar/70 px-4 pt-2 gap-1.5 overflow-x-auto custom-scrollbar">
           {[
             { id: 'models', label: t('settings.tabs.modelsTab'), icon: Cpu },
+            { id: 'decision', label: t('settings.tabs.decisionTab'), icon: Scale },
             { id: 'tools', label: t('settings.tabs.toolsTab'), icon: Wrench },
             { id: 'skills', label: t('settings.tabs.skillsTab'), icon: Sparkles },
             { id: 'memory', label: t('settings.tabs.memoryTab'), icon: Brain },
@@ -699,7 +701,7 @@ ${t('settings.skills.templateStep3')}
               <button
                 key={tab.id}
                 onClick={() => setActiveTab(tab.id as SettingsTab)}
-                className={`flex items-center space-x-2 py-2 px-3.5 text-xs font-medium rounded-t-xl transition-all cursor-pointer ${
+                className={`flex shrink-0 whitespace-nowrap items-center space-x-2 py-2 px-3.5 text-xs font-medium rounded-t-xl transition-all cursor-pointer ${
                   isActive
                     ? 'border-b-2 border-ag-primary bg-ag-panel text-ag-primary font-semibold shadow-soft'
                     : 'text-ag-textMuted hover:text-ag-textPrimary hover:bg-ag-panel/50'
@@ -799,8 +801,6 @@ ${t('settings.skills.templateStep3')}
                   </div>
                 )}
               </div>
-
-              <DecisionModelSection />
 
               <div className="flex flex-col md:flex-row gap-5">
               {/* LEFT SIDEBAR: Provider List & Add/Marketplace Action */}
@@ -1499,6 +1499,13 @@ ${t('settings.skills.templateStep3')}
                 </div>
               </div>
               </div>
+            </div>
+          )}
+
+          {/* ================= TAB: DECISION MODEL ================= */}
+          {activeTab === 'decision' && (
+            <div className="space-y-4 animate-in fade-in duration-150">
+              <DecisionModelSection />
             </div>
           )}
 

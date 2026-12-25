@@ -23,7 +23,8 @@ export function registerCredentialsRoutes(router: Router): void {
       }
 
       ctx.dbService.setApiKey(body.provider, body.apiKey || '');
-      if (body.provider.trim().toLowerCase() === 'gemini') {
+      const normalizedProvider = body.provider.trim().toLowerCase();
+      if (normalizedProvider === 'gemini' || normalizedProvider === 'openrouter') {
         syncDecisionConfigFromDb(ctx.dbService, ctx.engine);
       }
       const credentials = ctx.dbService.getAllCredentialsStatus();
@@ -38,7 +39,8 @@ export function registerCredentialsRoutes(router: Router): void {
       const provider = (params.provider || '').trim();
       if (provider) {
         ctx.dbService.deleteApiKey(provider);
-        if (provider.toLowerCase() === 'gemini') {
+        const normalizedProvider = provider.toLowerCase();
+        if (normalizedProvider === 'gemini' || normalizedProvider === 'openrouter') {
           syncDecisionConfigFromDb(ctx.dbService, ctx.engine);
         }
       }

@@ -60,7 +60,7 @@ describe('SettingsModal - Notifications & settingsInitialTab', () => {
     render(<SettingsModal />);
 
     expect(screen.getByRole('dialog')).toBeInTheDocument();
-    const memoryTabBtn = screen.getByRole('button', { name: /記憶 \(Memory\)/ });
+    const memoryTabBtn = screen.getByRole('button', { name: '記憶' });
     expect(memoryTabBtn.className).toContain('border-b-2');
   });
 

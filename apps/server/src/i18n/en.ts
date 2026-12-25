@@ -128,9 +128,13 @@ export const en = {
   'memories.invalidPromoteTarget': "Invalid target. Expected 'harnirules' or 'skill'",
 
   // Decision model routes
-  'decision.invalidProvider': "Invalid provider. Expected 'gemini'",
+  'decision.invalidProvider':
+    'Invalid provider. Expected one of: gemini, typesafe, liquid, microsoft, levanto, openrouter, ollama, custom',
+  'decision.invalidAuthMode':
+    'Invalid authMode. Expected one of: x-goog-api-key, bearer, api-key, none',
   'decision.enabledBoolean': 'enabled must be a boolean',
   'decision.baseUrlString': 'baseURL must be a string',
+  'decision.baseUrlRequired': 'baseURL must be non-empty for the selected decision model provider',
   'decision.baseUrlInvalid': 'baseURL must be a valid URL',
   'decision.baseUrlProtocol': 'baseURL must use http: or https: protocol',
   'decision.baseUrlUnsafe':
@@ -140,12 +144,14 @@ export const en = {
   'decision.modelString': 'model must be a string',
   'decision.modelRequired': 'model must be non-empty when decision model is enabled',
   'decision.useSharedGeminiKeyBoolean': 'useSharedGeminiKey must be a boolean',
+  'decision.useSharedProviderKeyBoolean': 'useSharedProviderKey must be a boolean',
   'decision.timeoutRange': 'timeoutMs must be an integer between 500 and 15000',
   'decision.minConfidenceRange': 'minConfidence must be a finite number between 0.5 and 0.99',
   'decision.featuresObject':
     'features must be an object with boolean subagentIntent and memoryRerank flags',
   'decision.apiKeyString': 'apiKey must be a string',
-  'decision.missingApiKey': 'Gemini API key is required to test the decision model connection',
+  'decision.missingApiKey': 'API key is required to test the selected decision model provider',
+  'decision.statsLimitRange': 'limit must be an integer between 1 and 200',
 
   // Workspace routes
   'workspace.browseDialogPrompt': 'Select project workspace directory',

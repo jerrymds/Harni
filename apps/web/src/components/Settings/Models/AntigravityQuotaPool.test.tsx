@@ -86,12 +86,19 @@ describe('AntigravityQuotaPool Component', () => {
     expect(screen.getByText(/重置時間：10\/23 14:29/)).toBeInTheDocument();
   });
 
-  it('renders secondary pools for Claude & GPT and Gemini 4 Argon', () => {
+  it('renders secondary pools for Claude & GPT and Gemini 4 Argon at full width', () => {
     render(<AntigravityQuotaPool />);
 
-    expect(screen.getByText('Claude & GPT 第三方模型額度池')).toBeInTheDocument();
+    const claudeTitle = screen.getByText('Claude & GPT 第三方模型額度池');
+    expect(claudeTitle).toBeInTheDocument();
     expect(screen.getByText('Gemini 4 Argon 專屬配額')).toBeInTheDocument();
     expect(screen.getByText('46% 剩餘')).toBeInTheDocument();
+
+    const claudeCard = claudeTitle.parentElement?.parentElement;
+    expect(claudeCard).toHaveClass('w-full');
+    const secondaryGrid = claudeCard?.parentElement;
+    expect(secondaryGrid).toHaveClass('grid-cols-1');
+    expect(secondaryGrid).not.toHaveClass('sm:grid-cols-2');
   });
 
   it('triggers refresh when clicking refresh button', () => {

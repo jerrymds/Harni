@@ -186,11 +186,11 @@ export const AntigravityQuotaPool: React.FC = () => {
 
       {/* 3. Secondary Quota Pools (Claude/GPT, Argon, etc.) */}
       {otherPools.length > 0 && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+        <div className="grid grid-cols-1 gap-3 pt-1">
           {otherPools.map((pool) => (
             <div
               key={pool.id}
-              className="rounded-xl border border-ag-border bg-white/80 p-3 space-y-2.5 shadow-xs"
+              className="w-full rounded-xl border border-ag-border bg-white/80 p-3 space-y-2.5 shadow-xs"
             >
               <div className="flex items-center justify-between gap-1.5">
                 <span className="font-semibold text-xs text-slate-800 truncate">

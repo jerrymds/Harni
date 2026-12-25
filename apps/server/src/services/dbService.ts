@@ -3,9 +3,21 @@ import * as path from 'node:path';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import {
+  DEFAULT_DECISION_RECENT_EVENTS_LIMIT,
+  MAX_DECISION_RECENT_EVENTS_LIMIT,
+  buildDecisionStatsSnapshot,
+  isDecisionCallOutcome,
+  isDecisionErrorType,
+  isDecisionProviderType,
+  isDecisionStatFeature,
   normalizeAgentMode,
   type ChatSession,
   type ChatMessage,
+  type DecisionCallEvent,
+  type DecisionCallEventInput,
+  type DecisionModelStatsBucket,
+  type DecisionStatsPersistenceAdapter,
+  type DecisionStatsSnapshot,
   type SubagentStatus,
   type SwarmBoardState,
   type SwarmChannelInfo,
@@ -38,7 +50,7 @@ interface MessageRow {
   timestamp: number;
 }
 
-export class DBService implements SwarmPersistenceAdapter {
+export class DBService implements SwarmPersistenceAdapter, DecisionStatsPersistenceAdapter {
   private db: DatabaseSync;
   private dbPath: string;
   private security: SecurityService;
@@ -185,6 +197,40 @@ export class DBService implements SwarmPersistenceAdapter {
       );
 
       CREATE INDEX IF NOT EXISTS idx_swarm_messages_session_seq ON swarm_messages(session_id, seq ASC);
+
+      CREATE TABLE IF NOT EXISTS decision_stats (
+        feature TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        model TEXT NOT NULL,
+        success_count INTEGER NOT NULL DEFAULT 0,
+        fallback_count INTEGER NOT NULL DEFAULT 0,
+        failure_count INTEGER NOT NULL DEFAULT 0,
+        total_latency_ms INTEGER NOT NULL DEFAULT 0,
+        last_success_at INTEGER,
+        last_fallback_at INTEGER,
+        last_failure_at INTEGER,
+        last_error_type TEXT,
+        last_error_message TEXT,
+        last_event_at INTEGER NOT NULL,
+        PRIMARY KEY (feature, provider, model)
+      );
+
+      CREATE TABLE IF NOT EXISTS decision_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        feature TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        model TEXT NOT NULL,
+        outcome TEXT NOT NULL,
+        latency_ms INTEGER NOT NULL,
+        confidence REAL,
+        error_type TEXT,
+        error_message TEXT,
+        detail TEXT,
+        timestamp INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_decision_events_timestamp
+        ON decision_events(timestamp DESC, id DESC);
     `);
 
     try {
@@ -1240,6 +1286,248 @@ export class DBService implements SwarmPersistenceAdapter {
       this.db.prepare('DELETE FROM swarm_channels WHERE session_id = ?').run(sessionId);
       this.db.prepare('DELETE FROM swarm_members WHERE session_id = ?').run(sessionId);
       this.db.prepare('DELETE FROM swarm_boards WHERE session_id = ?').run(sessionId);
+    });
+  }
+
+  // --- Decision Stats Persistence Adapter ---
+
+  public recordDecisionCall(
+    event: DecisionCallEventInput,
+    maxRecentEvents = DEFAULT_DECISION_RECENT_EVENTS_LIMIT,
+  ): void {
+    const retention = Math.max(
+      1,
+      Math.min(MAX_DECISION_RECENT_EVENTS_LIMIT, Math.floor(maxRecentEvents)),
+    );
+    const timestamp =
+      typeof event.timestamp === 'number' && Number.isFinite(event.timestamp)
+        ? Math.round(event.timestamp)
+        : Date.now();
+    const latencyMs =
+      typeof event.latencyMs === 'number' && Number.isFinite(event.latencyMs)
+        ? Math.max(0, Math.round(event.latencyMs))
+        : 0;
+    const model = event.model?.trim() || 'unknown';
+    const isSuccess = event.outcome === 'success';
+    const isFallback = event.outcome === 'fallback';
+    const isFailure = event.outcome === 'failure';
+    const confidence =
+      typeof event.confidence === 'number' && Number.isFinite(event.confidence)
+        ? Math.max(0, Math.min(1, event.confidence))
+        : null;
+    const errorType = event.errorType ?? null;
+    const errorMessage = event.errorMessage ?? null;
+    const detail = event.detail ?? null;
+
+    this.runInTransaction(() => {
+      this.db
+        .prepare(
+          `INSERT INTO decision_stats (
+            feature, provider, model,
+            success_count, fallback_count, failure_count, total_latency_ms,
+            last_success_at, last_fallback_at, last_failure_at,
+            last_error_type, last_error_message, last_event_at
+          )
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(feature, provider, model) DO UPDATE SET
+            success_count = decision_stats.success_count + excluded.success_count,
+            fallback_count = decision_stats.fallback_count + excluded.fallback_count,
+            failure_count = decision_stats.failure_count + excluded.failure_count,
+            total_latency_ms = decision_stats.total_latency_ms + excluded.total_latency_ms,
+            last_success_at = CASE
+              WHEN excluded.last_success_at IS NOT NULL AND (
+                decision_stats.last_success_at IS NULL OR excluded.last_success_at > decision_stats.last_success_at
+              ) THEN excluded.last_success_at
+              ELSE decision_stats.last_success_at
+            END,
+            last_fallback_at = CASE
+              WHEN excluded.last_fallback_at IS NOT NULL AND (
+                decision_stats.last_fallback_at IS NULL OR excluded.last_fallback_at > decision_stats.last_fallback_at
+              ) THEN excluded.last_fallback_at
+              ELSE decision_stats.last_fallback_at
+            END,
+            last_failure_at = CASE
+              WHEN excluded.last_failure_at IS NOT NULL AND (
+                decision_stats.last_failure_at IS NULL OR excluded.last_failure_at >= decision_stats.last_failure_at
+              ) THEN excluded.last_failure_at
+              ELSE decision_stats.last_failure_at
+            END,
+            last_error_type = CASE
+              WHEN excluded.last_failure_at IS NOT NULL AND (
+                decision_stats.last_failure_at IS NULL OR excluded.last_failure_at >= decision_stats.last_failure_at
+              ) THEN excluded.last_error_type
+              ELSE decision_stats.last_error_type
+            END,
+            last_error_message = CASE
+              WHEN excluded.last_failure_at IS NOT NULL AND (
+                decision_stats.last_failure_at IS NULL OR excluded.last_failure_at >= decision_stats.last_failure_at
+              ) THEN excluded.last_error_message
+              ELSE decision_stats.last_error_message
+            END,
+            last_event_at = MAX(decision_stats.last_event_at, excluded.last_event_at)`,
+        )
+        .run(
+          event.feature,
+          event.provider,
+          model,
+          isSuccess ? 1 : 0,
+          isFallback ? 1 : 0,
+          isFailure ? 1 : 0,
+          latencyMs,
+          isSuccess ? timestamp : null,
+          isFallback ? timestamp : null,
+          isFailure ? timestamp : null,
+          isFailure ? errorType : null,
+          isFailure ? errorMessage : null,
+          timestamp,
+        );
+
+      this.db
+        .prepare(
+          `INSERT INTO decision_events (
+            feature, provider, model, outcome, latency_ms,
+            confidence, error_type, error_message, detail, timestamp
+          )
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          event.feature,
+          event.provider,
+          model,
+          event.outcome,
+          latencyMs,
+          confidence,
+          errorType,
+          errorMessage,
+          detail,
+          timestamp,
+        );
+
+      this.db
+        .prepare(
+          `DELETE FROM decision_events
+           WHERE id NOT IN (
+             SELECT id FROM decision_events ORDER BY timestamp DESC, id DESC LIMIT ?
+           )`,
+        )
+        .run(retention);
+    });
+  }
+
+  public getDecisionStats(options?: { recentLimit?: number }): DecisionStatsSnapshot {
+    const rawLimit = options?.recentLimit;
+    const limit =
+      typeof rawLimit === 'number' && Number.isFinite(rawLimit)
+        ? Math.max(1, Math.min(MAX_DECISION_RECENT_EVENTS_LIMIT, Math.floor(rawLimit)))
+        : DEFAULT_DECISION_RECENT_EVENTS_LIMIT;
+
+    const bucketRows = this.db
+      .prepare(
+        `SELECT feature, provider, model,
+                success_count, fallback_count, failure_count, total_latency_ms,
+                last_success_at, last_fallback_at, last_failure_at,
+                last_error_type, last_error_message, last_event_at
+         FROM decision_stats`,
+      )
+      .all() as Array<{
+      feature: string;
+      provider: string;
+      model: string;
+      success_count: number;
+      fallback_count: number;
+      failure_count: number;
+      total_latency_ms: number;
+      last_success_at: number | null;
+      last_fallback_at: number | null;
+      last_failure_at: number | null;
+      last_error_type: string | null;
+      last_error_message: string | null;
+      last_event_at: number;
+    }>;
+
+    const buckets: DecisionModelStatsBucket[] = [];
+    for (const r of bucketRows) {
+      if (!isDecisionStatFeature(r.feature) || !isDecisionProviderType(r.provider)) {
+        continue;
+      }
+      const totalCalls = r.success_count + r.fallback_count + r.failure_count;
+      buckets.push({
+        feature: r.feature,
+        provider: r.provider,
+        model: r.model,
+        totalCalls,
+        successCount: r.success_count,
+        fallbackCount: r.fallback_count,
+        failureCount: r.failure_count,
+        successRate: totalCalls > 0 ? Number((r.success_count / totalCalls).toFixed(4)) : 0,
+        totalLatencyMs: r.total_latency_ms,
+        avgLatencyMs: totalCalls > 0 ? Math.round(r.total_latency_ms / totalCalls) : 0,
+        ...(r.last_success_at !== null ? { lastSuccessAt: r.last_success_at } : {}),
+        ...(r.last_fallback_at !== null ? { lastFallbackAt: r.last_fallback_at } : {}),
+        ...(r.last_failure_at !== null ? { lastFailureAt: r.last_failure_at } : {}),
+        ...(r.last_error_type !== null && isDecisionErrorType(r.last_error_type)
+          ? { lastErrorType: r.last_error_type }
+          : {}),
+        ...(r.last_error_message !== null ? { lastErrorMessage: r.last_error_message } : {}),
+        lastEventAt: r.last_event_at,
+      });
+    }
+
+    const eventRows = this.db
+      .prepare(
+        `SELECT id, feature, provider, model, outcome, latency_ms,
+                confidence, error_type, error_message, detail, timestamp
+         FROM decision_events
+         ORDER BY timestamp DESC, id DESC
+         LIMIT ?`,
+      )
+      .all(limit) as Array<{
+      id: number;
+      feature: string;
+      provider: string;
+      model: string;
+      outcome: string;
+      latency_ms: number;
+      confidence: number | null;
+      error_type: string | null;
+      error_message: string | null;
+      detail: string | null;
+      timestamp: number;
+    }>;
+
+    const recentEvents: DecisionCallEvent[] = [];
+    for (const r of eventRows) {
+      if (
+        !isDecisionStatFeature(r.feature) ||
+        !isDecisionProviderType(r.provider) ||
+        !isDecisionCallOutcome(r.outcome)
+      ) {
+        continue;
+      }
+      recentEvents.push({
+        id: r.id,
+        feature: r.feature,
+        provider: r.provider,
+        model: r.model,
+        outcome: r.outcome,
+        latencyMs: r.latency_ms,
+        ...(r.confidence !== null ? { confidence: r.confidence } : {}),
+        ...(r.error_type !== null && isDecisionErrorType(r.error_type)
+          ? { errorType: r.error_type }
+          : {}),
+        ...(r.error_message !== null ? { errorMessage: r.error_message } : {}),
+        ...(r.detail !== null ? { detail: r.detail } : {}),
+        timestamp: r.timestamp,
+      });
+    }
+
+    return buildDecisionStatsSnapshot(buckets, recentEvents, limit);
+  }
+
+  public resetDecisionStats(): void {
+    this.runInTransaction(() => {
+      this.db.exec('DELETE FROM decision_stats;');
+      this.db.exec('DELETE FROM decision_events;');
     });
   }
 

@@ -1,12 +1,19 @@
 import { createDefaultDecisionModelConfig, type AgentCoreEngine } from '@harni/agent-core';
 import {
-  DEFAULT_DECISION_BASE_URL,
+  MAX_DECISION_RECENT_EVENTS_LIMIT,
+  doesDecisionProviderRequireApiKey,
+  getDecisionProviderPreset,
+  isDecisionAuthMode,
+  isDecisionProviderType,
   isUnsafeMetadataHost,
+  resolveDefaultDecisionAuthMode,
   stripTrailingChars,
   type AppLocale,
+  type DecisionAuthMode,
   type DecisionFeatureFlags,
   type DecisionModelConfig,
   type DecisionModelPublicConfig,
+  type DecisionProviderType,
 } from '@harni/types';
 import type { DBService } from '../services/dbService.js';
 import type { Router } from './router.js';
@@ -15,6 +22,12 @@ import { st } from '../i18n/index.js';
 
 export const DECISION_CREDENTIAL_KEY = 'decision-model';
 export const DECISION_SETTINGS_KEY = 'decision_model_config';
+
+export function getDecisionCredentialKey(provider: DecisionProviderType): string {
+  return provider === 'gemini'
+    ? DECISION_CREDENTIAL_KEY
+    : `${DECISION_CREDENTIAL_KEY}:${provider}`;
+}
 
 const MIN_TIMEOUT_MS = 500;
 const MAX_TIMEOUT_MS = 15000;
@@ -87,6 +100,11 @@ function readStoredDecisionConfig(dbService: DBService): DecisionModelConfig {
       return defaults;
     }
 
+    const provider: DecisionProviderType = isDecisionProviderType(parsed.provider)
+      ? parsed.provider
+      : defaults.provider;
+    const preset = getDecisionProviderPreset(provider);
+
     const rawFeatures = isPlainRecord(parsed.features) ? parsed.features : undefined;
     const features: DecisionFeatureFlags = {
       subagentIntent:
@@ -99,21 +117,35 @@ function readStoredDecisionConfig(dbService: DBService): DecisionModelConfig {
           : defaults.features.memoryRerank,
     };
 
+    const baseURL =
+      typeof parsed.baseURL === 'string' && parsed.baseURL.trim()
+        ? parsed.baseURL.trim()
+        : preset.defaultBaseURL;
+    const model =
+      typeof parsed.model === 'string'
+        ? parsed.model.trim()
+        : preset.defaultModel;
+    const authMode: DecisionAuthMode = isDecisionAuthMode(parsed.authMode)
+      ? parsed.authMode
+      : resolveDefaultDecisionAuthMode(provider, baseURL);
+
+    const rawShared =
+      typeof parsed.useSharedProviderKey === 'boolean'
+        ? parsed.useSharedProviderKey
+        : typeof parsed.useSharedGeminiKey === 'boolean'
+          ? parsed.useSharedGeminiKey
+          : preset.sharedKeyProvider !== null;
+    const useSharedProviderKey = preset.sharedKeyProvider ? rawShared : false;
+    const useSharedGeminiKey = provider === 'gemini' ? useSharedProviderKey : false;
+
     return {
       enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : defaults.enabled,
-      provider: 'gemini',
-      baseURL:
-        typeof parsed.baseURL === 'string' && parsed.baseURL.trim()
-          ? parsed.baseURL.trim()
-          : defaults.baseURL,
-      model:
-        typeof parsed.model === 'string'
-          ? parsed.model.trim()
-          : defaults.model,
-      useSharedGeminiKey:
-        typeof parsed.useSharedGeminiKey === 'boolean'
-          ? parsed.useSharedGeminiKey
-          : defaults.useSharedGeminiKey,
+      provider,
+      baseURL,
+      model,
+      authMode,
+      useSharedProviderKey,
+      useSharedGeminiKey,
       timeoutMs: isValidTimeoutMs(parsed.timeoutMs) ? parsed.timeoutMs : defaults.timeoutMs,
       minConfidence: isValidMinConfidence(parsed.minConfidence)
         ? parsed.minConfidence
@@ -125,15 +157,27 @@ function readStoredDecisionConfig(dbService: DBService): DecisionModelConfig {
   }
 }
 
-function resolveDecisionKeys(dbService: DBService): {
+function resolveDecisionKeys(
+  dbService: DBService,
+  provider: DecisionProviderType,
+): {
   ownKey: string | undefined;
+  sharedProviderKey: string | undefined;
   sharedGeminiKey: string | undefined;
 } {
+  const preset = getDecisionProviderPreset(provider);
+  const credentialKey = getDecisionCredentialKey(provider);
   const ownKey =
-    dbService.getApiKey(DECISION_CREDENTIAL_KEY, { oauthFallback: false })?.trim() || undefined;
+    dbService.getApiKey(credentialKey, { oauthFallback: false })?.trim() || undefined;
+  const sharedProviderKey = preset.sharedKeyProvider
+    ? dbService.getApiKey(preset.sharedKeyProvider, { oauthFallback: false })?.trim() || undefined
+    : undefined;
   const sharedGeminiKey =
-    dbService.getApiKey('gemini', { oauthFallback: false })?.trim() || undefined;
-  return { ownKey, sharedGeminiKey };
+    provider === 'gemini'
+      ? sharedProviderKey
+      : dbService.getApiKey('gemini', { oauthFallback: false })?.trim() || undefined;
+
+  return { ownKey, sharedProviderKey, sharedGeminiKey };
 }
 
 export function syncDecisionConfigFromDb(
@@ -141,8 +185,12 @@ export function syncDecisionConfigFromDb(
   engine: AgentCoreEngine,
 ): DecisionModelPublicConfig {
   const config = readStoredDecisionConfig(dbService);
-  const { ownKey, sharedGeminiKey } = resolveDecisionKeys(dbService);
-  const effectiveApiKey = config.useSharedGeminiKey ? sharedGeminiKey || ownKey : ownKey;
+  const { ownKey, sharedProviderKey, sharedGeminiKey } = resolveDecisionKeys(
+    dbService,
+    config.provider,
+  );
+  const useShared = Boolean(config.useSharedProviderKey ?? config.useSharedGeminiKey);
+  const effectiveApiKey = useShared ? sharedProviderKey || ownKey : ownKey;
 
   engine.setDecisionModelConfig(
     {
@@ -151,6 +199,7 @@ export function syncDecisionConfigFromDb(
     },
     {
       hasOwnApiKey: Boolean(ownKey),
+      hasSharedProviderKey: Boolean(sharedProviderKey),
       hasSharedGeminiKey: Boolean(sharedGeminiKey),
     },
   );
@@ -202,14 +251,19 @@ export function registerDecisionRoutes(router: Router): void {
         nextEnabled = rawBody.enabled;
       }
 
+      let nextProvider: DecisionProviderType = current.provider;
       if (rawBody.provider !== undefined) {
-        if (rawBody.provider !== 'gemini') {
+        if (!isDecisionProviderType(rawBody.provider)) {
           sendJsonResponse(res, 400, { error: st(locale, 'decision.invalidProvider') });
           return;
         }
+        nextProvider = rawBody.provider;
       }
 
-      let nextBaseURL = current.baseURL;
+      const nextPreset = getDecisionProviderPreset(nextProvider);
+      const providerChanged = nextProvider !== current.provider;
+
+      let nextBaseURL = providerChanged ? nextPreset.defaultBaseURL : current.baseURL;
       if (rawBody.baseURL !== undefined) {
         if (typeof rawBody.baseURL !== 'string') {
           sendJsonResponse(res, 400, { error: st(locale, 'decision.baseUrlString') });
@@ -220,10 +274,14 @@ export function registerDecisionRoutes(router: Router): void {
           sendJsonResponse(res, 400, { error: urlCheck.error });
           return;
         }
-        nextBaseURL = urlCheck.value || DEFAULT_DECISION_BASE_URL;
+        nextBaseURL = urlCheck.value || nextPreset.defaultBaseURL;
+      }
+      if (nextEnabled && !nextBaseURL) {
+        sendJsonResponse(res, 400, { error: st(locale, 'decision.baseUrlRequired') });
+        return;
       }
 
-      let nextModel = current.model;
+      let nextModel = providerChanged ? nextPreset.defaultModel : current.model;
       if (rawBody.model !== undefined) {
         if (typeof rawBody.model !== 'string') {
           sendJsonResponse(res, 400, { error: st(locale, 'decision.modelString') });
@@ -236,16 +294,43 @@ export function registerDecisionRoutes(router: Router): void {
         return;
       }
 
-      let nextUseSharedGeminiKey = current.useSharedGeminiKey;
-      if (rawBody.useSharedGeminiKey !== undefined) {
-        if (typeof rawBody.useSharedGeminiKey !== 'boolean') {
-          sendJsonResponse(res, 400, {
-            error: st(locale, 'decision.useSharedGeminiKeyBoolean'),
-          });
+      let nextAuthMode: DecisionAuthMode = providerChanged
+        ? resolveDefaultDecisionAuthMode(nextProvider, nextBaseURL)
+        : current.authMode ?? resolveDefaultDecisionAuthMode(nextProvider, nextBaseURL);
+      if (rawBody.authMode !== undefined) {
+        if (!isDecisionAuthMode(rawBody.authMode)) {
+          sendJsonResponse(res, 400, { error: st(locale, 'decision.invalidAuthMode') });
           return;
         }
-        nextUseSharedGeminiKey = rawBody.useSharedGeminiKey;
+        nextAuthMode = rawBody.authMode;
       }
+
+      if (rawBody.useSharedGeminiKey !== undefined && typeof rawBody.useSharedGeminiKey !== 'boolean') {
+        sendJsonResponse(res, 400, {
+          error: st(locale, 'decision.useSharedGeminiKeyBoolean'),
+        });
+        return;
+      }
+      if (rawBody.useSharedProviderKey !== undefined && typeof rawBody.useSharedProviderKey !== 'boolean') {
+        sendJsonResponse(res, 400, {
+          error: st(locale, 'decision.useSharedProviderKeyBoolean'),
+        });
+        return;
+      }
+
+      let nextUseSharedProviderKey = providerChanged
+        ? nextPreset.sharedKeyProvider !== null
+        : Boolean(current.useSharedProviderKey ?? current.useSharedGeminiKey);
+      if (typeof rawBody.useSharedProviderKey === 'boolean') {
+        nextUseSharedProviderKey = rawBody.useSharedProviderKey;
+      } else if (typeof rawBody.useSharedGeminiKey === 'boolean') {
+        nextUseSharedProviderKey = rawBody.useSharedGeminiKey;
+      }
+      if (!nextPreset.sharedKeyProvider) {
+        nextUseSharedProviderKey = false;
+      }
+      const nextUseSharedGeminiKey =
+        nextProvider === 'gemini' ? nextUseSharedProviderKey : false;
 
       let nextTimeoutMs = current.timeoutMs;
       if (rawBody.timeoutMs !== undefined) {
@@ -303,21 +388,24 @@ export function registerDecisionRoutes(router: Router): void {
       }
 
       if (typeof rawBody.apiKey === 'string') {
+        const credentialKey = getDecisionCredentialKey(nextProvider);
         if (rawBody.apiKey === '') {
-          ctx.dbService.deleteApiKey(DECISION_CREDENTIAL_KEY);
+          ctx.dbService.deleteApiKey(credentialKey);
         } else if (!isMaskedApiKey(rawBody.apiKey)) {
           const trimmedKey = rawBody.apiKey.trim();
           if (trimmedKey) {
-            ctx.dbService.setApiKey(DECISION_CREDENTIAL_KEY, trimmedKey);
+            ctx.dbService.setApiKey(credentialKey, trimmedKey);
           }
         }
       }
 
       const persisted: DecisionModelConfig = {
         enabled: nextEnabled,
-        provider: 'gemini',
+        provider: nextProvider,
         baseURL: nextBaseURL,
         model: nextModel,
+        authMode: nextAuthMode,
+        useSharedProviderKey: nextUseSharedProviderKey,
         useSharedGeminiKey: nextUseSharedGeminiKey,
         timeoutMs: nextTimeoutMs,
         minConfidence: nextMinConfidence,
@@ -354,6 +442,19 @@ export function registerDecisionRoutes(router: Router): void {
         return;
       }
 
+      const current = readStoredDecisionConfig(ctx.dbService);
+
+      let targetProvider: DecisionProviderType = current.provider;
+      if (rawBody.provider !== undefined) {
+        if (!isDecisionProviderType(rawBody.provider)) {
+          sendJsonResponse(res, 400, { error: st(locale, 'decision.invalidProvider') });
+          return;
+        }
+        targetProvider = rawBody.provider;
+      }
+      const targetPreset = getDecisionProviderPreset(targetProvider);
+      const isSameProvider = targetProvider === current.provider;
+
       let overrideBaseURL: string | undefined;
       if (rawBody.baseURL !== undefined) {
         if (typeof rawBody.baseURL !== 'string') {
@@ -382,21 +483,43 @@ export function registerDecisionRoutes(router: Router): void {
         }
       }
 
+      let overrideAuthMode: DecisionAuthMode | undefined;
+      if (rawBody.authMode !== undefined) {
+        if (!isDecisionAuthMode(rawBody.authMode)) {
+          sendJsonResponse(res, 400, { error: st(locale, 'decision.invalidAuthMode') });
+          return;
+        }
+        overrideAuthMode = rawBody.authMode;
+      }
+
       if (rawBody.apiKey !== undefined && typeof rawBody.apiKey !== 'string') {
         sendJsonResponse(res, 400, { error: st(locale, 'decision.apiKeyString') });
         return;
       }
 
-      const current = readStoredDecisionConfig(ctx.dbService);
-      let effectiveUseSharedGeminiKey = current.useSharedGeminiKey;
-      if (rawBody.useSharedGeminiKey !== undefined) {
-        if (typeof rawBody.useSharedGeminiKey !== 'boolean') {
-          sendJsonResponse(res, 400, {
-            error: st(locale, 'decision.useSharedGeminiKeyBoolean'),
-          });
-          return;
-        }
-        effectiveUseSharedGeminiKey = rawBody.useSharedGeminiKey;
+      if (rawBody.useSharedGeminiKey !== undefined && typeof rawBody.useSharedGeminiKey !== 'boolean') {
+        sendJsonResponse(res, 400, {
+          error: st(locale, 'decision.useSharedGeminiKeyBoolean'),
+        });
+        return;
+      }
+      if (rawBody.useSharedProviderKey !== undefined && typeof rawBody.useSharedProviderKey !== 'boolean') {
+        sendJsonResponse(res, 400, {
+          error: st(locale, 'decision.useSharedProviderKeyBoolean'),
+        });
+        return;
+      }
+
+      let effectiveUseSharedProviderKey = isSameProvider
+        ? Boolean(current.useSharedProviderKey ?? current.useSharedGeminiKey)
+        : targetPreset.sharedKeyProvider !== null;
+      if (typeof rawBody.useSharedProviderKey === 'boolean') {
+        effectiveUseSharedProviderKey = rawBody.useSharedProviderKey;
+      } else if (typeof rawBody.useSharedGeminiKey === 'boolean') {
+        effectiveUseSharedProviderKey = rawBody.useSharedGeminiKey;
+      }
+      if (!targetPreset.sharedKeyProvider) {
+        effectiveUseSharedProviderKey = false;
       }
 
       let overrideTimeoutMs: number | undefined;
@@ -408,44 +531,117 @@ export function registerDecisionRoutes(router: Router): void {
         overrideTimeoutMs = rawBody.timeoutMs;
       }
 
-      const { ownKey, sharedGeminiKey } = resolveDecisionKeys(ctx.dbService);
+      const effectiveBaseURL =
+        overrideBaseURL ?? (isSameProvider ? current.baseURL : targetPreset.defaultBaseURL);
+      if (!effectiveBaseURL) {
+        sendJsonResponse(res, 400, { error: st(locale, 'decision.baseUrlRequired') });
+        return;
+      }
+
+      const effectiveModel =
+        overrideModel ?? (isSameProvider ? current.model : targetPreset.defaultModel);
+      if (!effectiveModel) {
+        sendJsonResponse(res, 400, { error: st(locale, 'decision.modelRequired') });
+        return;
+      }
+
+      const effectiveAuthMode: DecisionAuthMode =
+        overrideAuthMode ??
+        (isSameProvider && !overrideBaseURL
+          ? current.authMode ?? resolveDefaultDecisionAuthMode(targetProvider, effectiveBaseURL)
+          : resolveDefaultDecisionAuthMode(targetProvider, effectiveBaseURL));
+
+      const requiresApiKey = doesDecisionProviderRequireApiKey(
+        targetProvider,
+        effectiveBaseURL,
+        effectiveAuthMode,
+      );
+
+      const { ownKey, sharedProviderKey } = resolveDecisionKeys(ctx.dbService, targetProvider);
       const bodyApiKey =
         typeof rawBody.apiKey === 'string' &&
         rawBody.apiKey.trim() &&
         !isMaskedApiKey(rawBody.apiKey)
           ? rawBody.apiKey.trim()
           : undefined;
-      const storedBaseURL = current.baseURL || DEFAULT_DECISION_BASE_URL;
+
+      const storedBaseURL = isSameProvider ? current.baseURL : targetPreset.defaultBaseURL;
       const normalizedOverrideBaseURL = overrideBaseURL
         ? stripTrailingChars(overrideBaseURL, '/').toLowerCase()
         : undefined;
       const isOverridingBaseURL =
         Boolean(normalizedOverrideBaseURL) &&
-        normalizedOverrideBaseURL !== stripTrailingChars(storedBaseURL, '/').toLowerCase() &&
-        normalizedOverrideBaseURL !==
-          stripTrailingChars(DEFAULT_DECISION_BASE_URL, '/').toLowerCase();
-      if (isOverridingBaseURL && !bodyApiKey) {
+        (!storedBaseURL ||
+          normalizedOverrideBaseURL !== stripTrailingChars(storedBaseURL, '/').toLowerCase()) &&
+        (!targetPreset.defaultBaseURL ||
+          normalizedOverrideBaseURL !==
+            stripTrailingChars(targetPreset.defaultBaseURL, '/').toLowerCase());
+
+      if (isOverridingBaseURL && !bodyApiKey && requiresApiKey) {
         sendJsonResponse(res, 400, {
           error: st(locale, 'decision.apiKeyRequiredForBaseUrlOverride'),
         });
         return;
       }
-      const effectiveApiKey =
-        bodyApiKey ?? (effectiveUseSharedGeminiKey ? sharedGeminiKey || ownKey : ownKey);
 
-      if (!effectiveApiKey) {
+      const effectiveApiKey = isOverridingBaseURL
+        ? bodyApiKey
+        : bodyApiKey ??
+          (effectiveUseSharedProviderKey ? sharedProviderKey || ownKey : ownKey);
+
+      if (requiresApiKey && !effectiveApiKey) {
         sendJsonResponse(res, 400, { error: st(locale, 'decision.missingApiKey') });
         return;
       }
 
       const result = await ctx.engine.testDecisionConnection({
-        apiKey: effectiveApiKey,
-        ...(overrideBaseURL ? { baseURL: overrideBaseURL } : {}),
-        ...(overrideModel ? { model: overrideModel } : {}),
+        provider: targetProvider,
+        authMode: effectiveAuthMode,
+        ...(effectiveApiKey ? { apiKey: effectiveApiKey } : {}),
+        baseURL: effectiveBaseURL,
+        model: effectiveModel,
         ...(overrideTimeoutMs !== undefined ? { timeoutMs: overrideTimeoutMs } : {}),
       });
 
       sendJsonResponse(res, 200, result);
+    } catch (err: unknown) {
+      sendJsonError(res, err, 500, undefined, locale);
+    }
+  });
+
+  // GET /api/decision/stats
+  router.get('/api/decision/stats', ({ res, url, ctx, locale }) => {
+    try {
+      const limitParam = url.searchParams.get('limit');
+      let recentLimit: number | undefined;
+      if (limitParam !== null && limitParam.trim() !== '') {
+        const trimmed = limitParam.trim();
+        if (!/^\d+$/.test(trimmed)) {
+          sendJsonResponse(res, 400, { error: st(locale, 'decision.statsLimitRange') });
+          return;
+        }
+        const parsed = Number(trimmed);
+        if (!Number.isInteger(parsed) || parsed < 1 || parsed > MAX_DECISION_RECENT_EVENTS_LIMIT) {
+          sendJsonResponse(res, 400, { error: st(locale, 'decision.statsLimitRange') });
+          return;
+        }
+        recentLimit = parsed;
+      }
+
+      const snapshot = ctx.engine.getDecisionStats(
+        recentLimit !== undefined ? { recentLimit } : undefined,
+      );
+      sendJsonResponse(res, 200, snapshot);
+    } catch (err: unknown) {
+      sendJsonError(res, err, 500, undefined, locale);
+    }
+  });
+
+  // POST /api/decision/stats/reset
+  router.post('/api/decision/stats/reset', ({ res, ctx, locale }) => {
+    try {
+      ctx.engine.resetDecisionStats();
+      sendJsonResponse(res, 200, ctx.engine.getDecisionStats());
     } catch (err: unknown) {
       sendJsonError(res, err, 500, undefined, locale);
     }

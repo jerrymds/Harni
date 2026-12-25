@@ -131,6 +131,7 @@ export function createApp(config: ServerConfig = {}): AppInstance {
   });
 
   engine.getSwarmBoardService().setPersistenceAdapter(dbService);
+  engine.setDecisionStatsPersistenceAdapter(dbService);
   if (savedSettings['local_only_mode'] === 'true') {
     engine.setLocalOnlyMode(true);
   }

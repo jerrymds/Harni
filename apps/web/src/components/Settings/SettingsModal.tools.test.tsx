@@ -114,7 +114,7 @@ describe('SettingsModal Tools Tab & Workflow Plugin Convergence', () => {
     setupModalMocks();
     render(<SettingsModal />);
 
-    fireEvent.click(screen.getByText('工具 (Tools)'));
+    fireEvent.click(screen.getByRole('button', { name: '工具' }));
 
     expect(screen.getByText('全自動審批模式 (All Approve / Yolo Mode)')).toBeInTheDocument();
     expect(screen.getByText('多子代理人協同 (Hierarchical Subagents)')).toBeInTheDocument();
@@ -130,7 +130,7 @@ describe('SettingsModal Tools Tab & Workflow Plugin Convergence', () => {
     const { setGitCheckpointEnabledSpy, setWorktreeIsolationEnabledSpy } = setupModalMocks();
 
     const { rerender } = render(<SettingsModal />);
-    fireEvent.click(screen.getByText('工具 (Tools)'));
+    fireEvent.click(screen.getByRole('button', { name: '工具' }));
 
     const checkpointToggle = screen.getByRole('button', { name: '切換 自動 Git Checkpoint 快照' });
     const worktreeToggle = screen.getByRole('button', { name: '切換 Git Worktree 隔離開發' });
@@ -161,7 +161,7 @@ describe('SettingsModal Tools Tab & Workflow Plugin Convergence', () => {
     const { setAutoTestCommandSpy } = setupModalMocks();
 
     const { rerender } = render(<SettingsModal />);
-    fireEvent.click(screen.getByText('工具 (Tools)'));
+    fireEvent.click(screen.getByRole('button', { name: '工具' }));
 
     const cmdInput = screen.getByPlaceholderText('例如: pnpm test 或 vitest run --project core') as HTMLInputElement;
     expect(cmdInput).toBeInTheDocument();
@@ -341,7 +341,7 @@ describe('SettingsModal Tools Tab & Workflow Plugin Convergence', () => {
     });
 
     render(<SettingsModal />);
-    fireEvent.click(screen.getByText('工具 (Tools)'));
+    fireEvent.click(screen.getByRole('button', { name: '工具' }));
 
     const strictToggle = screen.getByRole('button', { name: '切換 強制調度模式' });
     const fastInput = screen.getByLabelText('快速層模型 (fast)') as HTMLInputElement;
@@ -433,14 +433,14 @@ describe('SettingsModal Tools Tab & Workflow Plugin Convergence', () => {
     });
 
     render(<SettingsModal />);
-    fireEvent.click(screen.getByText('工具 (Tools)'));
+    fireEvent.click(screen.getByRole('button', { name: '工具' }));
     expect((screen.getByLabelText('快速層模型 (fast)') as HTMLInputElement).value).toBe('cline-fast-model');
     expect((screen.getByLabelText('推理層模型 (reasoning)') as HTMLInputElement).value).toBe('');
 
     // Switch back to Models tab, change provider to OpenAI, then check Tools tab
-    fireEvent.click(screen.getByText('模型 (Models)'));
+    fireEvent.click(screen.getByRole('button', { name: '模型' }));
     fireEvent.click(screen.getByText('OpenAI GPT'));
-    fireEvent.click(screen.getByText('工具 (Tools)'));
+    fireEvent.click(screen.getByRole('button', { name: '工具' }));
 
     expect((screen.getByLabelText('快速層模型 (fast)') as HTMLInputElement).value).toBe('gpt-4o-mini-custom');
     expect((screen.getByLabelText('推理層模型 (reasoning)') as HTMLInputElement).value).toBe('o3-mini-custom');

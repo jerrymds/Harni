@@ -1,20 +1,40 @@
 import {
-  DEFAULT_DECISION_BASE_URL,
   DEFAULT_DECISION_MIN_CONFIDENCE,
-  DEFAULT_DECISION_MODEL,
+  DEFAULT_DECISION_RECENT_EVENTS_LIMIT,
   DEFAULT_DECISION_TIMEOUT_MS,
+  MAX_DECISION_RECENT_EVENTS_LIMIT,
+  buildDecisionStatsSnapshot,
+  createEmptyDecisionStatsAggregate,
+  doesDecisionProviderRequireApiKey,
+  getDecisionProviderPreset,
+  isDecisionAuthMode,
+  isDecisionProviderType,
+  resolveDefaultDecisionAuthMode,
+  type DecisionAuthMode,
+  type DecisionCallEvent,
+  type DecisionCallEventInput,
   type DecisionFeatureFlags,
   type DecisionModelConfig,
   type DecisionModelPublicConfig,
+  type DecisionModelStatsBucket,
+  type DecisionProviderType,
   type DecisionQuestion,
+  type DecisionStatsPersistenceAdapter,
+  type DecisionStatsSnapshot,
   type DecisionTestResult,
   type MemoryItem,
   type SubagentTaskIntent,
 } from '@harni/types';
 import {
+  classifyDecisionError,
+  sanitizeDecisionErrorSummary,
+  sanitizeDecisionText,
+} from './decisionClientHelpers.js';
+import {
   GeminiDecisionClient,
   type IDecisionClient,
 } from './geminiDecisionClient.js';
+import { SystemOneDecisionClient } from './systemOneDecisionClient.js';
 
 export interface SubagentIntentDecision {
   intent: SubagentTaskIntent;
@@ -27,12 +47,18 @@ export interface MemoryRerankOptions {
   minRelevance?: number;
 }
 
-export type DecisionClientFactory = (config: {
-  apiKey: string;
+export interface DecisionClientFactoryConfig {
+  provider: DecisionProviderType;
+  apiKey?: string;
   baseURL?: string;
   model?: string;
   timeoutMs?: number;
-}) => IDecisionClient;
+  authMode?: DecisionAuthMode;
+}
+
+export type DecisionClientFactory = (
+  config: DecisionClientFactoryConfig,
+) => IDecisionClient;
 
 const MAX_INTENT_INPUT_CHARS = 8000;
 const MAX_RERANK_CANDIDATES = 30;
@@ -65,13 +91,40 @@ function isSubagentTaskIntent(value: string): value is SubagentTaskIntent {
   return VALID_SUBAGENT_INTENTS.has(value);
 }
 
-export function createDefaultDecisionModelConfig(): DecisionModelConfig {
+function createDefaultDecisionClient(
+  config: DecisionClientFactoryConfig,
+): IDecisionClient {
+  if (config.provider === 'gemini') {
+    return new GeminiDecisionClient({
+      apiKey: config.apiKey ?? '',
+      baseURL: config.baseURL,
+      model: config.model,
+      timeoutMs: config.timeoutMs,
+    });
+  }
+  return new SystemOneDecisionClient({
+    provider: config.provider,
+    apiKey: config.apiKey,
+    baseURL: config.baseURL,
+    model: config.model,
+    timeoutMs: config.timeoutMs,
+    authMode: config.authMode,
+  });
+}
+
+export function createDefaultDecisionModelConfig(
+  provider: DecisionProviderType = 'gemini',
+): DecisionModelConfig {
+  const preset = getDecisionProviderPreset(provider);
+  const supportsSharedKey = preset.sharedKeyProvider !== null;
   return {
     enabled: false,
-    provider: 'gemini',
-    baseURL: DEFAULT_DECISION_BASE_URL,
-    model: DEFAULT_DECISION_MODEL,
-    useSharedGeminiKey: true,
+    provider,
+    baseURL: preset.defaultBaseURL,
+    model: preset.defaultModel,
+    authMode: preset.defaultAuthMode,
+    useSharedProviderKey: supportsSharedKey,
+    useSharedGeminiKey: provider === 'gemini',
     timeoutMs: DEFAULT_DECISION_TIMEOUT_MS,
     minConfidence: DEFAULT_DECISION_MIN_CONFIDENCE,
     features: {
@@ -84,9 +137,20 @@ export function createDefaultDecisionModelConfig(): DecisionModelConfig {
 function normalizeDecisionModelConfig(
   input?: Partial<DecisionModelConfig>,
 ): DecisionModelConfig {
-  const defaults = createDefaultDecisionModelConfig();
-  const baseURL = input?.baseURL?.trim() || defaults.baseURL;
-  const model = input?.model?.trim() || defaults.model;
+  const provider: DecisionProviderType = isDecisionProviderType(input?.provider)
+    ? input.provider
+    : 'gemini';
+  const preset = getDecisionProviderPreset(provider);
+  const defaults = createDefaultDecisionModelConfig(provider);
+
+  const baseURL =
+    input?.baseURL !== undefined
+      ? input.baseURL.trim() || preset.defaultBaseURL
+      : preset.defaultBaseURL;
+  const model = input?.model?.trim() || preset.defaultModel;
+  const authMode: DecisionAuthMode = isDecisionAuthMode(input?.authMode)
+    ? input.authMode
+    : resolveDefaultDecisionAuthMode(provider, baseURL);
   const apiKey = input?.apiKey?.trim() || undefined;
   const timeoutMs =
     typeof input?.timeoutMs === 'number' &&
@@ -100,12 +164,23 @@ function normalizeDecisionModelConfig(
       ? Math.max(0, Math.min(1, input.minConfidence))
       : defaults.minConfidence;
 
+  const rawShared =
+    input?.useSharedProviderKey !== undefined
+      ? Boolean(input.useSharedProviderKey)
+      : input?.useSharedGeminiKey !== undefined
+        ? Boolean(input.useSharedGeminiKey)
+        : preset.sharedKeyProvider !== null;
+  const useSharedProviderKey = preset.sharedKeyProvider ? rawShared : false;
+  const useSharedGeminiKey = provider === 'gemini' ? useSharedProviderKey : false;
+
   return {
     enabled: Boolean(input?.enabled),
-    provider: 'gemini',
+    provider,
     baseURL,
     model,
-    useSharedGeminiKey: input?.useSharedGeminiKey ?? defaults.useSharedGeminiKey,
+    authMode,
+    useSharedProviderKey,
+    useSharedGeminiKey,
     ...(apiKey ? { apiKey } : {}),
     timeoutMs,
     minConfidence,
@@ -122,6 +197,11 @@ export class DecisionService {
   private config: DecisionModelConfig;
   private blockedByLocalOnly: boolean;
   private readonly clientFactory: DecisionClientFactory;
+  private statsPersistenceAdapter?: DecisionStatsPersistenceAdapter;
+  private readonly maxRecentEvents = DEFAULT_DECISION_RECENT_EVENTS_LIMIT;
+  private inMemoryBuckets = new Map<string, DecisionModelStatsBucket>();
+  private inMemoryEvents: DecisionCallEvent[] = [];
+  private inMemoryNextEventId = 1;
 
   constructor(
     config?: Partial<DecisionModelConfig>,
@@ -130,8 +210,153 @@ export class DecisionService {
   ) {
     this.config = normalizeDecisionModelConfig(config);
     this.blockedByLocalOnly = Boolean(blockedByLocalOnly);
-    this.clientFactory =
-      clientFactory ?? ((clientCfg) => new GeminiDecisionClient(clientCfg));
+    this.clientFactory = clientFactory ?? createDefaultDecisionClient;
+  }
+
+  public setStatsPersistenceAdapter(adapter?: DecisionStatsPersistenceAdapter): void {
+    this.statsPersistenceAdapter = adapter;
+  }
+
+  private recordInMemory(event: DecisionCallEventInput): void {
+    const timestamp = event.timestamp ?? Date.now();
+    const latencyMs = Math.max(0, Math.round(event.latencyMs));
+    const bucketKey = `${event.feature}:${event.provider}:${event.model}`;
+    let bucket = this.inMemoryBuckets.get(bucketKey);
+    if (!bucket) {
+      bucket = {
+        ...createEmptyDecisionStatsAggregate(),
+        feature: event.feature,
+        provider: event.provider,
+        model: event.model,
+      };
+      this.inMemoryBuckets.set(bucketKey, bucket);
+    }
+
+    if (event.outcome === 'success') {
+      bucket.successCount += 1;
+      if (bucket.lastSuccessAt === undefined || timestamp > bucket.lastSuccessAt) {
+        bucket.lastSuccessAt = timestamp;
+      }
+    } else if (event.outcome === 'fallback') {
+      bucket.fallbackCount += 1;
+      if (bucket.lastFallbackAt === undefined || timestamp > bucket.lastFallbackAt) {
+        bucket.lastFallbackAt = timestamp;
+      }
+    } else {
+      bucket.failureCount += 1;
+      if (bucket.lastFailureAt === undefined || timestamp >= bucket.lastFailureAt) {
+        bucket.lastFailureAt = timestamp;
+        bucket.lastErrorType = event.errorType;
+        bucket.lastErrorMessage = event.errorMessage;
+      }
+    }
+    bucket.totalLatencyMs += latencyMs;
+    if (bucket.lastEventAt === undefined || timestamp > bucket.lastEventAt) {
+      bucket.lastEventAt = timestamp;
+    }
+
+    const recorded: DecisionCallEvent = {
+      id: this.inMemoryNextEventId++,
+      feature: event.feature,
+      provider: event.provider,
+      model: event.model,
+      outcome: event.outcome,
+      latencyMs,
+      ...(event.confidence !== undefined ? { confidence: event.confidence } : {}),
+      ...(event.errorType !== undefined ? { errorType: event.errorType } : {}),
+      ...(event.errorMessage !== undefined ? { errorMessage: event.errorMessage } : {}),
+      ...(event.detail !== undefined ? { detail: event.detail } : {}),
+      timestamp,
+    };
+
+    this.inMemoryEvents.unshift(recorded);
+    if (this.inMemoryEvents.length > this.maxRecentEvents) {
+      this.inMemoryEvents.length = this.maxRecentEvents;
+    }
+  }
+
+  public recordCallEvent(event: DecisionCallEventInput): void {
+    const timestamp =
+      typeof event.timestamp === 'number' && Number.isFinite(event.timestamp)
+        ? Math.round(event.timestamp)
+        : Date.now();
+    const latencyMs =
+      typeof event.latencyMs === 'number' && Number.isFinite(event.latencyMs)
+        ? Math.max(0, Math.round(event.latencyMs))
+        : 0;
+    const confidence =
+      typeof event.confidence === 'number' && Number.isFinite(event.confidence)
+        ? Math.max(0, Math.min(1, event.confidence))
+        : undefined;
+    const model = event.model?.trim() || 'unknown';
+    const errorMessage =
+      typeof event.errorMessage === 'string' && event.errorMessage.trim()
+        ? sanitizeDecisionText(event.errorMessage)
+        : undefined;
+    const detail =
+      typeof event.detail === 'string' && event.detail.trim()
+        ? sanitizeDecisionText(event.detail)
+        : undefined;
+
+    const sanitized: DecisionCallEventInput = {
+      feature: event.feature,
+      provider: event.provider,
+      model,
+      outcome: event.outcome,
+      latencyMs,
+      ...(confidence !== undefined ? { confidence } : {}),
+      ...(event.errorType !== undefined ? { errorType: event.errorType } : {}),
+      ...(errorMessage !== undefined ? { errorMessage } : {}),
+      ...(detail !== undefined ? { detail } : {}),
+      timestamp,
+    };
+
+    if (this.statsPersistenceAdapter) {
+      try {
+        this.statsPersistenceAdapter.recordDecisionCall(sanitized, this.maxRecentEvents);
+        return;
+      } catch (err) {
+        console.warn('[DecisionService] Failed to persist decision call stats:', err);
+      }
+    }
+
+    this.recordInMemory(sanitized);
+  }
+
+  public getStats(options?: { recentLimit?: number }): DecisionStatsSnapshot {
+    const rawLimit = options?.recentLimit;
+    const limit =
+      typeof rawLimit === 'number' && Number.isFinite(rawLimit)
+        ? Math.max(1, Math.min(MAX_DECISION_RECENT_EVENTS_LIMIT, Math.floor(rawLimit)))
+        : this.maxRecentEvents;
+
+    if (this.statsPersistenceAdapter) {
+      try {
+        return this.statsPersistenceAdapter.getDecisionStats({ recentLimit: limit });
+      } catch (err) {
+        console.warn('[DecisionService] Failed to read persisted decision call stats:', err);
+      }
+    }
+
+    return buildDecisionStatsSnapshot(
+      Array.from(this.inMemoryBuckets.values()).map((b) => ({ ...b })),
+      this.inMemoryEvents.slice(0, limit),
+      limit,
+    );
+  }
+
+  public resetStats(): void {
+    this.inMemoryBuckets.clear();
+    this.inMemoryEvents = [];
+    this.inMemoryNextEventId = 1;
+
+    if (this.statsPersistenceAdapter) {
+      try {
+        this.statsPersistenceAdapter.resetDecisionStats();
+      } catch (err) {
+        console.warn('[DecisionService] Failed to reset persisted decision call stats:', err);
+      }
+    }
   }
 
   public updateConfig(
@@ -143,13 +368,21 @@ export class DecisionService {
   }
 
   public isAvailable(): boolean {
-    return (
-      this.config.enabled &&
-      !this.blockedByLocalOnly &&
-      Boolean(this.config.apiKey?.trim()) &&
-      Boolean(this.config.model.trim()) &&
-      Boolean(this.config.baseURL.trim())
+    if (!this.config.enabled || this.blockedByLocalOnly) {
+      return false;
+    }
+    if (!this.config.model.trim() || !this.config.baseURL.trim()) {
+      return false;
+    }
+    const requiresApiKey = doesDecisionProviderRequireApiKey(
+      this.config.provider,
+      this.config.baseURL,
+      this.config.authMode,
     );
+    if (requiresApiKey && !this.config.apiKey?.trim()) {
+      return false;
+    }
+    return true;
   }
 
   public isFeatureEnabled(feature: keyof DecisionFeatureFlags): boolean {
@@ -158,16 +391,48 @@ export class DecisionService {
 
   public getPublicConfig(meta: {
     hasOwnApiKey: boolean;
-    hasSharedGeminiKey: boolean;
+    hasSharedGeminiKey?: boolean;
+    hasSharedProviderKey?: boolean;
   }): DecisionModelPublicConfig {
+    const preset = getDecisionProviderPreset(this.config.provider);
+    const authMode =
+      this.config.authMode ??
+      resolveDefaultDecisionAuthMode(this.config.provider, this.config.baseURL);
+    const requiresApiKey = doesDecisionProviderRequireApiKey(
+      this.config.provider,
+      this.config.baseURL,
+      authMode,
+    );
+    const sharedKeyProvider = preset.sharedKeyProvider;
+    const useSharedProviderKey = sharedKeyProvider
+      ? Boolean(this.config.useSharedProviderKey ?? this.config.useSharedGeminiKey)
+      : false;
+    const useSharedGeminiKey =
+      this.config.provider === 'gemini' ? useSharedProviderKey : false;
+    const hasSharedProviderKey = sharedKeyProvider
+      ? Boolean(
+          meta.hasSharedProviderKey ??
+            (this.config.provider === 'gemini' ? meta.hasSharedGeminiKey : false),
+        )
+      : false;
+    const hasSharedGeminiKey =
+      this.config.provider === 'gemini'
+        ? Boolean(meta.hasSharedGeminiKey ?? hasSharedProviderKey)
+        : Boolean(meta.hasSharedGeminiKey ?? false);
+
     return {
       enabled: this.config.enabled,
       provider: this.config.provider,
       baseURL: this.config.baseURL,
       model: this.config.model,
-      useSharedGeminiKey: this.config.useSharedGeminiKey,
+      authMode,
+      useSharedProviderKey,
+      useSharedGeminiKey,
+      sharedKeyProvider,
       hasOwnApiKey: meta.hasOwnApiKey,
-      hasSharedGeminiKey: meta.hasSharedGeminiKey,
+      hasSharedProviderKey,
+      hasSharedGeminiKey,
+      requiresApiKey,
       effectiveAvailable: this.isAvailable(),
       blockedByLocalOnly: this.blockedByLocalOnly,
       timeoutMs: this.config.timeoutMs,
@@ -177,16 +442,42 @@ export class DecisionService {
   }
 
   private createClient(override?: {
+    provider?: DecisionProviderType;
+    authMode?: DecisionAuthMode;
     apiKey?: string;
     baseURL?: string;
     model?: string;
     timeoutMs?: number;
   }): IDecisionClient {
+    const provider = override?.provider ?? this.config.provider;
+    const preset = getDecisionProviderPreset(provider);
+    const isSameProvider = provider === this.config.provider;
+    const baseURL = (
+      override?.baseURL ?? (isSameProvider ? this.config.baseURL : preset.defaultBaseURL)
+    ).trim();
+    const model = (
+      override?.model ?? (isSameProvider ? this.config.model : preset.defaultModel)
+    ).trim();
+    const authMode =
+      override?.authMode ??
+      (isSameProvider
+        ? this.config.authMode ?? resolveDefaultDecisionAuthMode(provider, baseURL)
+        : resolveDefaultDecisionAuthMode(provider, baseURL));
+    const apiKey = (
+      override?.apiKey !== undefined
+        ? override.apiKey
+        : isSameProvider
+          ? this.config.apiKey ?? ''
+          : ''
+    ).trim();
+
     return this.clientFactory({
-      apiKey: (override?.apiKey ?? this.config.apiKey ?? '').trim(),
-      baseURL: (override?.baseURL ?? this.config.baseURL).trim(),
-      model: (override?.model ?? this.config.model).trim(),
+      provider,
+      ...(apiKey ? { apiKey } : {}),
+      baseURL,
+      model,
       timeoutMs: override?.timeoutMs ?? this.config.timeoutMs,
+      authMode,
     });
   }
 
@@ -217,6 +508,9 @@ export class DecisionService {
         ? rawInput.slice(0, MAX_INTENT_INPUT_CHARS)
         : rawInput;
 
+    const provider = this.config.provider;
+    const model = this.config.model;
+    const startTime = Date.now();
     try {
       const client = this.createClient();
       const response = await client.decide(
@@ -236,21 +530,67 @@ export class DecisionService {
 
       const answer = response.answers.intent;
       if (!answer || answer.type !== 'choice') {
+        this.recordCallEvent({
+          feature: 'subagentIntent',
+          provider,
+          model,
+          outcome: 'failure',
+          latencyMs: response.latencyMs,
+          errorType: 'invalid_response',
+          errorMessage: 'Missing or invalid choice answer for intent.',
+        });
         return null;
       }
       if (!isSubagentTaskIntent(answer.choice)) {
+        this.recordCallEvent({
+          feature: 'subagentIntent',
+          provider,
+          model,
+          outcome: 'failure',
+          latencyMs: response.latencyMs,
+          errorType: 'invalid_response',
+          errorMessage: `Unrecognized subagent intent "${answer.choice}".`,
+        });
         return null;
       }
       if (answer.confidence < this.config.minConfidence) {
+        this.recordCallEvent({
+          feature: 'subagentIntent',
+          provider,
+          model,
+          outcome: 'fallback',
+          latencyMs: response.latencyMs,
+          confidence: answer.confidence,
+          detail: `intent=${answer.choice} (${answer.confidence.toFixed(2)} < ${this.config.minConfidence.toFixed(2)})`,
+        });
         return null;
       }
+
+      this.recordCallEvent({
+        feature: 'subagentIntent',
+        provider,
+        model,
+        outcome: 'success',
+        latencyMs: response.latencyMs,
+        confidence: answer.confidence,
+        detail: `intent=${answer.choice}`,
+      });
 
       return {
         intent: answer.choice,
         confidence: answer.confidence,
         latencyMs: response.latencyMs,
       };
-    } catch {
+    } catch (err: unknown) {
+      this.recordCallEvent({
+        feature: 'subagentIntent',
+        provider,
+        model,
+        outcome: 'failure',
+        latencyMs: Math.max(0, Date.now() - startTime),
+        errorType: classifyDecisionError(err, signal),
+        errorMessage: sanitizeDecisionErrorSummary(err),
+      });
       return null;
     }
   }
@@ -316,6 +656,9 @@ export class DecisionService {
       `Candidate Memories:\n${candidateLines.join('\n\n')}`,
     ].join('\n\n');
 
+    const provider = this.config.provider;
+    const model = this.config.model;
+    const startTime = Date.now();
     try {
       const client = this.createClient();
       const response = await client.decide({ input, questions }, signal);
@@ -341,6 +684,15 @@ export class DecisionService {
       }
 
       if (validAnswerCount === 0) {
+        this.recordCallEvent({
+          feature: 'memoryRerank',
+          provider,
+          model,
+          outcome: 'failure',
+          latencyMs: response.latencyMs,
+          errorType: 'invalid_response',
+          errorMessage: 'No valid noul relevance answers returned for memory reranking.',
+        });
         return null;
       }
 
@@ -351,14 +703,34 @@ export class DecisionService {
         return a.index - b.index;
       });
 
-      return scored.slice(0, topK).map((entry) => entry.item);
-    } catch {
+      const result = scored.slice(0, topK).map((entry) => entry.item);
+      this.recordCallEvent({
+        feature: 'memoryRerank',
+        provider,
+        model,
+        outcome: 'success',
+        latencyMs: response.latencyMs,
+        detail: `kept ${result.length}/${cappedCandidates.length} candidates`,
+      });
+      return result;
+    } catch (err: unknown) {
+      this.recordCallEvent({
+        feature: 'memoryRerank',
+        provider,
+        model,
+        outcome: 'failure',
+        latencyMs: Math.max(0, Date.now() - startTime),
+        errorType: classifyDecisionError(err, signal),
+        errorMessage: sanitizeDecisionErrorSummary(err),
+      });
       return null;
     }
   }
 
   public async testConnection(
     override?: {
+      provider?: DecisionProviderType;
+      authMode?: DecisionAuthMode;
       apiKey?: string;
       baseURL?: string;
       model?: string;
@@ -366,44 +738,107 @@ export class DecisionService {
     },
     signal?: AbortSignal,
   ): Promise<DecisionTestResult> {
-    const apiKey = (override?.apiKey ?? this.config.apiKey ?? '').trim();
-    const baseURL = (override?.baseURL ?? this.config.baseURL).trim();
-    const model = (override?.model ?? this.config.model).trim();
+    const provider = override?.provider ?? this.config.provider;
+    const preset = getDecisionProviderPreset(provider);
+    const isSameProvider = provider === this.config.provider;
+    const apiKey = (
+      override?.apiKey !== undefined
+        ? override.apiKey
+        : isSameProvider
+          ? this.config.apiKey ?? ''
+          : ''
+    ).trim();
+    const baseURL = (
+      override?.baseURL !== undefined
+        ? override.baseURL
+        : isSameProvider
+          ? this.config.baseURL
+          : preset.defaultBaseURL
+    ).trim();
+    const model = (
+      override?.model !== undefined
+        ? override.model
+        : isSameProvider
+          ? this.config.model
+          : preset.defaultModel
+    ).trim();
+    const authMode =
+      override?.authMode ??
+      (isSameProvider && override?.baseURL === undefined
+        ? this.config.authMode ?? resolveDefaultDecisionAuthMode(provider, baseURL)
+        : resolveDefaultDecisionAuthMode(provider, baseURL));
     const timeoutMs =
       typeof override?.timeoutMs === 'number' &&
       Number.isFinite(override.timeoutMs) &&
       override.timeoutMs > 0
         ? Math.round(override.timeoutMs)
         : this.config.timeoutMs;
+    const requiresApiKey = doesDecisionProviderRequireApiKey(
+      provider,
+      baseURL,
+      authMode,
+    );
 
-    if (!apiKey) {
+    if (requiresApiKey && !apiKey) {
+      const errorMessage = 'Decision model API key is missing.';
+      this.recordCallEvent({
+        feature: 'connectionTest',
+        provider,
+        model: model || preset.defaultModel || 'unknown',
+        outcome: 'failure',
+        latencyMs: 0,
+        errorType: 'config_error',
+        errorMessage,
+      });
       return {
         ok: false,
         model,
         latencyMs: 0,
-        error: 'Decision model API key is missing.',
+        error: errorMessage,
       };
     }
     if (!baseURL) {
+      const errorMessage = 'Decision model base URL is missing.';
+      this.recordCallEvent({
+        feature: 'connectionTest',
+        provider,
+        model: model || preset.defaultModel || 'unknown',
+        outcome: 'failure',
+        latencyMs: 0,
+        errorType: 'config_error',
+        errorMessage,
+      });
       return {
         ok: false,
         model,
         latencyMs: 0,
-        error: 'Decision model base URL is missing.',
+        error: errorMessage,
       };
     }
     if (!model) {
+      const errorMessage = 'Decision model name is missing.';
+      this.recordCallEvent({
+        feature: 'connectionTest',
+        provider,
+        model: preset.defaultModel || 'unknown',
+        outcome: 'failure',
+        latencyMs: 0,
+        errorType: 'config_error',
+        errorMessage,
+      });
       return {
         ok: false,
         model,
         latencyMs: 0,
-        error: 'Decision model name is missing.',
+        error: errorMessage,
       };
     }
 
     const startTime = Date.now();
     try {
       const client = this.createClient({
+        provider,
+        authMode,
         apiKey,
         baseURL,
         model,
@@ -424,13 +859,33 @@ export class DecisionService {
       );
 
       if (response.answers.probe?.type !== 'noul') {
+        const errorMessage = 'Decision model returned an unexpected probe answer.';
+        this.recordCallEvent({
+          feature: 'connectionTest',
+          provider,
+          model,
+          outcome: 'failure',
+          latencyMs: response.latencyMs,
+          errorType: 'invalid_response',
+          errorMessage,
+        });
         return {
           ok: false,
           model,
           latencyMs: response.latencyMs,
-          error: 'Decision model returned an unexpected probe answer.',
+          error: errorMessage,
         };
       }
+
+      this.recordCallEvent({
+        feature: 'connectionTest',
+        provider,
+        model,
+        outcome: 'success',
+        latencyMs: response.latencyMs,
+        confidence: response.answers.probe.confidence,
+        detail: 'probe ok',
+      });
 
       return {
         ok: true,
@@ -438,6 +893,16 @@ export class DecisionService {
         latencyMs: response.latencyMs,
       };
     } catch (err: unknown) {
+      const errorMessage = sanitizeDecisionErrorSummary(err);
+      this.recordCallEvent({
+        feature: 'connectionTest',
+        provider,
+        model,
+        outcome: 'failure',
+        latencyMs: Math.max(0, Date.now() - startTime),
+        errorType: classifyDecisionError(err, signal),
+        errorMessage,
+      });
       return {
         ok: false,
         model,
