@@ -64,10 +64,28 @@ function escapeCmdCommand(command: string): string {
 }
 
 function escapeCmdArg(arg: string): string {
-  let s = String(arg)
-    .replace(/(\\*)"/g, '$1$1\\"')
-    .replace(/(\\*)$/, '$1$1');
-  s = `"${s}"`;
+  const input = String(arg);
+  let out = '';
+  let backslashes = 0;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i]!;
+    if (ch === '\\') {
+      backslashes += 1;
+    } else if (ch === '"') {
+      out += '\\'.repeat(backslashes * 2 + 1) + '"';
+      backslashes = 0;
+    } else {
+      if (backslashes > 0) {
+        out += '\\'.repeat(backslashes);
+        backslashes = 0;
+      }
+      out += ch;
+    }
+  }
+  if (backslashes > 0) {
+    out += '\\'.repeat(backslashes * 2);
+  }
+  let s = `"${out}"`;
   const meta = /[()%!^"<>&|]/g;
   s = s.replace(meta, '^$&');
   s = s.replace(meta, '^$&');
@@ -118,8 +136,11 @@ export function buildWindowsMcpSpawnSpec(
       args.length > 0
         ? `"${escapedCmd} ${args.map(escapeCmdArg).join(' ')}"`
         : `"${escapedCmd}"`;
-    const comSpec = env?.ComSpec || env?.COMSPEC || 'cmd.exe';
-    assertNoControlChars(comSpec, 'ComSpec');
+    const rawComSpec = env?.ComSpec || env?.COMSPEC || 'cmd.exe';
+    assertNoControlChars(rawComSpec, 'ComSpec');
+    const comSpec = /^(?:[A-Za-z]:\\[^<>:"|?*\r\n\0]+\\)?cmd\.exe$/i.test(rawComSpec)
+      ? rawComSpec
+      : 'cmd.exe';
     return {
       command: comSpec,
       args: ['/d', '/s', '/c', cmdLine],

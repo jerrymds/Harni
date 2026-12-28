@@ -75,14 +75,26 @@ export function sendJsonError(
     typeof errRecord?.statusCode === 'number' ? errRecord.statusCode : defaultStatusCode;
   const errorCode =
     typeof errRecord?.code === 'string' ? errRecord.code : undefined;
+  const isServerError = statusCode >= 500;
+  if (isServerError) {
+    console.error('[HTTP Error]', err);
+  }
+  const safeInternalMessage = locale ? st(locale, 'http.internalServerError') : 'Internal Server Error';
   const errorMsg =
     err instanceof PayloadTooLargeError && locale
       ? st(locale, 'http.payloadTooLarge')
       : err instanceof UnsupportedMediaTypeError && locale
         ? st(locale, 'http.unsupportedMediaType')
-        : err instanceof Error
-          ? err.message
-          : String(err);
+        : isServerError
+          ? safeInternalMessage
+          : err instanceof Error
+            ? err.message
+            : String(err);
+
+  const safeExtraPayload =
+    extraPayload && isServerError && 'message' in extraPayload
+      ? { ...extraPayload, message: safeInternalMessage }
+      : extraPayload;
 
   if (statusCode === 413) {
     res.setHeader('Connection', 'close');
@@ -93,7 +105,7 @@ export function sendJsonError(
     JSON.stringify({
       error: errorMsg,
       ...(errorCode ? { code: errorCode } : {}),
-      ...(extraPayload || {}),
+      ...(safeExtraPayload || {}),
     }),
   );
 

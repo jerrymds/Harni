@@ -951,7 +951,7 @@ describe('Decision Model Architecture (Stage A)', () => {
       const seenHeaders: Array<Record<string, string>> = [];
       const redirectGetFetch = vi.fn<DecisionFetchFn>(async (url, init) => {
         seenHeaders.push({ ...(init?.headers as Record<string, string>) });
-        if (String(url).startsWith('https://source.example')) {
+        if (new URL(String(url)).origin === 'https://source.example') {
           return new Response(null, {
             status: 302,
             headers: { location: 'https://target.example/done' },

@@ -157,10 +157,11 @@ async function startMockOAuthMcpServer(): Promise<MockOAuthServerState> {
           return;
         }
         if (state.lastCodeChallenge) {
-          const computed = crypto
-            .createHash('sha256')
-            .update(params.code_verifier || '')
-            .digest('base64url');
+          const digest = await crypto.subtle.digest(
+            'SHA-256',
+            new TextEncoder().encode(params.code_verifier || ''),
+          );
+          const computed = Buffer.from(digest).toString('base64url');
           if (computed !== state.lastCodeChallenge) {
             res.writeHead(400, { 'Content-Type': 'application/json' });
             res.end(
@@ -293,10 +294,11 @@ describe('McpOAuthService', () => {
     const tokenReq = mockServer.tokenCalls[0]!;
     expect(tokenReq.grant_type).toBe('authorization_code');
     expect(tokenReq.code_verifier).toBeTruthy();
-    const expectedChallenge = crypto
-      .createHash('sha256')
-      .update(tokenReq.code_verifier!)
-      .digest('base64url');
+    const digest = await crypto.subtle.digest(
+      'SHA-256',
+      new TextEncoder().encode(tokenReq.code_verifier!),
+    );
+    const expectedChallenge = Buffer.from(digest).toString('base64url');
     expect(expectedChallenge).toBe(codeChallenge);
 
     // Verify encrypted storage in SQLite credentials table

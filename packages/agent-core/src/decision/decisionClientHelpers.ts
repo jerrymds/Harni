@@ -553,14 +553,22 @@ export function classifyDecisionError(
     if (status >= 500 && status <= 599) return 'http_5xx';
   }
 
-  if (/Unsafe .* endpoint|Invalid .* endpoint URL|redirect/i.test(msg)) {
+  const lowerMsg = msg.toLowerCase();
+  if (
+    (lowerMsg.includes('unsafe ') && lowerMsg.includes(' endpoint')) ||
+    (lowerMsg.includes('invalid ') && lowerMsg.includes(' endpoint url')) ||
+    lowerMsg.includes('redirect')
+  ) {
     return 'unsafe_endpoint';
   }
 
   if (
-    /Failed to parse|Invalid .* API response|Invalid .* API answer|contained no answers|max size limit|unexpected probe answer/i.test(
-      msg,
-    )
+    lowerMsg.includes('failed to parse') ||
+    (lowerMsg.includes('invalid ') && lowerMsg.includes(' api response')) ||
+    (lowerMsg.includes('invalid ') && lowerMsg.includes(' api answer')) ||
+    lowerMsg.includes('contained no answers') ||
+    lowerMsg.includes('max size limit') ||
+    lowerMsg.includes('unexpected probe answer')
   ) {
     return 'invalid_response';
   }

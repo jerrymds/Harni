@@ -399,12 +399,35 @@ export class AntigravityProvider extends BaseLLMProvider {
     }
 
     const activeTools: string[] = [];
-    const pattern = /\[ACP Tool\s+([a-zA-Z0-9_-]+):([^\]]+)\]/g;
-    let match: RegExpExecArray | null;
+    const marker = '[ACP Tool';
+    const statusPattern = /^[a-zA-Z0-9_-]+$/;
+    let cursor = 0;
 
-    while ((match = pattern.exec(thinking)) !== null) {
-      const status = match[1].trim().toLowerCase();
-      const title = match[2].trim();
+    while (cursor < thinking.length) {
+      const startIdx = thinking.indexOf(marker, cursor);
+      if (startIdx === -1) break;
+      const closeIdx = thinking.indexOf(']', startIdx + marker.length);
+      if (closeIdx === -1) break;
+      cursor = closeIdx + 1;
+
+      const body = thinking.slice(startIdx + marker.length, closeIdx);
+      if (!body || !/\s/.test(body[0]!)) {
+        continue;
+      }
+      const trimmedBody = body.trimStart();
+      const colonIdx = trimmedBody.indexOf(':');
+      if (colonIdx <= 0) {
+        continue;
+      }
+      const rawStatus = trimmedBody.slice(0, colonIdx);
+      if (!statusPattern.test(rawStatus)) {
+        continue;
+      }
+      const status = rawStatus.toLowerCase();
+      const title = trimmedBody.slice(colonIdx + 1).trim();
+      if (!title) {
+        continue;
+      }
 
       if (status === 'in_progress' || status === 'pending' || status === 'running') {
         if (!activeTools.includes(title)) {

@@ -5,7 +5,7 @@ import { createApp } from '../src/server.js';
 import type { HookTestResponse, UserHooksStatusResponse } from '@harni/types';
 
 function nodeScript(code: string): string {
-  const escaped = code.replace(/"/g, '\\"');
+  const escaped = code.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
   return `"${process.execPath}" -e "${escaped}"`;
 }
 

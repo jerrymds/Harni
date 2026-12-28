@@ -128,7 +128,7 @@ describe('MCP Client & Server Manager', () => {
     expect(cmdSpec.args.slice(0, 3)).toEqual(['/d', '/s', '/c']);
     expect(cmdSpec.args[3]).toContain('^^&');
     expect(cmdSpec.args[3]).toContain('^^|');
-    expect(cmdSpec.args[3]).toContain('^^^%'.replace('\\', ''));
+    expect(cmdSpec.args[3]).toContain('^^^%');
 
     const posixSpec = buildWindowsMcpSpawnSpec('npx', ['-y', 'pkg'], {}, { platform: 'linux' });
     expect(posixSpec).toEqual({ command: 'npx', args: ['-y', 'pkg'], windowsVerbatimArguments: false });

@@ -650,7 +650,7 @@ describe('Headless CLI Runner', () => {
 
   it('emits hook:executed in jsonl and blocks UserPromptSubmit / PreToolUse hooks', async () => {
     const nodeCmd = (code: string) =>
-      `"${process.execPath}" -e "${code.replace(/"/g, '\\"')}"`;
+      `"${process.execPath}" -e "${code.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 
     const status = runHooksStatus(tempDir, {
       enabled: true,
@@ -742,7 +742,7 @@ describe('Headless CLI Runner', () => {
 
     // Verify interactive TTY --yes prompts on PreToolUse decision: "ask"
     const nodeCmd = (code: string) =>
-      `"${process.execPath}" -e "${code.replace(/"/g, '\\"')}"`;
+      `"${process.execPath}" -e "${code.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
     const askHookFile = path.join(tempDir, 'ask-hooks.json');
     await fs.writeFile(
       askHookFile,

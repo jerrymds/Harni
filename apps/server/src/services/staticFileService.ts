@@ -69,9 +69,13 @@ export class StaticFileService {
   private isRealPathWithinRoot(candidatePath: string, visited = new Set<string>(), depth = 0): boolean {
     if (depth > 40) return false;
     const realRoot = this.getRealRoot();
+    const realRootWithSep = realRoot.endsWith(path.sep) ? realRoot : realRoot + path.sep;
     let cursor = path.resolve(candidatePath);
 
     while (true) {
+      if (cursor !== realRoot && !cursor.startsWith(realRootWithSep)) {
+        return false;
+      }
       let lstat: fs.Stats;
       try {
         lstat = fs.lstatSync(cursor);
@@ -99,8 +103,11 @@ export class StaticFileService {
           if (code !== 'ENOENT') return false;
           try {
             const rawLinkTarget = fs.readlinkSync(cursor);
-            const parentDir = path.dirname(cursor);
-            const realParent = fs.existsSync(parentDir) ? fs.realpathSync(parentDir) : parentDir;
+            const safeParent = path.resolve(path.dirname(cursor));
+            if (safeParent !== realRoot && !safeParent.startsWith(realRootWithSep)) {
+              return false;
+            }
+            const realParent = fs.existsSync(safeParent) ? fs.realpathSync(safeParent) : safeParent;
             const resolvedTarget = path.resolve(realParent, rawLinkTarget);
             if (!isWithinRoot(resolvedTarget, realRoot)) {
               return false;
@@ -217,7 +224,10 @@ export class StaticFileService {
 
     const rootWithSep = this.root.endsWith(path.sep) ? this.root : this.root + path.sep;
     let filePath = path.resolve(resolved);
-    if (filePath !== this.root && !filePath.startsWith(rootWithSep)) {
+    if (filePath === this.root) {
+      filePath = path.resolve(this.root, 'index.html');
+    }
+    if (!filePath.startsWith(rootWithSep)) {
       sendJson(res, 403, { error: 'Forbidden' });
       return true;
     }

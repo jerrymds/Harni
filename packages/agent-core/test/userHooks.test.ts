@@ -22,7 +22,7 @@ import {
 } from '../src/index.js';
 
 function nodeScript(code: string): string {
-  const escaped = code.replace(/"/g, '\\"');
+  const escaped = code.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
   return `"${process.execPath}" -e "${escaped}"`;
 }
 

@@ -46,8 +46,7 @@ export function registerCheckpointRoutes(router: Router): void {
         });
         return;
       }
-      const errorMsg = err instanceof Error ? err.message : String(err);
-      sendJsonError(res, err, 500, { success: false, message: errorMsg }, locale);
+      sendJsonError(res, err, 500, { success: false, message: st(locale, 'http.internalServerError') }, locale);
     }
   });
 
@@ -74,8 +73,7 @@ export function registerCheckpointRoutes(router: Router): void {
         });
         return;
       }
-      const errorMsg = err instanceof Error ? err.message : String(err);
-      sendJsonError(res, err, 500, { success: false, message: errorMsg }, locale);
+      sendJsonError(res, err, 500, { success: false, message: st(locale, 'http.internalServerError') }, locale);
     }
   });
 
@@ -182,8 +180,7 @@ export function registerCheckpointRoutes(router: Router): void {
         });
         return;
       }
-      const errorMsg = err instanceof Error ? err.message : String(err);
-      sendJsonError(res, err, 500, { success: false, message: errorMsg }, locale);
+      sendJsonError(res, err, 500, { success: false, message: st(locale, 'http.internalServerError') }, locale);
     }
   });
 
@@ -211,8 +208,7 @@ export function registerCheckpointRoutes(router: Router): void {
         });
         return;
       }
-      const errorMsg = err instanceof Error ? err.message : String(err);
-      sendJsonError(res, err, 500, { success: false, message: errorMsg }, locale);
+      sendJsonError(res, err, 500, { success: false, message: st(locale, 'http.internalServerError') }, locale);
     }
   });
 
@@ -286,8 +282,7 @@ export function registerCheckpointRoutes(router: Router): void {
         });
         return;
       }
-      const errorMsg = err instanceof Error ? err.message : String(err);
-      sendJsonError(res, err, 500, { success: false, message: errorMsg }, locale);
+      sendJsonError(res, err, 500, { success: false, message: st(locale, 'http.internalServerError') }, locale);
     }
   });
 

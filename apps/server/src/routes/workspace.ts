@@ -259,8 +259,7 @@ export function registerWorkspaceRoutes(router: Router): void {
       }
     } catch (err: unknown) {
       if (!res.headersSent && !res.writableEnded && !res.destroyed) {
-        const errorMsg = err instanceof Error ? err.message : String(err);
-        sendJsonResponse(res, 500, { error: errorMsg });
+        sendJsonError(res, err, 500, undefined, locale);
       }
     }
   });
