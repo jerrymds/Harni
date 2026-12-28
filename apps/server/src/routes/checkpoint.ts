@@ -367,7 +367,6 @@ export function registerCheckpointRoutes(router: Router): void {
       }
       sendJsonResponse(res, result.success ? 200 : 400, result);
     } catch (err: unknown) {
-      const errorMsg = err instanceof Error ? err.message : String(err);
       sendJsonError(
         res,
         err,
@@ -375,7 +374,7 @@ export function registerCheckpointRoutes(router: Router): void {
         {
           success: false,
           currentBranch: '',
-          message: errorMsg,
+          message: st(locale, 'http.internalServerError'),
         },
         locale,
       );
@@ -470,10 +469,10 @@ export function registerCheckpointRoutes(router: Router): void {
       }
       sendJsonResponse(res, result.success ? 200 : 400, result);
     } catch (err: unknown) {
-      const errorMsg = err instanceof Error ? err.message : String(err);
-      const defaultStatus = /Path traversal denied/i.test(errorMsg)
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      const defaultStatus = /Path traversal denied/i.test(rawMsg)
         ? 403
-        : /Invalid file path/i.test(errorMsg)
+        : /Invalid file path/i.test(rawMsg)
           ? 400
           : 500;
       sendJsonError(
@@ -483,7 +482,7 @@ export function registerCheckpointRoutes(router: Router): void {
         {
           success: false,
           path: '',
-          message: errorMsg,
+          message: st(locale, 'http.internalServerError'),
         },
         locale,
       );

@@ -81,19 +81,37 @@ export function sendJsonError(
   }
   const safeInternalMessage = locale ? st(locale, 'http.internalServerError') : 'Internal Server Error';
   const errorMsg =
-    err instanceof PayloadTooLargeError && locale
-      ? st(locale, 'http.payloadTooLarge')
-      : err instanceof UnsupportedMediaTypeError && locale
-        ? st(locale, 'http.unsupportedMediaType')
-        : isServerError
-          ? safeInternalMessage
-          : err instanceof Error
-            ? err.message
-            : String(err);
+    err instanceof PayloadTooLargeError
+      ? locale
+        ? st(locale, 'http.payloadTooLarge')
+        : 'Payload Too Large'
+      : err instanceof UnsupportedMediaTypeError
+        ? locale
+          ? st(locale, 'http.unsupportedMediaType')
+          : 'Unsupported Media Type'
+        : err instanceof Error && err.name === 'UnsafeBaseUrlError'
+          ? 'Unsafe baseURL is not allowed'
+          : err instanceof Error && err.name === 'WorkspaceAuthorizationError'
+            ? err.message.toLowerCase().includes('filesystem root')
+              ? 'Access denied: filesystem root is not allowed as a workspace root'
+              : 'Forbidden: workspace path is not allowed'
+            : errorCode === 'LOCAL_ONLY_MODE_BLOCKED'
+            ? 'Blocked by Local-Only Mode'
+            : statusCode === 400
+              ? 'Bad Request'
+              : statusCode === 401
+                ? 'Unauthorized'
+                : statusCode === 403
+                  ? 'Forbidden'
+                  : statusCode === 404
+                    ? locale
+                      ? st(locale, 'http.notFound')
+                      : 'Not Found'
+                    : safeInternalMessage;
 
   const safeExtraPayload =
-    extraPayload && isServerError && 'message' in extraPayload
-      ? { ...extraPayload, message: safeInternalMessage }
+    extraPayload && 'message' in extraPayload
+      ? { ...extraPayload, message: errorMsg }
       : extraPayload;
 
   if (statusCode === 413) {

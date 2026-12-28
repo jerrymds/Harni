@@ -280,7 +280,11 @@ export function registerAuthRoutes(router: Router): void {
           ? (err as { statusCode?: unknown }).statusCode
           : undefined;
       const statusCode = typeof maybeStatus === 'number' ? maybeStatus : 500;
-      const errorMsg = err instanceof Error ? err.message : String(err);
+      if (statusCode >= 500) {
+        console.error('[Google OAuth Callback Error]', err);
+      }
+      const errorMsg =
+        statusCode >= 500 ? st(locale, 'http.internalServerError') : 'Bad Request';
       if (!res.headersSent && !res.writableEnded) {
         sendJsonResponse(
           res,

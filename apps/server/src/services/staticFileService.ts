@@ -73,7 +73,10 @@ export class StaticFileService {
     let cursor = path.resolve(candidatePath);
 
     while (true) {
-      if (cursor !== realRoot && !cursor.startsWith(realRootWithSep)) {
+      if (cursor === realRoot) {
+        return true;
+      }
+      if (!cursor.startsWith(realRootWithSep)) {
         return false;
       }
       let lstat: fs.Stats;
@@ -104,10 +107,15 @@ export class StaticFileService {
           try {
             const rawLinkTarget = fs.readlinkSync(cursor);
             const safeParent = path.resolve(path.dirname(cursor));
-            if (safeParent !== realRoot && !safeParent.startsWith(realRootWithSep)) {
-              return false;
+            let realParent: string;
+            if (safeParent === realRoot) {
+              realParent = realRoot;
+            } else {
+              if (!safeParent.startsWith(realRootWithSep)) {
+                return false;
+              }
+              realParent = fs.existsSync(safeParent) ? fs.realpathSync(safeParent) : safeParent;
             }
-            const realParent = fs.existsSync(safeParent) ? fs.realpathSync(safeParent) : safeParent;
             const resolvedTarget = path.resolve(realParent, rawLinkTarget);
             if (!isWithinRoot(resolvedTarget, realRoot)) {
               return false;

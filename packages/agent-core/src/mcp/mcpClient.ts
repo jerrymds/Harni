@@ -178,7 +178,7 @@ export function buildWindowsMcpSpawnSpec(
             windowsVerbatimArguments: false,
           };
         }
-        return buildCmdExecSpec(candidate);
+        return buildCmdExecSpec(bareName);
       }
     }
     return buildCmdExecSpec(command);
