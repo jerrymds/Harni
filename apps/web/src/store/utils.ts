@@ -76,7 +76,16 @@ export function loadSavedCustomProviders(): LLMProviderConfig[] {
   return [];
 }
 
-export const getApiBase = () => `http://${window.location.hostname}:3001`;
+export const getApiBase = () => {
+  if (typeof window !== 'undefined' && window.location?.protocol === 'https:') {
+    return window.location.origin;
+  }
+  const hostname =
+    typeof window !== 'undefined' && window.location?.hostname
+      ? window.location.hostname
+      : 'localhost';
+  return `http://${hostname}:3001`;
+};
 
 /**
  * Generates a unique client-side identifier using Web Crypto instead of Math.random().
@@ -136,14 +145,34 @@ export function isTrustedOAuthOrigin(origin: string): boolean {
   return host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
 }
 
+interface ViteImportMeta extends ImportMeta {
+  readonly env?: {
+    readonly VITE_AUTH_TOKEN?: string;
+  };
+}
+
+interface HarniWindow extends Window {
+  __HARNI_AUTH_TOKEN__?: string;
+  process?: {
+    env?: {
+      VITE_AUTH_TOKEN?: string;
+    };
+  };
+}
+
 export const getServerAuthToken = (): string => {
   try {
+    const viteToken =
+      typeof import.meta !== 'undefined'
+        ? (import.meta as ViteImportMeta).env?.VITE_AUTH_TOKEN || ''
+        : '';
+    const win = typeof window !== 'undefined' ? (window as HarniWindow) : undefined;
     return (
       localStorage.getItem('harni_web_server_auth_token') ||
-      (typeof import.meta !== 'undefined' ? (import.meta as any).env?.VITE_AUTH_TOKEN || '' : '') ||
-      (typeof window !== 'undefined'
-        ? (window as any).__HARNI_AUTH_TOKEN__ || (window as any).process?.env?.VITE_AUTH_TOKEN || ''
-        : '')
+      viteToken ||
+      win?.__HARNI_AUTH_TOKEN__ ||
+      win?.process?.env?.VITE_AUTH_TOKEN ||
+      ''
     );
   } catch {
     return '';
@@ -185,9 +214,33 @@ export const getAuthHeaders = (existingHeaders?: HeadersInit): Record<string, st
   return headers;
 };
 
+function isSameTrustedApiOrigin(targetUrl: string): boolean {
+  try {
+    const targetOrigin = new URL(targetUrl).origin;
+    if (targetOrigin === new URL(getApiBase()).origin) {
+      return true;
+    }
+    if (
+      typeof window !== 'undefined' &&
+      window.location?.origin &&
+      window.location.origin !== 'null' &&
+      targetOrigin === window.location.origin
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export const apiFetch = async (urlOrPath: string, init: RequestInit = {}): Promise<Response> => {
-  const fullUrl = urlOrPath.startsWith('http') ? urlOrPath : `${getApiBase()}${urlOrPath}`;
-  const headers = getAuthHeaders(init.headers);
+  const isAbsoluteUrl = /^https?:\/\//i.test(urlOrPath);
+  const fullUrl = isAbsoluteUrl ? urlOrPath : `${getApiBase()}${urlOrPath}`;
+  const headers =
+    !isAbsoluteUrl || isSameTrustedApiOrigin(fullUrl)
+      ? getAuthHeaders(init.headers)
+      : init.headers;
   return fetch(fullUrl, {
     ...init,
     headers,
@@ -255,7 +308,7 @@ export function syncFoldersToDB(folders: WorkspaceFolder[], immediate = false): 
 
 export async function deleteSessionFromDB(sessionId: string): Promise<void> {
   try {
-    await apiFetch(`/api/db/sessions/${sessionId}`, {
+    await apiFetch(`/api/db/sessions/${encodeURIComponent(sessionId)}`, {
       method: 'DELETE',
     });
   } catch (err) {
@@ -265,7 +318,7 @@ export async function deleteSessionFromDB(sessionId: string): Promise<void> {
 
 export async function deleteFolderFromDB(folderId: string): Promise<void> {
   try {
-    await apiFetch(`/api/db/folders/${folderId}`, {
+    await apiFetch(`/api/db/folders/${encodeURIComponent(folderId)}`, {
       method: 'DELETE',
     });
   } catch (err) {
@@ -275,7 +328,7 @@ export async function deleteFolderFromDB(folderId: string): Promise<void> {
 
 export async function clearMessagesInDB(sessionId: string): Promise<void> {
   try {
-    await apiFetch(`/api/db/sessions/${sessionId}/messages`, {
+    await apiFetch(`/api/db/sessions/${encodeURIComponent(sessionId)}/messages`, {
       method: 'DELETE',
     });
   } catch (err) {

@@ -11,9 +11,10 @@ export interface SendDesktopNotificationOptions {
   onClick?: () => void;
 }
 
-interface WindowWithWebkitAudioContext {
-  AudioContext?: typeof AudioContext;
-  webkitAudioContext?: typeof AudioContext;
+declare global {
+  interface Window {
+    webkitAudioContext?: typeof AudioContext;
+  }
 }
 
 export function isNotificationSupported(): boolean {
@@ -39,8 +40,7 @@ export async function requestNotificationPermission(): Promise<NotificationPermi
 
 function getAudioContextConstructor(): typeof AudioContext | undefined {
   if (typeof window === 'undefined') return undefined;
-  const win = window as unknown as WindowWithWebkitAudioContext;
-  return win.AudioContext ?? win.webkitAudioContext;
+  return window.AudioContext ?? window.webkitAudioContext;
 }
 
 function tryPlayNotificationChime(kind: NotificationKind): boolean {

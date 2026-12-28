@@ -39,10 +39,12 @@ import type {
   SwarmBoardState,
   SwarmMessage,
   SwarmPlanOverview,
+  TaskUsageBreakdown,
   ThinkingDepth,
   TokenUsage,
   ToolCallRequest,
   UpdateMemoryInput,
+  UsageLayerSummary,
   WakeupEventInfo,
   WorkspaceFolder,
   WorkspaceInfo,
@@ -86,10 +88,12 @@ export type {
   SwarmBoardState,
   SwarmMessage,
   SwarmPlanOverview,
+  TaskUsageBreakdown,
   ThinkingDepth,
   TokenUsage,
   ToolCallRequest,
   UpdateMemoryInput,
+  UsageLayerSummary,
   WakeupEventInfo,
   WorkspaceFolder,
   WorkspaceInfo,
@@ -132,6 +136,7 @@ export interface ChatSliceState {
   pendingApproval: ToolCallRequest | null;
   pendingQuestion: QuestionPrompt | null;
   tokenUsage: TokenUsage;
+  usageBreakdown: TaskUsageBreakdown | null;
   selectedMode: AgentMode;
   selectedProvider: LLMProviderType;
   selectedModel: string;

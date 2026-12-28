@@ -83,14 +83,33 @@ export const McpManager: React.FC<McpManagerProps> = ({
     message: string;
     fallbackUrl?: string;
   } | null>(null);
+  const mountedRef = useRef(true);
   const popupCheckTimerRef = useRef<number | null>(null);
+  const oauthPollTimerRef = useRef<number | null>(null);
+  const focusHandlerRef = useRef<(() => void) | null>(null);
 
   const clearPopupMonitor = useCallback(() => {
     if (popupCheckTimerRef.current !== null) {
       window.clearInterval(popupCheckTimerRef.current);
       popupCheckTimerRef.current = null;
     }
+    if (oauthPollTimerRef.current !== null) {
+      window.clearInterval(oauthPollTimerRef.current);
+      oauthPollTimerRef.current = null;
+    }
+    if (focusHandlerRef.current) {
+      window.removeEventListener('focus', focusHandlerRef.current);
+      focusHandlerRef.current = null;
+    }
   }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearPopupMonitor();
+    };
+  }, [clearPopupMonitor]);
 
   const fetchStatus = useCallback(async () => {
     try {
@@ -158,9 +177,33 @@ export const McpManager: React.FC<McpManagerProps> = ({
       void fetchStatus();
     };
 
+    const handleOAuthUpdated = (event: Event) => {
+      const customEvent = event as CustomEvent<{
+        provider?: string;
+        serverName?: string;
+        success?: boolean;
+        error?: string;
+      }>;
+      const detail = customEvent.detail;
+      if (!detail || detail.provider !== 'mcp') return;
+
+      clearPopupMonitor();
+      if (mountedRef.current) {
+        setAuthorizingServerId(null);
+        if (detail.success === false && typeof detail.error === 'string' && detail.error) {
+          setOauthFeedback({ message: detail.error });
+        } else {
+          setOauthFeedback(null);
+        }
+      }
+      void fetchStatus();
+    };
+
     window.addEventListener('message', handleMessage);
+    window.addEventListener('harni:oauth-updated', handleOAuthUpdated);
     return () => {
       window.removeEventListener('message', handleMessage);
+      window.removeEventListener('harni:oauth-updated', handleOAuthUpdated);
       clearPopupMonitor();
     };
   }, [fetchStatus, clearPopupMonitor]);
@@ -169,6 +212,7 @@ export const McpManager: React.FC<McpManagerProps> = ({
     clearPopupMonitor();
     setAuthorizingServerId(serverId);
     setOauthFeedback(null);
+    const flowStartedAt = Date.now();
     try {
       const res = await apiFetch(`/api/mcp/oauth/${encodeURIComponent(serverId)}/start`, {
         method: 'POST',
@@ -181,10 +225,12 @@ export const McpManager: React.FC<McpManagerProps> = ({
         message?: string;
       };
       if (!res.ok || !data.authUrl) {
-        setOauthFeedback({
-          message: data.error || data.message || t('mcp.manager.oauthStartFailed'),
-        });
-        setAuthorizingServerId(null);
+        if (mountedRef.current) {
+          setOauthFeedback({
+            message: data.error || data.message || t('mcp.manager.oauthStartFailed'),
+          });
+          setAuthorizingServerId(null);
+        }
         return;
       }
 
@@ -194,23 +240,78 @@ export const McpManager: React.FC<McpManagerProps> = ({
         'width=560,height=720,noopener=no',
       );
       if (!popup || popup.closed) {
-        setOauthFeedback({
-          message: t('mcp.manager.oauthPopupBlocked'),
-          fallbackUrl: data.authUrl,
-        });
-        setAuthorizingServerId(null);
+        const isElectronEnv =
+          typeof navigator !== 'undefined' && /electron/i.test(navigator.userAgent);
+        if (!isElectronEnv && mountedRef.current) {
+          setOauthFeedback({
+            message: t('mcp.manager.oauthPopupBlocked'),
+            fallbackUrl: data.authUrl,
+          });
+          setAuthorizingServerId(null);
+        }
+
+        const deadline = Date.now() + 3 * 60 * 1000;
+        const pollOnce = async () => {
+          if (!mountedRef.current) {
+            clearPopupMonitor();
+            return;
+          }
+          try {
+            const statusRes = await apiFetch(
+              `/api/mcp/oauth/${encodeURIComponent(serverId)}/status`,
+            );
+            if (!statusRes.ok) return;
+            const statusData = (await statusRes.json()) as {
+              authorized?: boolean;
+              updatedAt?: number;
+            };
+            if (
+              statusData.authorized &&
+              (statusData.updatedAt === undefined ||
+                statusData.updatedAt >= flowStartedAt - 1000)
+            ) {
+              clearPopupMonitor();
+              if (mountedRef.current) {
+                setAuthorizingServerId((current) => (current === serverId ? null : current));
+                setOauthFeedback(null);
+              }
+              void fetchStatus();
+            }
+          } catch {
+            // Ignore transient polling failures
+          }
+        };
+
+        focusHandlerRef.current = () => {
+          void pollOnce();
+        };
+        window.addEventListener('focus', focusHandlerRef.current);
+        oauthPollTimerRef.current = window.setInterval(() => {
+          if (Date.now() >= deadline) {
+            clearPopupMonitor();
+            if (mountedRef.current) {
+              setAuthorizingServerId((current) => (current === serverId ? null : current));
+            }
+            return;
+          }
+          void pollOnce();
+        }, 1000);
         return;
       }
 
       popupCheckTimerRef.current = window.setInterval(() => {
         if (popup.closed) {
           clearPopupMonitor();
-          setAuthorizingServerId((current) => (current === serverId ? null : current));
+          if (mountedRef.current) {
+            setAuthorizingServerId((current) => (current === serverId ? null : current));
+          }
         }
       }, 500);
     } catch {
-      setOauthFeedback({ message: t('mcp.manager.oauthStartFailed') });
-      setAuthorizingServerId(null);
+      if (mountedRef.current) {
+        setOauthFeedback({ message: t('mcp.manager.oauthStartFailed') });
+        setAuthorizingServerId(null);
+      }
     }
   };
 

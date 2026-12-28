@@ -37,6 +37,9 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
   pendingApproval: null,
   pendingQuestion: null,
   tokenUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+  usageBreakdown:
+    initialSessionsData.sessions.find((s) => s.id === initialSessionsData.activeId)
+      ?.usageBreakdown ?? null,
   selectedMode: savedMode,
   selectedProvider: initialSessionsData.initialProvider || savedProvider,
   selectedModel: initialSessionsData.initialModel || savedModel,
@@ -485,6 +488,7 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
       pendingQuestion: null,
       status: 'idle',
       tokenUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+      usageBreakdown: null,
     });
 
     saveSessionsToStorage(updatedSessions, true);
@@ -559,6 +563,7 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
         pendingQuestion: target.pendingQuestion || null,
         status: target.status || 'idle',
         tokenUsage: target.tokenUsage || { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+        usageBreakdown: target.usageBreakdown || null,
       });
 
       if (target.provider && target.provider !== prevProvider) {
@@ -647,6 +652,7 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
         pendingApproval: null,
         pendingQuestion: null,
         tokenUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+        usageBreakdown: null,
         subagents: currentSubagents,
         sessionChangedFiles: nextChangedFiles,
         swarmBoards: nextSwarmBoards,
@@ -715,6 +721,7 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
       pendingQuestion: nextSession?.pendingQuestion || null,
       status: nextSession?.status || 'idle',
       tokenUsage: nextSession?.tokenUsage || { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+      usageBreakdown: nextSession?.usageBreakdown || null,
       subagents: currentSubagents,
       sessionChangedFiles: nextChangedFiles,
       swarmBoards: nextSwarmBoards,
@@ -805,6 +812,7 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
             pendingApproval: null,
             pendingQuestion: null,
             tokenUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+            usageBreakdown: undefined,
             updatedAt: Date.now(),
           }
         : s,
@@ -818,6 +826,7 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
       pendingApproval: null,
       pendingQuestion: null,
       tokenUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+      usageBreakdown: null,
       subagents: currentSubagents,
       sessionChangedFiles: nextChangedFiles,
       swarmBoards: nextSwarmBoards,
@@ -1049,13 +1058,15 @@ export const createChatSlice: StateCreator<AgentStoreState, [], [], ChatSlice> =
 
     set({ isLoadingModels: true });
     try {
-      const query = new URLSearchParams({
-        provider,
-        ...(apiKey ? { apiKey } : {}),
-        ...(baseURL ? { baseURL } : {}),
+      const res = await apiFetch('/api/models', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          provider,
+          ...(apiKey ? { apiKey } : {}),
+          ...(baseURL ? { baseURL } : {}),
+        }),
       });
-
-      const res = await apiFetch(`/api/models?${query.toString()}`);
       if (res.ok) {
         const data = await res.json();
         const models: ModelInfo[] = data.models || [];

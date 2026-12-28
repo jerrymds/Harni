@@ -18,7 +18,12 @@ import {
   Square,
   XCircle,
 } from 'lucide-react';
-import type { AgentStatus, ChatSession, SubagentStatus } from '@harni/types';
+import {
+  formatCostUsd,
+  type AgentStatus,
+  type ChatSession,
+  type SubagentStatus,
+} from '@harni/types';
 import { useAgentStore, useShallow } from '../../store/useAgentStore.js';
 import { ActionQueueSection } from './ActionQueueSection.js';
 import { OrchestratorInspector } from './OrchestratorInspector.js';
@@ -211,11 +216,27 @@ export const OrchestratorPanel: React.FC = () => {
     let activeSubagentCount = 0;
     let pendingActionCount = 0;
     let totalTokens = 0;
+    let productionTokens = 0;
+    let decisionTokens = 0;
+    let decisionCalls = 0;
+    let totalEstimatedCostUsd = 0;
+    let decisionEstimatedCostUsd = 0;
 
     for (const s of safeSessions) {
       if (isSessionActive(s)) activeSessionCount += 1;
       if (s.pendingApproval || s.pendingQuestion) pendingActionCount += 1;
-      totalTokens += s.tokenUsage?.totalTokens || 0;
+      if (s.usageBreakdown) {
+        totalTokens += s.usageBreakdown.combinedTokens || 0;
+        productionTokens += s.usageBreakdown.production.totalTokens || 0;
+        decisionTokens += s.usageBreakdown.decision.totalTokens || 0;
+        decisionCalls += s.usageBreakdown.decision.totalCalls || 0;
+        totalEstimatedCostUsd += s.usageBreakdown.combinedEstimatedCostUsd || 0;
+        decisionEstimatedCostUsd += s.usageBreakdown.decision.estimatedCostUsd || 0;
+      } else {
+        const legacyTokens = s.tokenUsage?.totalTokens || 0;
+        totalTokens += legacyTokens;
+        productionTokens += legacyTokens;
+      }
     }
 
     for (const list of Object.values(safeSubagents)) {
@@ -237,6 +258,11 @@ export const OrchestratorPanel: React.FC = () => {
       pendingActionCount,
       changedFileCount,
       totalTokens,
+      productionTokens,
+      decisionTokens,
+      decisionCalls,
+      totalEstimatedCostUsd,
+      decisionEstimatedCostUsd,
     };
   }, [safeSessions, safeSubagents, safeChangedFiles]);
 
@@ -384,6 +410,20 @@ export const OrchestratorPanel: React.FC = () => {
           <div className="mt-1.5 text-2xl font-bold font-mono text-ag-textPrimary">
             {metrics.totalTokens.toLocaleString()}
           </div>
+          {(metrics.totalEstimatedCostUsd > 0 ||
+            metrics.decisionCalls > 0 ||
+            metrics.decisionTokens > 0) && (
+            <div className="mt-1 font-mono text-[10px] text-ag-textMuted">
+              {t('orchestrator.kpiTotalTokensSubline', {
+                cost: formatCostUsd(metrics.totalEstimatedCostUsd),
+                tokens: metrics.decisionTokens.toLocaleString(),
+                percent:
+                  metrics.totalTokens > 0
+                    ? Math.round((metrics.decisionTokens / metrics.totalTokens) * 100)
+                    : 0,
+              })}
+            </div>
+          )}
         </div>
       </div>
 
@@ -548,13 +588,36 @@ export const OrchestratorPanel: React.FC = () => {
                                   {t('orchestrator.changedFilesCount', { count: sessionFiles.length })}
                                 </span>
                               )}
-                              {(session.tokenUsage?.totalTokens || 0) > 0 && (
+                              {((session.usageBreakdown?.combinedTokens ?? session.tokenUsage?.totalTokens) || 0) > 0 && (
                                 <span className="font-mono">
                                   {t('orchestrator.tokensCount', {
-                                    count: session.tokenUsage?.totalTokens.toLocaleString() ?? '0',
+                                    count: (
+                                      session.usageBreakdown?.combinedTokens ??
+                                      session.tokenUsage?.totalTokens ??
+                                      0
+                                    ).toLocaleString(),
                                   })}
                                 </span>
                               )}
+                              {session.usageBreakdown &&
+                                session.usageBreakdown.decision.totalCalls > 0 && (
+                                  <span className="inline-flex items-center rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] font-medium text-indigo-700">
+                                    {t('orchestrator.decisionTokensChip', {
+                                      calls: session.usageBreakdown.decision.totalCalls,
+                                      tokens: session.usageBreakdown.decision.totalTokens.toLocaleString(),
+                                    })}
+                                  </span>
+                                )}
+                              {session.usageBreakdown &&
+                                session.usageBreakdown.combinedEstimatedCostUsd > 0 && (
+                                  <span className="inline-flex items-center rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 font-mono text-[10px] font-medium text-amber-800">
+                                    {t('orchestrator.costChip', {
+                                      cost: formatCostUsd(
+                                        session.usageBreakdown.combinedEstimatedCostUsd,
+                                      ),
+                                    })}
+                                  </span>
+                                )}
                             </div>
                           )}
                         </div>

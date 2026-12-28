@@ -8,6 +8,9 @@ import {
   getServerAuthToken,
   getAuthHeaders,
   apiFetch,
+  deleteSessionFromDB,
+  deleteFolderFromDB,
+  clearMessagesInDB,
   syncSessionToDB,
   safeStorageSet,
   stripAttachmentDataUrls,
@@ -323,6 +326,48 @@ describe('Store Utils & Network Helpers', () => {
       expect(isTrustedOAuthOrigin('javascript://localhost')).toBe(false);
       expect(isTrustedOAuthOrigin('file:///etc/passwd')).toBe(false);
       expect(isTrustedOAuthOrigin('')).toBe(false);
+    });
+
+    it('uses HTTPS origin under https:, strips auth headers on cross-origin apiFetch, and URL-encodes DB route IDs', async () => {
+      const origLocation = window.location;
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: {
+          ...origLocation,
+          protocol: 'https:',
+          origin: 'https://harni.example.com',
+          hostname: 'harni.example.com',
+          host: 'harni.example.com',
+        },
+      });
+      try {
+        expect(getApiBase()).toBe('https://harni.example.com');
+      } finally {
+        Object.defineProperty(window, 'location', {
+          configurable: true,
+          value: origLocation,
+        });
+      }
+
+      localStorage.setItem('harni_web_server_auth_token', 'secret-tok');
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+        new Response('{}', { status: 200 }),
+      );
+      try {
+        await apiFetch('https://third-party.example.com/data');
+        const thirdPartyHeaders = fetchSpy.mock.calls[0]?.[1]?.headers as Record<string, string> | undefined;
+        expect(thirdPartyHeaders?.Authorization).toBeUndefined();
+        expect(thirdPartyHeaders?.['X-API-Key']).toBeUndefined();
+
+        await deleteSessionFromDB('sess/a b');
+        await deleteFolderFromDB('fold/x y');
+        await clearMessagesInDB('sess?id=1');
+        expect(String(fetchSpy.mock.calls[1]?.[0])).toContain('/api/db/sessions/sess%2Fa%20b');
+        expect(String(fetchSpy.mock.calls[2]?.[0])).toContain('/api/db/folders/fold%2Fx%20y');
+        expect(String(fetchSpy.mock.calls[3]?.[0])).toContain('/api/db/sessions/sess%3Fid%3D1/messages');
+      } finally {
+        fetchSpy.mockRestore();
+      }
     });
   });
 });

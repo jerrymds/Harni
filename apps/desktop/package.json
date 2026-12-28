@@ -50,6 +50,7 @@
     ],
     "npmRebuild": false,
     "win": {
+      "icon": "build/icon.ico",
       "target": [
         {
           "target": "nsis",
@@ -64,6 +65,7 @@
       "allowToChangeInstallationDirectory": true
     },
     "mac": {
+      "icon": "build/icon.icns",
       "category": "public.app-category.developer-tools",
       "hardenedRuntime": false,
       "target": [
@@ -84,6 +86,7 @@
       ]
     },
     "linux": {
+      "icon": "build/icon.png",
       "category": "Development",
       "maintainer": "Harni Contributors",
       "target": [

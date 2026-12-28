@@ -19,6 +19,7 @@ import {
   getServerAuthToken,
   loadSavedFolders,
   loadSavedSessions,
+  persistGoogleAuthMetadata,
   saveFoldersToStorage,
   saveSessionsToStorage,
   saveSubagentsToStorage,
@@ -216,6 +217,10 @@ export function flushAllStreamBuffers(
   flushSubagentTokenBuffer(get, set);
 }
 
+export const MAX_SESSION_CHANGED_FILES = 100;
+export const MAX_CACHED_DIFF_ENTRIES_PER_SESSION = 20;
+export const MAX_CACHED_DIFF_TOTAL_CHARS = 400_000;
+
 export function upsertChangedFiles(
   existing: SessionChangedFile[],
   incoming: SessionChangedFile[],
@@ -234,7 +239,29 @@ export function upsertChangedFiles(
       subagentRole: item.subagentRole ?? prev?.subagentRole,
     });
   }
-  return Array.from(byPath.values()).sort((a, b) => b.updatedAt - a.updatedAt);
+  const sorted = Array.from(byPath.values())
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, MAX_SESSION_CHANGED_FILES);
+
+  let diffCount = 0;
+  let totalDiffChars = 0;
+  return sorted.map((item) => {
+    if (!item.diff) {
+      return item;
+    }
+    const entryChars =
+      (item.diff.originalContent?.length ?? 0) + (item.diff.newContent?.length ?? 0);
+    if (
+      diffCount >= MAX_CACHED_DIFF_ENTRIES_PER_SESSION ||
+      totalDiffChars + entryChars > MAX_CACHED_DIFF_TOTAL_CHARS
+    ) {
+      const { diff: _diff, ...meta } = item;
+      return meta;
+    }
+    diffCount += 1;
+    totalDiffChars += entryChars;
+    return item;
+  });
 }
 
 export function resolveTargetWorkspaceRoot(
@@ -310,7 +337,9 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
     const tokenQuery = token ? `?token=${encodeURIComponent(token)}` : '';
     const wsUrl =
       url ||
-      `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.hostname}:3001/ws${tokenQuery}`;
+      (window.location.protocol === 'https:'
+        ? `wss://${window.location.host}/ws${tokenQuery}`
+        : `ws://${window.location.hostname}:3001/ws${tokenQuery}`);
 
     const ws = new WebSocket(wsUrl);
 
@@ -471,6 +500,7 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
                     messages: updatedMessages.length > 0 ? updatedMessages : s.messages,
                     messageCount: updatedMessages.length > 0 ? updatedMessages.length : s.messageCount,
                     tokenUsage: msg.payload.tokenUsage || s.tokenUsage,
+                    usageBreakdown: msg.payload.usageBreakdown || s.usageBreakdown,
                     status: msg.payload.status || s.status,
                     pendingApproval: clearApproval ? null : s.pendingApproval,
                     pendingQuestion: clearQuestion ? null : s.pendingQuestion,
@@ -485,6 +515,7 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
                 ...(updatedMessages.length > 0 ? { messages: updatedMessages } : {}),
                 sessions: updatedSessions,
                 tokenUsage: msg.payload.tokenUsage,
+                usageBreakdown: msg.payload.usageBreakdown ?? get().usageBreakdown,
                 status: msg.payload.status,
                 pendingApproval: clearApproval ? null : get().pendingApproval,
                 pendingQuestion: clearQuestion ? null : get().pendingQuestion,
@@ -933,6 +964,40 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
                 [sid]: prev.filter((item) => item.id !== msg.payload.scheduleId),
               },
             });
+            break;
+          }
+
+          case 'oauth:updated': {
+            const payload = msg.payload;
+            if (payload.provider === 'google' && payload.success) {
+              const newAuthInfo = {
+                authenticated: true,
+                email: payload.email,
+                name: payload.name,
+                picture: payload.picture,
+                authenticatedAt: payload.authenticatedAt ?? Date.now(),
+              };
+              set({ googleAuthInfo: newAuthInfo });
+              persistGoogleAuthMetadata(newAuthInfo);
+              void get().fetchCredentials();
+              void get().fetchModels('antigravity');
+            } else if (payload.provider === 'openai' && payload.success) {
+              set({
+                openaiAuthInfo: {
+                  authenticated: true,
+                  email: payload.email,
+                  plan: payload.plan,
+                  authenticatedAt: payload.authenticatedAt ?? Date.now(),
+                },
+              });
+              void get().fetchCredentials();
+              void get().fetchModels('openai');
+            }
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(
+                new CustomEvent('harni:oauth-updated', { detail: payload }),
+              );
+            }
             break;
           }
 

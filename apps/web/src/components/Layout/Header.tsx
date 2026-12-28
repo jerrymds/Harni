@@ -6,7 +6,6 @@ import {
   Command,
   Compass,
   Cpu,
-  Flame,
   FlaskConical,
   FolderGit2,
   Globe,
@@ -29,6 +28,7 @@ import { resolveAllProviders } from '../Settings/Models/providerRegistry.js';
 import { isLocalProviderConfig } from '../../utils/localOnly.js';
 import { cleanAntigravityDisplayName } from '../../utils/modelContext.js';
 import { HarniLogo } from './HarniLogo.js';
+import { TokenCostPopover } from './TokenCostPopover.js';
 
 export const Header: React.FC = () => {
   const {
@@ -41,6 +41,7 @@ export const Header: React.FC = () => {
     availableModels,
     isLoadingModels,
     tokenUsage,
+    usageBreakdown,
     workspaceInfo,
     folders,
     activeFolderId,
@@ -57,6 +58,7 @@ export const Header: React.FC = () => {
     setModel,
     setThinkingDepth,
     setSettingsOpen,
+    openSettingsTab,
     setCommandPaletteOpen,
   } = useAgentStore(
     useShallow((s) => ({
@@ -69,6 +71,7 @@ export const Header: React.FC = () => {
       availableModels: s.availableModels,
       isLoadingModels: s.isLoadingModels,
       tokenUsage: s.tokenUsage,
+      usageBreakdown: s.usageBreakdown,
       workspaceInfo: s.workspaceInfo,
       folders: s.folders,
       activeFolderId: s.activeFolderId,
@@ -85,6 +88,7 @@ export const Header: React.FC = () => {
       setModel: s.setModel,
       setThinkingDepth: s.setThinkingDepth,
       setSettingsOpen: s.setSettingsOpen,
+      openSettingsTab: s.openSettingsTab,
       setCommandPaletteOpen: s.setCommandPaletteOpen,
     }))
   );
@@ -495,11 +499,14 @@ export const Header: React.FC = () => {
           </select>
         </div>
 
-        {/* Token Metrics Badge */}
-        <div className="flex items-center space-x-1.5 rounded-xl border border-amber-300/50 bg-amber-50 px-2.5 py-1 text-xs text-amber-800 font-mono shadow-soft">
-          <Flame className="h-3.5 w-3.5 text-amber-500" />
-          <span>{tokenUsage.totalTokens.toLocaleString()}</span>
-        </div>
+        {/* Token Metrics & Dual-Layer Cost Popover */}
+        <TokenCostPopover
+          tokenUsage={tokenUsage}
+          usageBreakdown={usageBreakdown}
+          selectedProvider={selectedProvider}
+          selectedModel={selectedModel}
+          onOpenDecisionAnalytics={() => openSettingsTab('decision')}
+        />
 
         {/* Command Palette Trigger */}
         <button

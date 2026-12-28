@@ -1,4 +1,5 @@
-import { app, BrowserWindow, dialog, Menu, shell, type Event } from 'electron';
+import { app, BrowserWindow, dialog, Menu, session, shell, type Event } from 'electron';
+import * as crypto from 'node:crypto';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -8,6 +9,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 let serverApp: AppInstance | null = null;
 let mainWindow: BrowserWindow | null = null;
+let desktopAuthToken = '';
 
 const SERVER_PORT = 3001;
 
@@ -95,6 +97,13 @@ function resolveDefaultWorkspace(): string {
   }
 }
 
+function resolveAppIcon(): string | undefined {
+  const iconPath = app.isPackaged
+    ? path.join(process.resourcesPath, 'icon.png')
+    : path.resolve(__dirname, '../build/icon.png');
+  return fs.existsSync(iconPath) ? iconPath : undefined;
+}
+
 function createWindow(url: string): void {
   mainWindow = new BrowserWindow({
     width: 1440,
@@ -102,6 +111,7 @@ function createWindow(url: string): void {
     minWidth: 960,
     minHeight: 600,
     title: 'Harni',
+    icon: resolveAppIcon(),
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
@@ -116,6 +126,38 @@ function createWindow(url: string): void {
   mainWindow.webContents.setWindowOpenHandler(({ url: target }: { url: string }) => {
     try {
       const parsed = new URL(target);
+      const isLocalBackend =
+        parsed.protocol === 'http:' &&
+        parsed.port === String(SERVER_PORT) &&
+        (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost');
+      if (
+        isLocalBackend &&
+        desktopAuthToken &&
+        (parsed.pathname === '/auth/google/login' || parsed.pathname === '/api/auth/google/login')
+      ) {
+        parsed.searchParams.set('format', 'json');
+        void fetch(parsed.toString(), {
+          signal: AbortSignal.timeout(10_000),
+          headers: {
+            Authorization: `Bearer ${desktopAuthToken}`,
+            'X-Auth-Token': desktopAuthToken,
+          },
+        })
+          .then(async (res) => {
+            if (!res.ok) return;
+            const data = (await res.json()) as { url?: unknown };
+            if (typeof data.url === 'string') {
+              const oauthUrl = new URL(data.url);
+              if (oauthUrl.protocol === 'https:' || oauthUrl.protocol === 'http:') {
+                void shell.openExternal(oauthUrl.toString());
+              }
+            }
+          })
+          .catch(() => {
+            // Ignore failed OAuth URL resolution
+          });
+        return { action: 'deny' };
+      }
       if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
         void shell.openExternal(parsed.toString());
       }
@@ -138,6 +180,10 @@ function createWindow(url: string): void {
     } catch {
       event.preventDefault();
     }
+  });
+
+  mainWindow.webContents.on('will-attach-webview', (event: Event) => {
+    event.preventDefault();
   });
 
   void mainWindow.loadURL(url);
@@ -170,11 +216,38 @@ async function startBackend(): Promise<void> {
   // Default workspace: dedicated empty folder (see resolveDefaultWorkspace)
   process.env.WORKSPACE_ROOT = resolveDefaultWorkspace();
 
+  // Generate an ephemeral per-launch auth token so arbitrary local browser tabs cannot call the backend.
+  desktopAuthToken =
+    process.env.AUTH_TOKEN ||
+    process.env.HARNI_AUTH_TOKEN ||
+    crypto.randomBytes(32).toString('hex');
+
+  session.defaultSession.webRequest.onBeforeSendHeaders(
+    {
+      urls: [
+        `http://127.0.0.1:${SERVER_PORT}/*`,
+        `http://localhost:${SERVER_PORT}/*`,
+        `ws://127.0.0.1:${SERVER_PORT}/*`,
+        `ws://localhost:${SERVER_PORT}/*`,
+      ],
+    },
+    (details, callback) => {
+      callback({
+        requestHeaders: {
+          ...details.requestHeaders,
+          Authorization: `Bearer ${desktopAuthToken}`,
+          'X-Auth-Token': desktopAuthToken,
+        },
+      });
+    },
+  );
+
   // Import createApp directly so the backend runs inside the Electron main process
   const { createApp } = await import('@harni/server/dist/server.js');
   serverApp = createApp({
     port: SERVER_PORT,
     host: '127.0.0.1',
+    authToken: desktopAuthToken,
   });
   await serverApp.start();
 }

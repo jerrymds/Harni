@@ -2858,5 +2858,266 @@ describe('useAgentStore and Slices', () => {
       fetchSpy.mockRestore();
     }
   });
+
+  it('oauth:updated WS event syncs googleAuthInfo and Electron loginWithGoogle polls when window.open returns null', async () => {
+    const fakeWs = {
+      readyState: 1,
+      send: vi.fn(),
+      close: vi.fn(),
+      onopen: null as (() => void) | null,
+      onmessage: null as ((event: { data: string }) => void) | null,
+      onclose: null as (() => void) | null,
+      onerror: null as ((err: unknown) => void) | null,
+    };
+    const originalWS = globalThis.WebSocket;
+    globalThis.WebSocket = Object.assign(
+      function () {
+        return fakeWs as unknown as WebSocket;
+      },
+      { OPEN: 1 },
+    ) as unknown as typeof WebSocket;
+
+    const customEvents: Array<{ provider?: string; success?: boolean }> = [];
+    const onOAuthEvent = (ev: Event) => {
+      customEvents.push((ev as CustomEvent<{ provider?: string; success?: boolean }>).detail);
+    };
+    window.addEventListener('harni:oauth-updated', onOAuthEvent);
+
+    const origUserAgent = navigator.userAgent;
+    Object.defineProperty(navigator, 'userAgent', {
+      value: 'Mozilla/5.0 Electron/42.0',
+      configurable: true,
+    });
+
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue(null);
+    let statusCalls = 0;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/api/auth/google/status')) {
+        statusCalls += 1;
+        return new Response(
+          JSON.stringify(
+            statusCalls >= 2
+              ? {
+                  authenticated: true,
+                  email: 'desktop@example.com',
+                  name: 'Desktop User',
+                  authenticatedAt: 5000,
+                }
+              : { authenticated: false },
+          ),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ credentials: {}, models: [] }), { status: 200 });
+    });
+
+    try {
+      useAgentStore.setState({ ws: null, googleAuthInfo: { authenticated: false } });
+      useAgentStore.getState().connect();
+
+      // 1. WS oauth:updated event updates store and emits custom event
+      fakeWs.onmessage?.({
+        data: JSON.stringify({
+          type: 'oauth:updated',
+          payload: {
+            provider: 'google',
+            success: true,
+            email: 'ws@example.com',
+            name: 'WS User',
+            authenticatedAt: 1000,
+          },
+          timestamp: 1000,
+        }),
+      });
+      expect(useAgentStore.getState().googleAuthInfo?.email).toBe('ws@example.com');
+      expect(customEvents.some((e) => e.provider === 'google' && e.success)).toBe(true);
+
+      // 2. Electron loginWithGoogle polls /api/auth/google/status when window.open returns null
+      useAgentStore.setState({ googleAuthInfo: { authenticated: false, authenticatedAt: 1000 } });
+      const loginOk = await useAgentStore.getState().loginWithGoogle();
+      expect(loginOk).toBe(true);
+      expect(statusCalls).toBeGreaterThanOrEqual(2);
+      expect(useAgentStore.getState().googleAuthInfo?.email).toBe('desktop@example.com');
+    } finally {
+      window.removeEventListener('harni:oauth-updated', onOAuthEvent);
+      Object.defineProperty(navigator, 'userAgent', {
+        value: origUserAgent,
+        configurable: true,
+      });
+      globalThis.WebSocket = originalWS;
+      openSpy.mockRestore();
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('fetchModels sends POST /api/models JSON body without leaking apiKey in URL query', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(
+      async () =>
+        new Response(JSON.stringify({ models: [{ id: 'gpt-test', name: 'GPT Test' }] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    );
+    try {
+      await useAgentStore
+        .getState()
+        .fetchModels('custom', 'sk-secret-post-only', 'https://api.example.com/v1');
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      const [calledUrl, calledInit] = fetchSpy.mock.calls[0]!;
+      expect(String(calledUrl)).toMatch(/\/api\/models$/);
+      expect(String(calledUrl)).not.toContain('?');
+      expect(String(calledUrl)).not.toContain('sk-secret-post-only');
+      expect(calledInit?.method).toBe('POST');
+      expect(JSON.parse(String(calledInit?.body))).toEqual({
+        provider: 'custom',
+        apiKey: 'sk-secret-post-only',
+        baseURL: 'https://api.example.com/v1',
+      });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('oauth:updated WS event syncs openaiAuthInfo and loginWithOpenAI guards against overlapping status polls', async () => {
+    const fakeWs = {
+      readyState: 1,
+      send: vi.fn(),
+      close: vi.fn(),
+      onopen: null as (() => void) | null,
+      onmessage: null as ((event: { data: string }) => void) | null,
+      onclose: null as (() => void) | null,
+      onerror: null as ((err: unknown) => void) | null,
+    };
+    const originalWS = globalThis.WebSocket;
+    globalThis.WebSocket = Object.assign(
+      function () {
+        return fakeWs as unknown as WebSocket;
+      },
+      { OPEN: 1 },
+    ) as unknown as typeof WebSocket;
+
+    const fakePopup = { closed: false, close: vi.fn() } as unknown as Window;
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue(fakePopup);
+    vi.useFakeTimers();
+
+    let statusInFlight = 0;
+    let maxConcurrentStatus = 0;
+    let resolveFirstStatus: ((res: Response) => void) | null = null;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/api/auth/openai/login')) {
+        return new Response(JSON.stringify({ url: 'https://auth.openai.com/authorize' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/auth/openai/status')) {
+        statusInFlight += 1;
+        maxConcurrentStatus = Math.max(maxConcurrentStatus, statusInFlight);
+        return await new Promise<Response>((resolve) => {
+          resolveFirstStatus = (res) => {
+            statusInFlight -= 1;
+            resolve(res);
+          };
+        });
+      }
+      return new Response(JSON.stringify({ credentials: {}, models: [] }), { status: 200 });
+    });
+
+    try {
+      useAgentStore.setState({ ws: null, openaiAuthInfo: { authenticated: false } });
+      useAgentStore.getState().connect();
+
+      // 1. Direct WS oauth:updated for openai updates store immediately
+      fakeWs.onmessage?.({
+        data: JSON.stringify({
+          type: 'oauth:updated',
+          payload: {
+            provider: 'openai',
+            success: true,
+            email: 'codex@example.com',
+            plan: 'pro',
+            authenticatedAt: 100,
+          },
+          timestamp: 100,
+        }),
+      });
+      expect(useAgentStore.getState().openaiAuthInfo).toMatchObject({
+        authenticated: true,
+        email: 'codex@example.com',
+        plan: 'pro',
+        authenticatedAt: 100,
+      });
+
+      // 2. loginWithOpenAI does not stack concurrent /status polls
+      const loginPromise = useAgentStore.getState().loginWithOpenAI();
+      await vi.advanceTimersByTimeAsync(2200);
+      expect(maxConcurrentStatus).toBe(1);
+      const triggerResolve = resolveFirstStatus as ((res: Response) => void) | null;
+      if (triggerResolve) {
+        triggerResolve(
+          new Response(
+            JSON.stringify({
+              authenticated: true,
+              email: 'codex2@example.com',
+              plan: 'plus',
+              authenticatedAt: 200,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      const ok = await loginPromise;
+      expect(ok).toBe(true);
+      expect(fakePopup.close).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      globalThis.WebSocket = originalWS;
+      openSpy.mockRestore();
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('URL-encodes provider name in deleteCredential requests', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ credentials: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    try {
+      await useAgentStore.getState().deleteCredential('custom/provider name');
+      const callUrl = String(fetchSpy.mock.calls[0]?.[0] ?? '');
+      expect(callUrl).toContain('/api/credentials/custom%2Fprovider%20name');
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('caps sessionChangedFiles entries and strips inline diff payloads past memory limits', async () => {
+    const {
+      upsertChangedFiles,
+      MAX_SESSION_CHANGED_FILES,
+      MAX_CACHED_DIFF_ENTRIES_PER_SESSION,
+    } = await import('./slices/createWorkspaceSlice.js');
+    const incoming = Array.from({ length: 120 }, (_, i) => ({
+      path: `src/file_${i}.ts`,
+      updatedAt: i + 1,
+      source: 'main' as const,
+      diff: {
+        path: `src/file_${i}.ts`,
+        originalContent: 'a'.repeat(100),
+        newContent: 'b'.repeat(100),
+      },
+    }));
+    const result = upsertChangedFiles([], incoming);
+    expect(result).toHaveLength(MAX_SESSION_CHANGED_FILES);
+    const withDiffCount = result.filter((item) => item.diff !== undefined).length;
+    expect(withDiffCount).toBe(MAX_CACHED_DIFF_ENTRIES_PER_SESSION);
+    expect(result[0]?.path).toBe('src/file_119.ts');
+    expect(result[0]?.diff).toBeDefined();
+    expect(result[MAX_CACHED_DIFF_ENTRIES_PER_SESSION]?.diff).toBeUndefined();
+  });
 });
 

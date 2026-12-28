@@ -509,4 +509,70 @@ describe('OrchestratorPanel', () => {
       }),
     );
   });
+
+  it('displays Decision vs Production token and cost sublines on KPI card and session cards', () => {
+    useAgentStore.setState({
+      locale: 'zh-TW',
+      sessions: [
+        {
+          id: 'sess_dual_card',
+          folderId: 'folder_1',
+          title: 'Dual Layer Task',
+          createdAt: 100,
+          updatedAt: 500,
+          messageCount: 3,
+          mode: 'code',
+          provider: 'anthropic',
+          model: 'claude-sonnet-4-5',
+          status: 'completed',
+          tokenUsage: { promptTokens: 1800, completionTokens: 200, totalTokens: 2000 },
+          usageBreakdown: {
+            sessionId: 'sess_dual_card',
+            production: {
+              provider: 'anthropic',
+              model: 'claude-sonnet-4-5',
+              inputTokens: 1800,
+              outputTokens: 200,
+              totalTokens: 2000,
+              estimatedCostUsd: 0.0084,
+              pricingSource: 'catalog',
+              main: { inputTokens: 1800, outputTokens: 200, totalTokens: 2000, estimatedCostUsd: 0.0084 },
+              subagents: { inputTokens: 0, outputTokens: 0, totalTokens: 0, estimatedCostUsd: 0 },
+              turns: 1,
+            },
+            decision: {
+              provider: 'gemini',
+              model: 'gemini-decision-2',
+              inputTokens: 450,
+              outputTokens: 50,
+              totalTokens: 500,
+              estimatedCostUsd: 0.00007,
+              pricingSource: 'catalog',
+              totalCalls: 2,
+              successCount: 2,
+              fallbackCount: 0,
+              failureCount: 0,
+              usageReportedCalls: 2,
+              byFeature: {
+                subagentIntent: { calls: 1, inputTokens: 200, outputTokens: 20, totalTokens: 220, estimatedCostUsd: 0.00003 },
+                memoryRerank: { calls: 1, inputTokens: 250, outputTokens: 30, totalTokens: 280, estimatedCostUsd: 0.00004 },
+              },
+            },
+            combinedTokens: 2500,
+            combinedEstimatedCostUsd: 0.00847,
+            decisionTokenShare: 0.2,
+            decisionCostShare: 0.0083,
+            updatedAt: 500,
+          },
+        },
+      ],
+    });
+
+    render(<OrchestratorPanel />);
+
+    expect(screen.getByText('2,500')).toBeInTheDocument();
+    expect(screen.getByText('預估 $0.0085 · 決策 500 tok (20%)')).toBeInTheDocument();
+    expect(screen.getByText('決策：2 次 · 500 tok')).toBeInTheDocument();
+    expect(screen.getByText('預估 $0.0085')).toBeInTheDocument();
+  });
 });

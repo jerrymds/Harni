@@ -55,6 +55,8 @@ import { MemoryManager } from './Memory/MemoryManager.js';
 import { ProviderModal } from './Models/ProviderModal.js';
 import { AntigravityQuotaPool } from './Models/AntigravityQuotaPool.js';
 import { DecisionModelSection } from './Models/DecisionModelSection.js';
+import { OsSandboxSection } from './Tools/OsSandboxSection.js';
+import { UserHooksSection } from './Tools/UserHooksSection.js';
 import { getProviderConfig, resolveAllProviders } from './Models/providerRegistry.js';
 
 type SettingsTab = 'models' | 'decision' | 'tools' | 'skills' | 'memory' | 'mcp' | 'appearance';
@@ -2055,6 +2057,12 @@ ${t('settings.skills.templateStep3')}
                   />
                 </div>
               </div>
+
+              {/* OS-Level Shell Sandbox */}
+              <OsSandboxSection />
+
+              {/* User Lifecycle Hooks */}
+              <UserHooksSection />
 
               {/* Safety Sandbox Notice */}
               <div className="flex items-start space-x-2.5 rounded-2xl border border-blue-200 bg-blue-50/60 p-3.5 text-[11px] text-slate-700">

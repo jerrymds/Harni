@@ -15,10 +15,11 @@ vi.mock('mermaid', () => ({
   },
 }));
 
-import { MermaidBlock } from './MermaidBlock.js';
+import { MermaidBlock, resetMermaidInitStateForTest } from './MermaidBlock.js';
 
 describe('MermaidBlock Component', () => {
   beforeEach(() => {
+    resetMermaidInitStateForTest();
     initializeMock.mockReset();
     renderMock.mockReset();
     renderMock.mockResolvedValue({ svg: '<svg data-testid="rendered-svg"><rect /></svg>' });
@@ -236,5 +237,19 @@ describe('MermaidBlock Component', () => {
 
     expect(screen.queryByTestId('first-svg')).not.toBeInTheDocument();
     expect(screen.getByTestId('second-svg')).toBeInTheDocument();
+  });
+
+  it('initializes mermaid only once when two blocks mount simultaneously with the same theme', async () => {
+    render(
+      <div>
+        <MermaidBlock code={'graph TD; A-->B;'} />
+        <MermaidBlock code={'graph TD; C-->D;'} />
+      </div>,
+    );
+
+    await waitFor(() => {
+      expect(renderMock).toHaveBeenCalledTimes(2);
+    });
+    expect(initializeMock).toHaveBeenCalledTimes(1);
   });
 });

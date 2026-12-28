@@ -1,7 +1,11 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { DecisionModelPublicConfig, DecisionStatsSnapshot } from '@harni/types';
+import type {
+  DecisionModelPublicConfig,
+  DecisionStatsSnapshot,
+  UsageLayerSummary,
+} from '@harni/types';
 import { DecisionModelSection } from './DecisionModelSection.js';
 import { useAgentStore } from '../../../store/useAgentStore.js';
 import { setCurrentLocale } from '../../../i18n/index.js';
@@ -203,6 +207,11 @@ describe('DecisionModelSection', () => {
         successRate: 0.5,
         totalLatencyMs: 200,
         avgLatencyMs: 50,
+        totalInputTokens: 900,
+        totalOutputTokens: 100,
+        totalTokens: 1000,
+        estimatedCostUsd: 0.00013,
+        usageReportedCalls: 3,
         lastSuccessAt: 1_700_000_001_000,
         lastFallbackAt: 1_700_000_002_000,
         lastFailureAt: 1_700_000_003_000,
@@ -219,6 +228,11 @@ describe('DecisionModelSection', () => {
           successRate: 0.3333,
           totalLatencyMs: 120,
           avgLatencyMs: 40,
+          totalInputTokens: 400,
+          totalOutputTokens: 40,
+          totalTokens: 440,
+          estimatedCostUsd: 0.00006,
+          usageReportedCalls: 2,
           lastFailureAt: 1_700_000_003_000,
           lastErrorType: 'http_429',
           lastErrorMessage: 'Rate limit reached',
@@ -231,6 +245,11 @@ describe('DecisionModelSection', () => {
           successRate: 1,
           totalLatencyMs: 80,
           avgLatencyMs: 80,
+          totalInputTokens: 500,
+          totalOutputTokens: 60,
+          totalTokens: 560,
+          estimatedCostUsd: 0.00007,
+          usageReportedCalls: 1,
         },
         connectionTest: {
           totalCalls: 2,
@@ -240,6 +259,11 @@ describe('DecisionModelSection', () => {
           successRate: 0.5,
           totalLatencyMs: 30,
           avgLatencyMs: 15,
+          totalInputTokens: 0,
+          totalOutputTokens: 0,
+          totalTokens: 0,
+          estimatedCostUsd: 0,
+          usageReportedCalls: 0,
         },
       },
       byModel: [],
@@ -264,6 +288,11 @@ describe('DecisionModelSection', () => {
           latencyMs: 25,
           confidence: 0.61,
           detail: 'intent=general (0.61 < 0.75)',
+          inputTokens: 400,
+          outputTokens: 40,
+          totalTokens: 440,
+          estimatedCostUsd: 0.00006,
+          usageReported: true,
           timestamp: 1_700_000_002_000,
         },
         {
@@ -274,6 +303,11 @@ describe('DecisionModelSection', () => {
           outcome: 'success',
           latencyMs: 80,
           detail: 'kept 2/5 candidates',
+          inputTokens: 500,
+          outputTokens: 60,
+          totalTokens: 560,
+          estimatedCostUsd: 0.00007,
+          usageReported: true,
           timestamp: 1_700_000_001_000,
         },
       ],
@@ -290,6 +324,11 @@ describe('DecisionModelSection', () => {
         successRate: 0,
         totalLatencyMs: 0,
         avgLatencyMs: 0,
+        totalInputTokens: 0,
+        totalOutputTokens: 0,
+        totalTokens: 0,
+        estimatedCostUsd: 0,
+        usageReportedCalls: 0,
       },
       byFeature: {
         subagentIntent: {
@@ -300,6 +339,11 @@ describe('DecisionModelSection', () => {
           successRate: 0,
           totalLatencyMs: 0,
           avgLatencyMs: 0,
+          totalInputTokens: 0,
+          totalOutputTokens: 0,
+          totalTokens: 0,
+          estimatedCostUsd: 0,
+          usageReportedCalls: 0,
         },
         memoryRerank: {
           totalCalls: 0,
@@ -309,6 +353,11 @@ describe('DecisionModelSection', () => {
           successRate: 0,
           totalLatencyMs: 0,
           avgLatencyMs: 0,
+          totalInputTokens: 0,
+          totalOutputTokens: 0,
+          totalTokens: 0,
+          estimatedCostUsd: 0,
+          usageReportedCalls: 0,
         },
         connectionTest: {
           totalCalls: 0,
@@ -318,6 +367,11 @@ describe('DecisionModelSection', () => {
           successRate: 0,
           totalLatencyMs: 0,
           avgLatencyMs: 0,
+          totalInputTokens: 0,
+          totalOutputTokens: 0,
+          totalTokens: 0,
+          estimatedCostUsd: 0,
+          usageReportedCalls: 0,
         },
       },
       byModel: [],
@@ -326,8 +380,99 @@ describe('DecisionModelSection', () => {
       updatedAt: 1_700_000_004_000,
     };
 
+    const sampleUsage: UsageLayerSummary = {
+      production: {
+        inputTokens: 8000,
+        outputTokens: 1000,
+        totalTokens: 9000,
+        mainTokens: 7000,
+        subagentTokens: 2000,
+        estimatedCostUsd: 0.039,
+        taskCount: 1,
+      },
+      decision: {
+        calls: 4,
+        inputTokens: 900,
+        outputTokens: 100,
+        totalTokens: 1000,
+        estimatedCostUsd: 0.00013,
+        usageReportedCalls: 3,
+      },
+      combinedTokens: 10000,
+      combinedEstimatedCostUsd: 0.03913,
+      decisionTokenShare: 0.1,
+      decisionCostShare: 0.0033,
+      bySession: [
+        {
+          sessionId: 'sess_usage_1',
+          title: 'Refactor Auth Flow',
+          production: {
+            provider: 'anthropic',
+            model: 'claude-sonnet-4-5',
+            inputTokens: 8000,
+            outputTokens: 1000,
+            totalTokens: 9000,
+            estimatedCostUsd: 0.039,
+            main: { inputTokens: 6000, outputTokens: 1000, totalTokens: 7000, estimatedCostUsd: 0.033 },
+            subagents: { inputTokens: 2000, outputTokens: 0, totalTokens: 2000, estimatedCostUsd: 0.006 },
+            turns: 3,
+          },
+          decision: {
+            provider: 'gemini',
+            model: 'gemini-decision-2',
+            inputTokens: 900,
+            outputTokens: 100,
+            totalTokens: 1000,
+            estimatedCostUsd: 0.00013,
+            totalCalls: 4,
+            successCount: 2,
+            fallbackCount: 1,
+            failureCount: 1,
+            usageReportedCalls: 3,
+            byFeature: {
+              subagentIntent: { calls: 3, inputTokens: 400, outputTokens: 40, totalTokens: 440, estimatedCostUsd: 0.00006 },
+              memoryRerank: { calls: 1, inputTokens: 500, outputTokens: 60, totalTokens: 560, estimatedCostUsd: 0.00007 },
+            },
+          },
+          combinedTokens: 10000,
+          combinedEstimatedCostUsd: 0.03913,
+          decisionTokenShare: 0.1,
+          decisionCostShare: 0.0033,
+          updatedAt: 1_700_000_003_000,
+        },
+      ],
+      updatedAt: 1_700_000_003_000,
+    };
+
+    const emptyUsage: UsageLayerSummary = {
+      production: {
+        inputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        mainTokens: 0,
+        subagentTokens: 0,
+        estimatedCostUsd: 0,
+        taskCount: 0,
+      },
+      decision: {
+        calls: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        estimatedCostUsd: 0,
+        usageReportedCalls: 0,
+      },
+      combinedTokens: 0,
+      combinedEstimatedCostUsd: 0,
+      decisionTokenShare: 0,
+      decisionCostShare: 0,
+      bySession: [],
+      updatedAt: 1_700_000_004_000,
+    };
+
     let statsFetchCount = 0;
     let resetCallCount = 0;
+    let wasReset = false;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = getUrlString(input);
       const method = init?.method ?? 'GET';
@@ -340,14 +485,21 @@ describe('DecisionModelSection', () => {
       }
       if (url.includes('/api/decision/stats/reset') && method === 'POST') {
         resetCallCount += 1;
+        wasReset = true;
         return new Response(JSON.stringify(emptyStats), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/decision/usage') && method === 'GET') {
+        return new Response(JSON.stringify(wasReset ? emptyUsage : sampleUsage), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         });
       }
       if (url.includes('/api/decision/stats') && method === 'GET') {
         statsFetchCount += 1;
-        return new Response(JSON.stringify(sampleStats), {
+        return new Response(JSON.stringify(wasReset ? emptyStats : sampleStats), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         });
@@ -366,10 +518,24 @@ describe('DecisionModelSection', () => {
     expect(screen.getByText('Latest Runtime Failure')).toBeInTheDocument();
     expect(screen.getByText('Rate limit reached')).toBeInTheDocument();
 
+    // Token & Cost KPI strip + Decision vs Production comparison card
+    expect(await screen.findByTestId('decision-vs-production-card')).toBeInTheDocument();
+    expect(screen.getByText('Decision Tokens')).toBeInTheDocument();
+    expect(screen.getByText('Decision Est. Cost')).toBeInTheDocument();
+    expect(screen.getByText('10% tok · 0% cost')).toBeInTheDocument();
+    expect(screen.getByText('3/4 reported')).toBeInTheDocument();
+    expect(screen.getByText('440 tok (400 in · 40 out) · <$0.0001')).toBeInTheDocument();
+
+    // Expand per-task breakdown
+    fireEvent.click(screen.getByRole('button', { name: /Per-Task Token & Cost Breakdown \(1\)/i }));
+    expect(screen.getByText('Refactor Auth Flow')).toBeInTheDocument();
+    expect(screen.getByText('Dec 10%')).toBeInTheDocument();
+
     // Expand recent events details
     fireEvent.click(screen.getByRole('button', { name: /Recent Call & Error Details \(3\)/i }));
     expect(screen.getByText('intent=general (0.61 < 0.75)')).toBeInTheDocument();
     expect(screen.getByText('kept 2/5 candidates')).toBeInTheDocument();
+    expect(screen.getByText('440 tok')).toBeInTheDocument();
 
     // Filter failures
     fireEvent.click(screen.getByRole('button', { name: 'Failures (1)' }));
@@ -422,6 +588,11 @@ describe('DecisionModelSection', () => {
               successRate: 0,
               totalLatencyMs: 0,
               avgLatencyMs: 0,
+              totalInputTokens: 0,
+              totalOutputTokens: 0,
+              totalTokens: 0,
+              estimatedCostUsd: 0,
+              usageReportedCalls: 0,
             },
             byFeature: {
               subagentIntent: {
@@ -432,6 +603,11 @@ describe('DecisionModelSection', () => {
                 successRate: 0,
                 totalLatencyMs: 0,
                 avgLatencyMs: 0,
+                totalInputTokens: 0,
+                totalOutputTokens: 0,
+                totalTokens: 0,
+                estimatedCostUsd: 0,
+                usageReportedCalls: 0,
               },
               memoryRerank: {
                 totalCalls: 0,
@@ -441,6 +617,11 @@ describe('DecisionModelSection', () => {
                 successRate: 0,
                 totalLatencyMs: 0,
                 avgLatencyMs: 0,
+                totalInputTokens: 0,
+                totalOutputTokens: 0,
+                totalTokens: 0,
+                estimatedCostUsd: 0,
+                usageReportedCalls: 0,
               },
               connectionTest: {
                 totalCalls: 0,
@@ -450,6 +631,11 @@ describe('DecisionModelSection', () => {
                 successRate: 0,
                 totalLatencyMs: 0,
                 avgLatencyMs: 0,
+                totalInputTokens: 0,
+                totalOutputTokens: 0,
+                totalTokens: 0,
+                estimatedCostUsd: 0,
+                usageReportedCalls: 0,
               },
             },
             byModel: [],

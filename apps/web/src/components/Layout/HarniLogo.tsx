@@ -9,8 +9,9 @@ export interface HarniLogoProps {
 
 /**
  * Harni Brand Logo
- * Features a modern stylized 'H' combining twin code pillars
- * harmonized by a central AI quantum spark core.
+ * Obsidian rounded-square badge featuring a geometric terminal 'H'
+ * with a cyan-to-violet gradient crossbar and subtle AI spark.
+ * Kept visually aligned with apps/desktop/build/icon.svg.
  */
 export const HarniLogo: React.FC<HarniLogoProps> = ({
   size = 32,
@@ -21,101 +22,82 @@ export const HarniLogo: React.FC<HarniLogoProps> = ({
   return (
     <div className={`inline-flex items-center gap-2.5 ${className}`}>
       <div
-        className="relative flex items-center justify-center shrink-0 rounded-xl overflow-hidden shadow-soft select-none transition-transform duration-200 hover:scale-105"
+        className="relative flex items-center justify-center shrink-0 overflow-hidden select-none transition-transform duration-200 hover:scale-105"
         style={{ width: size, height: size }}
       >
         <svg
           width={size}
           height={size}
-          viewBox="0 0 32 32"
+          viewBox="88 88 848 848"
           fill="none"
           xmlns="http://www.w3.org/2000/svg"
           className="w-full h-full"
           aria-label="harni logo"
         >
           <defs>
-            {/* Ambient Background Gradient (Morandi Indigo to Soft Violet) */}
+            {/* 深炭藍黑基底漸層 */}
             <linearGradient id="harni-bg-grad" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stopColor="#4F46E5" />
-              <stop offset="50%" stopColor="#6366F1" />
-              <stop offset="100%" stopColor="#7C3AED" />
+              <stop offset="0%" stopColor="#1E293B" />
+              <stop offset="100%" stopColor="#0F172A" />
             </linearGradient>
 
-            {/* Spark & Energy Gradient */}
-            <linearGradient id="harni-spark-grad" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stopColor="#FFFFFF" />
-              <stop offset="60%" stopColor="#E0E7FF" />
-              <stop offset="100%" stopColor="#38BDF8" />
+            {/* 內層柔和光暈 */}
+            <radialGradient id="harni-ambient-glow" cx="72%" cy="24%" r="60%">
+              <stop offset="0%" stopColor="#38BDF8" stopOpacity="0.24" />
+              <stop offset="55%" stopColor="#A78BFA" stopOpacity="0.10" />
+              <stop offset="100%" stopColor="#0F172A" stopOpacity="0" />
+            </radialGradient>
+
+            {/* 主品牌漸層：曜藍天青 → 柔霧薰衣草紫 */}
+            <linearGradient id="harni-accent-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stopColor="#38BDF8" />
+              <stop offset="100%" stopColor="#A78BFA" />
             </linearGradient>
 
-            {/* Pillar Gradient */}
-            <linearGradient id="harni-pillar-grad" x1="0%" y1="0%" x2="0%" y2="100%">
-              <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.95" />
-              <stop offset="100%" stopColor="#E0E7FF" stopOpacity="0.82" />
+            {/* 外框細微描邊漸層 */}
+            <linearGradient id="harni-border-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stopColor="#475569" stopOpacity="0.9" />
+              <stop offset="100%" stopColor="#1E293B" stopOpacity="0.4" />
             </linearGradient>
-
-            {/* Core Glow Filter */}
-            <filter id="harni-core-glow" x="-25%" y="-25%" width="150%" height="150%">
-              <feGaussianBlur stdDeviation="0.8" result="blur" />
-              <feComposite in="SourceGraphic" in2="blur" operator="over" />
-            </filter>
           </defs>
 
-          {/* Squircle Badge Background */}
-          <rect width="32" height="32" rx="9" fill="url(#harni-bg-grad)" />
-
-          {/* Inner Specular Highlight Rim */}
+          {/* 圓角方形底板 */}
+          <rect x="88" y="88" width="848" height="848" rx="192" fill="url(#harni-bg-grad)" />
+          <rect x="88" y="88" width="848" height="848" rx="192" fill="url(#harni-ambient-glow)" />
           <rect
-            x="0.75"
-            y="0.75"
-            width="30.5"
-            height="30.5"
-            rx="8.25"
-            stroke="white"
-            strokeOpacity="0.22"
-            strokeWidth="0.75"
+            x="92"
+            y="92"
+            width="840"
+            height="840"
+            rx="188"
+            fill="none"
+            stroke="url(#harni-border-grad)"
+            strokeWidth="8"
           />
 
-          {/* Subtle Top-Lighting Sheen */}
-          <ellipse cx="16" cy="3" rx="11" ry="3.5" fill="white" fillOpacity="0.16" />
+          {/* 幾何 H 主體：左側柱（純白微冷灰） */}
+          <rect x="272" y="256" width="112" height="512" rx="40" fill="#F8FAFC" />
 
-          {/* Left Code Pillar */}
-          <rect
-            x="8"
-            y="7"
-            width="3.25"
-            height="18"
-            rx="1.6"
-            fill="url(#harni-pillar-grad)"
-          />
+          {/* 幾何 H 主體：右側柱（天青→薰衣草漸層） */}
+          <rect x="640" y="256" width="112" height="512" rx="40" fill="url(#harni-accent-grad)" />
 
-          {/* Right Code Pillar */}
-          <rect
-            x="20.75"
-            y="7"
-            width="3.25"
-            height="18"
-            rx="1.6"
-            fill="url(#harni-pillar-grad)"
-          />
-
-          {/* Connecting Crossbar */}
+          {/* 中央橫槓（結合終端機 > 箭頭與連線意象） */}
           <path
-            d="M 10 16 H 22"
-            stroke="url(#harni-spark-grad)"
-            strokeWidth="2.75"
-            strokeLinecap="round"
+            d="M348 456 H576 L628 512 L576 568 H348 Z"
+            fill="url(#harni-accent-grad)"
+            opacity="0.95"
           />
+          {/* 左柱內側柔和接縫高光 */}
+          <rect x="336" y="456" width="88" height="112" rx="16" fill="#F8FAFC" />
 
-          {/* Central AI Quantum Spark (Harmonious Intelligence Center) */}
+          {/* 終端機游標提示點（增強 Coding Agent 識別度） */}
+          <rect x="448" y="492" width="112" height="40" rx="20" fill="#0F172A" opacity="0.88" />
+
+          {/* 右上角極簡智能星芒 */}
           <path
-            d="M 16 10.5 Q 16 16 20.5 16 Q 16 16 16 21.5 Q 16 16 11.5 16 Q 16 16 16 10.5 Z"
-            fill="url(#harni-spark-grad)"
-            filter="url(#harni-core-glow)"
+            d="M780 206 L792 242 L828 254 L792 266 L780 302 L768 266 L732 254 L768 242 Z"
+            fill="#38BDF8"
           />
-
-          {/* Core Spark Pinpoint */}
-          <circle cx="16" cy="16" r="1.1" fill="#FFFFFF" />
         </svg>
       </div>
 

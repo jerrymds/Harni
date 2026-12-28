@@ -162,6 +162,22 @@ function copyResources() {
   safeCleanDir(webDistDest);
   fs.cpSync(webDistSrc, webDistDest, { recursive: true });
   console.log(`[dist] Copied web frontend into resources.`);
+
+  const buildSrc = path.join(desktopDir, 'build');
+  if (fs.existsSync(buildSrc)) {
+    const buildDest = path.join(deployDir, 'build');
+    safeCleanDir(buildDest);
+    fs.cpSync(buildSrc, buildDest, { recursive: true });
+    console.log(`[dist] Copied desktop build assets (icons) into deploy directory.`);
+
+    const iconPngSrc = path.join(buildSrc, 'icon.png');
+    if (fs.existsSync(iconPngSrc)) {
+      const resourcesDir = path.join(deployDir, 'resources');
+      fs.mkdirSync(resourcesDir, { recursive: true });
+      fs.copyFileSync(iconPngSrc, path.join(resourcesDir, 'icon.png'));
+      console.log(`[dist] Copied icon.png into resources.`);
+    }
+  }
 }
 
 // 1. Ensure dist exists (main.js)

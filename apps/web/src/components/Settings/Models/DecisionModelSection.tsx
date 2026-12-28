@@ -32,6 +32,7 @@ import {
   type DecisionProviderType,
   type DecisionStatsSnapshot,
   type DecisionTestResult,
+  type UsageLayerSummary,
 } from '@harni/types';
 import { useI18n } from '../../../i18n/useI18n.js';
 import { useAgentStore, useShallow } from '../../../store/useAgentStore.js';
@@ -151,6 +152,20 @@ function isDecisionStatsSnapshot(value: unknown): value is DecisionStatsSnapshot
   return Array.isArray(value.byModel) && Array.isArray(value.recentEvents);
 }
 
+function isUsageLayerSummary(value: unknown): value is UsageLayerSummary {
+  if (!isPlainRecord(value)) return false;
+  if (!isPlainRecord(value.production) || !isPlainRecord(value.decision)) return false;
+  return (
+    typeof value.production.totalTokens === 'number' &&
+    typeof value.production.estimatedCostUsd === 'number' &&
+    typeof value.decision.totalTokens === 'number' &&
+    typeof value.decision.estimatedCostUsd === 'number' &&
+    typeof value.combinedTokens === 'number' &&
+    typeof value.combinedEstimatedCostUsd === 'number' &&
+    Array.isArray(value.bySession)
+  );
+}
+
 function clampNumber(value: number, min: number, max: number, fallback: number): number {
   if (!Number.isFinite(value)) return fallback;
   return Math.min(max, Math.max(min, value));
@@ -203,6 +218,7 @@ export const DecisionModelSection: React.FC = () => {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [stats, setStats] = useState<DecisionStatsSnapshot | null>(null);
+  const [usageSummary, setUsageSummary] = useState<UsageLayerSummary | null>(null);
   const [isLoadingStats, setIsLoadingStats] = useState<boolean>(false);
   const [isResettingStats, setIsResettingStats] = useState<boolean>(false);
   const [statsError, setStatsError] = useState<string | null>(null);
@@ -252,27 +268,41 @@ export const DecisionModelSection: React.FC = () => {
       setStatsError(null);
     }
     try {
-      const res = await apiFetch('/api/decision/stats');
-      if (!mountedRef.current || !res) return;
-      if (!res.ok) {
+      const [statsRes, usageRes] = await Promise.all([
+        apiFetch('/api/decision/stats'),
+        apiFetch('/api/decision/usage').catch(() => null),
+      ]);
+      if (!mountedRef.current) return;
+      if (usageRes && usageRes.ok) {
+        try {
+          const usageData: unknown = await usageRes.json();
+          if (mountedRef.current && isUsageLayerSummary(usageData)) {
+            setUsageSummary(usageData);
+          }
+        } catch {
+          // Ignore malformed optional usage summary
+        }
+      }
+      if (!statsRes) return;
+      if (!statsRes.ok) {
         if (showError) {
           let errData: unknown = null;
           try {
-            errData = await res.json();
+            errData = await statsRes.json();
           } catch {
             errData = null;
           }
           if (mountedRef.current) {
             setStatsError(
               t('settings.models.decision.stats.loadError', {
-                error: extractErrorMessage(errData, `HTTP ${res.status}`),
+                error: extractErrorMessage(errData, `HTTP ${statsRes.status}`),
               }),
             );
           }
         }
         return;
       }
-      const data: unknown = await res.json();
+      const data: unknown = await statsRes.json();
       if (!mountedRef.current) return;
       if (isDecisionStatsSnapshot(data)) {
         setStats(data);
@@ -315,9 +345,8 @@ export const DecisionModelSection: React.FC = () => {
       }
       if (isDecisionStatsSnapshot(data)) {
         setStats(data);
-      } else {
-        await loadStats(false);
       }
+      await loadStats(false);
     } catch (err) {
       if (!mountedRef.current) return;
       const errMsg = err instanceof Error ? err.message : String(err);
@@ -1049,6 +1078,7 @@ export const DecisionModelSection: React.FC = () => {
           {/* Execution Statistics */}
           <DecisionModelStatsPanel
             stats={stats}
+            usageSummary={usageSummary}
             isLoading={isLoadingStats}
             isResetting={isResettingStats}
             error={statsError}

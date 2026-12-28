@@ -6,15 +6,22 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  Coins,
+  Cpu,
+  Layers,
+  PieChart,
   RefreshCw,
   RotateCcw,
+  Scale,
   XCircle,
 } from 'lucide-react';
-import type {
-  DecisionCallOutcome,
-  DecisionErrorType,
-  DecisionStatFeature,
-  DecisionStatsSnapshot,
+import {
+  formatCostUsd,
+  type DecisionCallOutcome,
+  type DecisionErrorType,
+  type DecisionStatFeature,
+  type DecisionStatsSnapshot,
+  type UsageLayerSummary,
 } from '@harni/types';
 import { useI18n } from '../../../i18n/useI18n.js';
 
@@ -22,6 +29,7 @@ type EventFilter = 'all' | 'failure' | 'fallback';
 
 interface DecisionModelStatsPanelProps {
   stats: DecisionStatsSnapshot | null;
+  usageSummary?: UsageLayerSummary | null;
   isLoading: boolean;
   isResetting: boolean;
   error: string | null;
@@ -42,6 +50,7 @@ function formatEventTime(timestamp?: number): string {
 
 export const DecisionModelStatsPanel: React.FC<DecisionModelStatsPanelProps> = ({
   stats,
+  usageSummary = null,
   isLoading,
   isResetting,
   error,
@@ -50,6 +59,7 @@ export const DecisionModelStatsPanel: React.FC<DecisionModelStatsPanelProps> = (
 }) => {
   const { t } = useI18n();
   const [isDetailsOpen, setIsDetailsOpen] = useState<boolean>(false);
+  const [isPerTaskOpen, setIsPerTaskOpen] = useState<boolean>(false);
   const [filter, setFilter] = useState<EventFilter>('all');
 
   const totals = stats?.totals;
@@ -58,12 +68,42 @@ export const DecisionModelStatsPanel: React.FC<DecisionModelStatsPanelProps> = (
   const testStats = stats?.byFeature.connectionTest;
   const recentEvents = stats?.recentEvents ?? [];
 
-  const hasAnyData = Boolean(
+  const hasDecisionData = Boolean(
     stats &&
       (stats.totals.totalCalls > 0 ||
         stats.byFeature.connectionTest.totalCalls > 0 ||
         stats.recentEvents.length > 0),
   );
+  const hasUsageLayerData = Boolean(
+    usageSummary &&
+      (usageSummary.combinedTokens > 0 ||
+        usageSummary.production.taskCount > 0 ||
+        usageSummary.decision.calls > 0 ||
+        usageSummary.bySession.length > 0),
+  );
+  const hasAnyData = hasDecisionData || hasUsageLayerData;
+
+  const decTotalTokens = totals?.totalTokens ?? 0;
+  const decInputTokens = totals?.totalInputTokens ?? 0;
+  const decOutputTokens = totals?.totalOutputTokens ?? 0;
+  const decEstimatedCostUsd = totals?.estimatedCostUsd ?? 0;
+  const decUsageReportedCalls = totals?.usageReportedCalls ?? 0;
+  const decShareTokenPct =
+    usageSummary && usageSummary.combinedTokens > 0
+      ? Math.round(usageSummary.decisionTokenShare * 100)
+      : 0;
+  const decShareCostPct =
+    usageSummary && usageSummary.combinedEstimatedCostUsd > 0
+      ? Math.round(usageSummary.decisionCostShare * 100)
+      : 0;
+  const prodShareTokenPct =
+    usageSummary && usageSummary.combinedTokens > 0
+      ? Math.max(0, 100 - decShareTokenPct)
+      : 0;
+  const prodShareCostPct =
+    usageSummary && usageSummary.combinedEstimatedCostUsd > 0
+      ? Math.max(0, 100 - decShareCostPct)
+      : 0;
 
   const failureEventsCount = recentEvents.filter((e) => e.outcome === 'failure').length;
   const fallbackEventsCount = recentEvents.filter((e) => e.outcome === 'fallback').length;
@@ -165,12 +205,18 @@ export const DecisionModelStatsPanel: React.FC<DecisionModelStatsPanelProps> = (
       )}
 
       {/* Body */}
-      {!stats || !hasAnyData ? (
+      {!hasAnyData ? (
         <p className="py-2 text-[11px] text-ag-textMuted">
           {t('settings.models.decision.stats.emptyState')}
         </p>
       ) : (
         <div className="space-y-3">
+          {!hasDecisionData ? (
+            <p className="py-1 text-[11px] text-ag-textMuted">
+              {t('settings.models.decision.stats.emptyState')}
+            </p>
+          ) : stats ? (
+            <>
           {/* 4 KPI Tiles (runtime calls only) */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             <div className="rounded-lg border border-emerald-200/80 bg-emerald-50/50 px-2.5 py-2">
@@ -214,6 +260,68 @@ export const DecisionModelStatsPanel: React.FC<DecisionModelStatsPanelProps> = (
             </div>
           </div>
 
+          {/* 3-Tile Decision Token & Cost Strip */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <div className="rounded-lg border border-indigo-200/80 bg-indigo-50/40 px-2.5 py-2">
+              <div className="flex items-center space-x-1 text-[10px] font-medium text-indigo-700">
+                <Layers className="h-3 w-3 shrink-0" />
+                <span>{t('settings.models.decision.stats.metricDecisionTokens')}</span>
+              </div>
+              <div className="mt-0.5 font-mono text-sm font-semibold text-indigo-900">
+                {decTotalTokens.toLocaleString()}
+              </div>
+              <div className="mt-0.5 font-mono text-[10px] text-indigo-700/80">
+                {t('settings.models.decision.stats.tokensBreakdownShort', {
+                  input: decInputTokens.toLocaleString(),
+                  output: decOutputTokens.toLocaleString(),
+                })}
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-sky-200/80 bg-sky-50/40 px-2.5 py-2">
+              <div className="flex items-center space-x-1 text-[10px] font-medium text-sky-700">
+                <Coins className="h-3 w-3 shrink-0" />
+                <span>{t('settings.models.decision.stats.metricDecisionCost')}</span>
+              </div>
+              <div className="mt-0.5 font-mono text-sm font-semibold text-sky-900">
+                {formatCostUsd(decEstimatedCostUsd)}
+              </div>
+              <div className="mt-0.5 font-mono text-[10px] text-sky-700/80">
+                {t('settings.models.decision.stats.reportedRatio', {
+                  reported: decUsageReportedCalls,
+                  total: stats.totals.totalCalls,
+                })}
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-ag-border bg-ag-sidebar/50 px-2.5 py-2 space-y-1">
+              <div className="flex items-center space-x-1 text-[10px] font-medium text-ag-textMuted">
+                <PieChart className="h-3 w-3 shrink-0" />
+                <span>{t('settings.models.decision.stats.metricShareOfTotal')}</span>
+              </div>
+              <div className="font-mono text-xs font-semibold text-ag-textPrimary">
+                {usageSummary && usageSummary.combinedTokens > 0
+                  ? t('settings.models.decision.stats.shareSummaryValue', {
+                      tokenPct: decShareTokenPct,
+                      costPct: decShareCostPct,
+                    })
+                  : t('settings.models.decision.stats.notAvailable')}
+              </div>
+              {usageSummary && usageSummary.combinedTokens > 0 && (
+                <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-ag-border/60">
+                  <div
+                    className="h-full bg-indigo-500 transition-all"
+                    style={{ width: `${decShareTokenPct}%` }}
+                  />
+                  <div
+                    className="h-full bg-amber-500 transition-all"
+                    style={{ width: `${prodShareTokenPct}%` }}
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+
           {/* Per-feature breakdown */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             {intentStats && (
@@ -233,6 +341,17 @@ export const DecisionModelStatsPanel: React.FC<DecisionModelStatsPanelProps> = (
                     failure: intentStats.failureCount,
                   })}
                 </div>
+                {((intentStats.totalTokens ?? 0) > 0 ||
+                  (intentStats.estimatedCostUsd ?? 0) > 0) && (
+                  <div className="font-mono text-[10px] text-indigo-700">
+                    {t('settings.models.decision.stats.featureUsageLine', {
+                      tokens: (intentStats.totalTokens ?? 0).toLocaleString(),
+                      input: (intentStats.totalInputTokens ?? 0).toLocaleString(),
+                      output: (intentStats.totalOutputTokens ?? 0).toLocaleString(),
+                      cost: formatCostUsd(intentStats.estimatedCostUsd ?? 0),
+                    })}
+                  </div>
+                )}
               </div>
             )}
 
@@ -253,6 +372,17 @@ export const DecisionModelStatsPanel: React.FC<DecisionModelStatsPanelProps> = (
                     failure: rerankStats.failureCount,
                   })}
                 </div>
+                {((rerankStats.totalTokens ?? 0) > 0 ||
+                  (rerankStats.estimatedCostUsd ?? 0) > 0) && (
+                  <div className="font-mono text-[10px] text-indigo-700">
+                    {t('settings.models.decision.stats.featureUsageLine', {
+                      tokens: (rerankStats.totalTokens ?? 0).toLocaleString(),
+                      input: (rerankStats.totalInputTokens ?? 0).toLocaleString(),
+                      output: (rerankStats.totalOutputTokens ?? 0).toLocaleString(),
+                      cost: formatCostUsd(rerankStats.estimatedCostUsd ?? 0),
+                    })}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -291,6 +421,204 @@ export const DecisionModelStatsPanel: React.FC<DecisionModelStatsPanelProps> = (
               <p className="break-words font-mono text-[10.5px] text-rose-900 leading-relaxed">
                 {stats.totals.lastErrorMessage}
               </p>
+            </div>
+          )}
+            </>
+          ) : null}
+
+          {/* Decision vs Production Layer Comparison Card */}
+          {hasUsageLayerData && usageSummary && (
+            <div
+              data-testid="decision-vs-production-card"
+              className="rounded-lg border border-ag-border bg-white p-3 space-y-2.5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-ag-textPrimary">
+                  {t('settings.models.decision.stats.layerComparisonTitle')}
+                </span>
+                <span className="inline-flex items-center rounded-full border border-ag-border bg-ag-sidebar px-2 py-0.5 text-[10px] font-medium text-ag-textMuted">
+                  {t('settings.models.decision.stats.layerComparisonBadge', {
+                    count: usageSummary.bySession.length,
+                  })}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div className="rounded-lg border border-indigo-200/70 bg-indigo-50/40 px-2.5 py-2 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-indigo-800">
+                      <Scale className="h-3 w-3 shrink-0" />
+                      {t('settings.models.decision.stats.decisionLayerLabel')}
+                    </span>
+                    <span className="font-mono text-[11px] font-semibold text-indigo-900">
+                      {formatCostUsd(usageSummary.decision.estimatedCostUsd)}
+                    </span>
+                  </div>
+                  <div className="font-mono text-xs font-bold text-indigo-900">
+                    {t('settings.models.decision.stats.tokensValueShort', {
+                      count: usageSummary.decision.totalTokens.toLocaleString(),
+                    })}
+                  </div>
+                  <div className="text-[10px] text-indigo-700/90 font-mono">
+                    {t('settings.models.decision.stats.layerDecisionMeta', {
+                      calls: usageSummary.decision.calls,
+                      input: usageSummary.decision.inputTokens.toLocaleString(),
+                      output: usageSummary.decision.outputTokens.toLocaleString(),
+                    })}
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-amber-200/70 bg-amber-50/40 px-2.5 py-2 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-amber-800">
+                      <Cpu className="h-3 w-3 shrink-0" />
+                      {t('settings.models.decision.stats.productionLayerLabel')}
+                    </span>
+                    <span className="font-mono text-[11px] font-semibold text-amber-900">
+                      {formatCostUsd(usageSummary.production.estimatedCostUsd)}
+                    </span>
+                  </div>
+                  <div className="font-mono text-xs font-bold text-amber-900">
+                    {t('settings.models.decision.stats.tokensValueShort', {
+                      count: usageSummary.production.totalTokens.toLocaleString(),
+                    })}
+                  </div>
+                  <div className="text-[10px] text-amber-800/90 font-mono">
+                    {t('settings.models.decision.stats.layerProductionMeta', {
+                      tasks: usageSummary.production.taskCount,
+                      main: usageSummary.production.mainTokens.toLocaleString(),
+                      sub: usageSummary.production.subagentTokens.toLocaleString(),
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              {/* Dual-layer split bars */}
+              {usageSummary.combinedTokens > 0 && (
+                <div className="space-y-1">
+                  <div className="flex h-2 w-full overflow-hidden rounded-full bg-ag-border/50">
+                    <div
+                      className="h-full bg-indigo-500 transition-all"
+                      style={{ width: `${decShareTokenPct}%` }}
+                    />
+                    <div
+                      className="h-full bg-amber-500 transition-all"
+                      style={{ width: `${prodShareTokenPct}%` }}
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-ag-textMuted">
+                    <span className="inline-flex items-center gap-1">
+                      <span className="h-1.5 w-1.5 rounded-full bg-indigo-500" />
+                      {t('settings.models.decision.stats.decisionLayerLabel')}:{' '}
+                      {t('settings.models.decision.stats.layerShareLabel', {
+                        percent: decShareTokenPct,
+                      })}{' '}
+                      ·{' '}
+                      {t('settings.models.decision.stats.layerCostShareLabel', {
+                        percent: decShareCostPct,
+                      })}
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+                      {t('settings.models.decision.stats.productionLayerLabel')}:{' '}
+                      {t('settings.models.decision.stats.layerShareLabel', {
+                        percent: prodShareTokenPct,
+                      })}{' '}
+                      ·{' '}
+                      {t('settings.models.decision.stats.layerCostShareLabel', {
+                        percent: prodShareCostPct,
+                      })}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              <p className="text-[10px] text-ag-textMuted leading-relaxed">
+                {t('settings.models.decision.stats.pricingEstimateNote')}
+              </p>
+
+              {/* Expandable Per-Task Breakdown */}
+              <div className="space-y-1.5 border-t border-ag-border pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsPerTaskOpen((prev) => !prev)}
+                  aria-expanded={isPerTaskOpen}
+                  className="inline-flex items-center space-x-1.5 text-[11px] font-medium text-ag-textMuted hover:text-ag-textPrimary transition-colors cursor-pointer"
+                >
+                  {isPerTaskOpen ? (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  )}
+                  <span>
+                    {t('settings.models.decision.stats.perTaskToggle', {
+                      count: usageSummary.bySession.length,
+                    })}
+                  </span>
+                </button>
+
+                {isPerTaskOpen && (
+                  usageSummary.bySession.length === 0 ? (
+                    <p className="py-1 text-[10.5px] text-ag-textMuted">
+                      {t('settings.models.decision.stats.perTaskEmpty')}
+                    </p>
+                  ) : (
+                    <div className="max-h-56 overflow-y-auto space-y-1.5 pr-1">
+                      {usageSummary.bySession.map((item) => {
+                        const taskLabel =
+                          item.title ||
+                          t('settings.models.decision.stats.perTaskSessionUntitled', {
+                            id: item.sessionId.slice(0, 8),
+                          });
+                        const taskDecPct = Math.round(item.decisionTokenShare * 100);
+                        return (
+                          <div
+                            key={item.sessionId}
+                            className="rounded-lg border border-ag-border bg-ag-sidebar/40 px-2.5 py-2 space-y-1"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                <span className="truncate text-[11px] font-medium text-ag-textPrimary">
+                                  {taskLabel}
+                                </span>
+                                {item.production.model && (
+                                  <span className="truncate font-mono text-[10px] text-ag-textMuted">
+                                    {item.production.model}
+                                  </span>
+                                )}
+                              </div>
+                              <span className="inline-flex items-center rounded-full border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[9.5px] font-semibold text-indigo-700">
+                                {t('settings.models.decision.stats.perTaskSharePill', {
+                                  percent: taskDecPct,
+                                })}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] text-ag-textMuted">
+                              <span>
+                                {t('settings.models.decision.stats.perTaskProductionCol', {
+                                  tokens: item.production.totalTokens.toLocaleString(),
+                                  cost: formatCostUsd(item.production.estimatedCostUsd, {
+                                    priced: item.production.pricingSource !== 'unknown',
+                                  }),
+                                })}
+                              </span>
+                              <span className="text-indigo-700">
+                                {t('settings.models.decision.stats.perTaskDecisionCol', {
+                                  calls: item.decision.totalCalls,
+                                  tokens: item.decision.totalTokens.toLocaleString(),
+                                  cost: formatCostUsd(item.decision.estimatedCostUsd, {
+                                    priced: item.decision.pricingSource !== 'unknown',
+                                  }),
+                                })}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )
+                )}
+              </div>
             </div>
           )}
 
@@ -395,7 +723,21 @@ export const DecisionModelStatsPanel: React.FC<DecisionModelStatsPanelProps> = (
                               </span>
                             </div>
 
-                            <div className="flex items-center gap-2 shrink-0 text-[10px] text-ag-textMuted">
+                            <div className="flex flex-wrap items-center gap-2 shrink-0 text-[10px] text-ag-textMuted">
+                              {event.totalTokens !== undefined && event.totalTokens > 0 && (
+                                <span className="inline-flex items-center rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-indigo-700">
+                                  {t('settings.models.decision.stats.tokensValueShort', {
+                                    count: event.totalTokens.toLocaleString(),
+                                  })}
+                                </span>
+                              )}
+                              {event.totalTokens !== undefined &&
+                                event.totalTokens > 0 &&
+                                event.estimatedCostUsd !== undefined && (
+                                  <span className="inline-flex items-center rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-sky-700">
+                                    {formatCostUsd(event.estimatedCostUsd)}
+                                  </span>
+                                )}
                               <span className="font-mono">
                                 {t('settings.models.decision.stats.latencyValue', {
                                   ms: event.latencyMs,

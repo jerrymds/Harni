@@ -7,6 +7,26 @@ export interface MermaidBlockProps {
   code: string;
 }
 
+let mermaidModulePromise: Promise<typeof import('mermaid')> | null = null;
+let initializedMermaidInstance: unknown = null;
+let initializedMermaidTheme: 'dark' | 'default' | null = null;
+
+function loadMermaidSingleton(): Promise<typeof import('mermaid')> {
+  if (!mermaidModulePromise) {
+    mermaidModulePromise = import('mermaid').catch((err) => {
+      mermaidModulePromise = null;
+      throw err;
+    });
+  }
+  return mermaidModulePromise;
+}
+
+export function resetMermaidInitStateForTest(): void {
+  mermaidModulePromise = null;
+  initializedMermaidInstance = null;
+  initializedMermaidTheme = null;
+}
+
 export const MermaidBlock: React.FC<MermaidBlockProps> = memo(({ code }) => {
   const theme = useAgentStore((s) => s.theme);
   const isDark = theme === 'dark' || theme === 'charcoal';
@@ -46,15 +66,23 @@ export const MermaidBlock: React.FC<MermaidBlockProps> = memo(({ code }) => {
 
     const renderDiagram = async () => {
       try {
-        const mermaidMod = await import('mermaid');
+        const mermaidMod = await loadMermaidSingleton();
         if (isCancelled) return;
 
         const mermaid = mermaidMod.default;
-        mermaid.initialize({
-          startOnLoad: false,
-          theme: isDark ? 'dark' : 'default',
-          securityLevel: 'strict',
-        });
+        const targetTheme: 'dark' | 'default' = isDark ? 'dark' : 'default';
+        if (
+          initializedMermaidInstance !== mermaid ||
+          initializedMermaidTheme !== targetTheme
+        ) {
+          initializedMermaidInstance = mermaid;
+          initializedMermaidTheme = targetTheme;
+          mermaid.initialize({
+            startOnLoad: false,
+            theme: targetTheme,
+            securityLevel: 'strict',
+          });
+        }
 
         const result = await mermaid.render(uniqueId, trimmedCode);
         if (isCancelled) return;

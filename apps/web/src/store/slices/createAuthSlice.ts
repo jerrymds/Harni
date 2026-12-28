@@ -62,7 +62,11 @@ export const createAuthSlice: StateCreator<AgentStoreState, [], [], AuthSlice> =
     return false;
   },
 
-  loginWithGoogle: async (email?: string, name?: string): Promise<boolean> => {
+  loginWithGoogle: async (_email?: string, _name?: string): Promise<boolean> => {
+    const previousAuthenticatedAt = get().googleAuthInfo?.authenticatedAt || 0;
+    const isElectronEnv =
+      typeof navigator !== 'undefined' && /electron/i.test(navigator.userAgent);
+
     return new Promise((resolve) => {
       const width = 480;
       const height = 620;
@@ -80,11 +84,97 @@ export const createAuthSlice: StateCreator<AgentStoreState, [], [], AuthSlice> =
         console.warn('[createAuthSlice] Popup open failed:', e);
       }
 
+      let settled = false;
+      let completing = false;
+      let checkingStatus = false;
+      let closingCheckInFlight = false;
       let pollTimer: ReturnType<typeof setInterval> | null = null;
+      let focusListener: (() => void) | null = null;
+      const deadline = Date.now() + 3 * 60 * 1000;
 
       const cleanup = () => {
         window.removeEventListener('message', handleMessage);
-        if (pollTimer) clearInterval(pollTimer);
+        window.removeEventListener('harni:oauth-updated', handleOAuthUpdatedEvent);
+        if (focusListener) {
+          window.removeEventListener('focus', focusListener);
+          focusListener = null;
+        }
+        if (pollTimer) {
+          clearInterval(pollTimer);
+          pollTimer = null;
+        }
+      };
+
+      const finish = (ok: boolean) => {
+        if (settled) return;
+        if (!ok && completing) return;
+        settled = true;
+        cleanup();
+        resolve(ok);
+      };
+
+      const completeGoogleAuth = async (authData: {
+        email?: string;
+        name?: string;
+        picture?: string;
+        authenticatedAt?: number;
+      }) => {
+        if (settled || completing) return;
+        completing = true;
+        cleanup();
+        const newAuthInfo = {
+          authenticated: true,
+          email: authData.email,
+          name: authData.name,
+          picture: authData.picture,
+          authenticatedAt: authData.authenticatedAt ?? Date.now(),
+        };
+        set({ googleAuthInfo: newAuthInfo });
+        persistGoogleAuthMetadata(newAuthInfo);
+        await get().fetchCredentials();
+        await get().fetchModels('antigravity');
+        finish(true);
+      };
+
+      const checkGoogleStatusOnce = async () => {
+        if (settled || checkingStatus) return;
+        checkingStatus = true;
+        try {
+          const res = await apiFetch('/api/auth/google/status');
+          if (!res.ok) return;
+          const data = (await res.json()) as {
+            authenticated?: boolean;
+            email?: string;
+            name?: string;
+            picture?: string;
+            authenticatedAt?: number;
+          };
+          if (
+            data.authenticated &&
+            (data.authenticatedAt || 0) > previousAuthenticatedAt
+          ) {
+            await completeGoogleAuth(data);
+          }
+        } catch {
+          // Ignore transient polling failures
+        } finally {
+          checkingStatus = false;
+        }
+      };
+
+      const handleOAuthUpdatedEvent = (event: Event) => {
+        const customEvent = event as CustomEvent<{
+          provider?: string;
+          success?: boolean;
+          email?: string;
+          name?: string;
+          picture?: string;
+          authenticatedAt?: number;
+        }>;
+        const detail = customEvent.detail;
+        if (detail?.provider === 'google' && detail.success) {
+          void completeGoogleAuth(detail);
+        }
       };
 
       const handleMessage = async (event: MessageEvent) => {
@@ -100,63 +190,64 @@ export const createAuthSlice: StateCreator<AgentStoreState, [], [], AuthSlice> =
           event.data.data &&
           typeof event.data.data === 'object'
         ) {
-          cleanup();
-          const authData = event.data.data;
-          const newAuthInfo = {
-            authenticated: true,
-            email: authData.email,
-            name: authData.name,
-            picture: authData.picture,
-            authenticatedAt: authData.authenticatedAt,
-          };
-          set({ googleAuthInfo: newAuthInfo });
-          // Persist non-sensitive metadata to localStorage for immediate restore on page refresh
-          persistGoogleAuthMetadata(newAuthInfo);
-          await get().fetchCredentials();
-          await get().fetchModels('antigravity');
-          resolve(true);
+          await completeGoogleAuth(event.data.data);
         }
       };
 
       window.addEventListener('message', handleMessage);
+      window.addEventListener('harni:oauth-updated', handleOAuthUpdatedEvent);
+
+      // If popup was blocked or opened in external browser (Electron)
+      if (!authWindow) {
+        if (isElectronEnv) {
+          focusListener = () => {
+            void checkGoogleStatusOnce();
+          };
+          window.addEventListener('focus', focusListener);
+          pollTimer = setInterval(() => {
+            if (Date.now() >= deadline) {
+              finish(false);
+              return;
+            }
+            void checkGoogleStatusOnce();
+          }, 1000);
+          return;
+        }
+
+        cleanup();
+        apiFetch('/api/auth/google/status')
+          .then((res) => (res.ok ? res.json() : null))
+          .then(async (data) => {
+            if (data && data.authenticated) {
+              set({ googleAuthInfo: data });
+              persistGoogleAuthMetadata(data);
+              await get().fetchCredentials();
+              await get().fetchModels('antigravity');
+              resolve(true);
+            } else {
+              resolve(false);
+            }
+          })
+          .catch(() => resolve(false));
+        return;
+      }
 
       // Poll in case popup closes
       pollTimer = setInterval(async () => {
+        if (settled || closingCheckInFlight) return;
         if (authWindow && authWindow.closed) {
-          cleanup();
-          await get().fetchGoogleAuthStatus();
-          await get().fetchCredentials();
-          await get().fetchModels('antigravity');
-          resolve(get().googleAuthInfo?.authenticated || false);
-        }
-      }, 500);
-
-      // If popup was blocked or not allowed, fallback to direct login
-      if (!authWindow) {
-        cleanup();
-        apiFetch('/api/auth/google', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email, name }),
-        })
-          .then((res) => res.json())
-          .then(async (data) => {
-            const newAuthInfo = {
-              authenticated: true,
-              email: data.email,
-              name: data.name,
-              picture: data.picture,
-              authenticatedAt: data.authenticatedAt,
-            };
-            set({ googleAuthInfo: newAuthInfo });
-            // Persist non-sensitive metadata to localStorage
-            persistGoogleAuthMetadata(newAuthInfo);
+          closingCheckInFlight = true;
+          try {
+            cleanup();
+            await get().fetchGoogleAuthStatus();
             await get().fetchCredentials();
             await get().fetchModels('antigravity');
-            resolve(true);
-          })
-          .catch(() => resolve(false));
-      }
+            finish(get().googleAuthInfo?.authenticated || false);
+          } finally {
+            closingCheckInFlight = false;
+          }
+        }
+      }, 500);
     });
   },
 
@@ -258,21 +349,98 @@ export const createAuthSlice: StateCreator<AgentStoreState, [], [], AuthSlice> =
       const popup = window.open(data.url, 'OpenAIAuthPopup', 'width=520,height=720,status=no,menubar=no,toolbar=no');
       const deadline = Date.now() + 5 * 60 * 1000;
       return await new Promise<boolean>((resolve) => {
-        const timer = setInterval(async () => {
-          await get().fetchOpenAIAuthStatus();
-          const currentAuth = get().openaiAuthInfo;
-          if (currentAuth?.authenticated && (currentAuth.authenticatedAt || 0) > previousAuthenticatedAt) {
+        let settled = false;
+        let polling = false;
+        let timer: ReturnType<typeof setInterval> | null = null;
+
+        const cleanup = () => {
+          if (timer) {
             clearInterval(timer);
-            try { popup?.close(); } catch {}
-            await get().fetchCredentials();
-            await get().fetchModels('openai');
-            const models = get().availableModels.openai || [];
-            if (models.length && !models.some((m) => m.id === get().selectedModel)) get().setModel(models[0]!.id);
-            resolve(true);
-          } else if (Date.now() >= deadline || (popup && popup.closed)) {
-            clearInterval(timer);
-            resolve(false);
+            timer = null;
           }
+          window.removeEventListener('harni:oauth-updated', handleOAuthUpdated);
+          window.removeEventListener('focus', handleFocus);
+        };
+
+        let completing = false;
+        const finish = (ok: boolean) => {
+          if (settled) return;
+          if (!ok && completing) return;
+          settled = true;
+          cleanup();
+          if (ok) {
+            try {
+              popup?.close();
+            } catch {}
+          }
+          resolve(ok);
+        };
+
+        const completeOpenAIAuth = async () => {
+          if (settled || completing) return;
+          completing = true;
+          cleanup();
+          await get().fetchCredentials();
+          await get().fetchModels('openai');
+          const models = get().availableModels.openai || [];
+          if (models.length && !models.some((m) => m.id === get().selectedModel)) {
+            get().setModel(models[0]!.id);
+          }
+          finish(true);
+        };
+
+        const checkOnce = async () => {
+          if (settled || polling) return;
+          polling = true;
+          try {
+            await get().fetchOpenAIAuthStatus();
+            if (settled) return;
+            const currentAuth = get().openaiAuthInfo;
+            if (
+              currentAuth?.authenticated &&
+              (currentAuth.authenticatedAt || 0) > previousAuthenticatedAt
+            ) {
+              await completeOpenAIAuth();
+            } else if (Date.now() >= deadline || (popup && popup.closed)) {
+              finish(false);
+            }
+          } finally {
+            polling = false;
+          }
+        };
+
+        const handleOAuthUpdated = (event: Event) => {
+          const detail = (
+            event as CustomEvent<{
+              provider?: string;
+              success?: boolean;
+              email?: string;
+              plan?: string;
+              authenticatedAt?: number;
+            }>
+          ).detail;
+          if (detail?.provider === 'openai' && detail.success) {
+            set({
+              openaiAuthInfo: {
+                authenticated: true,
+                email: detail.email,
+                plan: detail.plan,
+                authenticatedAt: detail.authenticatedAt ?? Date.now(),
+              },
+            });
+            void completeOpenAIAuth();
+          }
+        };
+
+        const handleFocus = () => {
+          void checkOnce();
+        };
+
+        window.addEventListener('harni:oauth-updated', handleOAuthUpdated);
+        window.addEventListener('focus', handleFocus);
+
+        timer = setInterval(() => {
+          void checkOnce();
         }, 700);
       });
     } catch (err) {
@@ -333,7 +501,7 @@ export const createAuthSlice: StateCreator<AgentStoreState, [], [], AuthSlice> =
 
   deleteCredential: async (provider: string) => {
     try {
-      const res = await apiFetch(`/api/credentials/${provider}`, {
+      const res = await apiFetch(`/api/credentials/${encodeURIComponent(provider)}`, {
         method: 'DELETE',
       });
       if (res.ok) {
@@ -483,6 +651,8 @@ export const createAuthSlice: StateCreator<AgentStoreState, [], [], AuthSlice> =
             selectedProvider: sessionProvider,
             selectedModel: sessionModel,
             customBaseUrl: loadedUrls[sessionProvider] || '',
+            tokenUsage: targetSession.tokenUsage || { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+            usageBreakdown: targetSession.usageBreakdown || null,
           });
 
           // Fetch models for the active session's provider
@@ -531,6 +701,8 @@ export const createAuthSlice: StateCreator<AgentStoreState, [], [], AuthSlice> =
                     selectedProvider: targetProv,
                     selectedModel: targetSession.model || get().selectedModel,
                     customBaseUrl: loadedUrls[targetProv] || '',
+                    tokenUsage: targetSession.tokenUsage || { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+                    usageBreakdown: targetSession.usageBreakdown || null,
                   });
                   return;
                 }

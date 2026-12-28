@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <!-- 深炭藍黑基底漸層 -->
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1E293B" />
+      <stop offset="100%" stop-color="#0F172A" />
+    </linearGradient>
+
+    <!-- 內層柔和光暈 -->
+    <radialGradient id="ambientGlow" cx="72%" cy="24%" r="60%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.24" />
+      <stop offset="55%" stop-color="#A78BFA" stop-opacity="0.10" />
+      <stop offset="100%" stop-color="#0F172A" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- 主品牌漸層：曜藍天青 → 柔霧薰衣草紫 -->
+    <linearGradient id="accentGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#A78BFA" />
+    </linearGradient>
+
+    <!-- 外框細微描邊漸層 -->
+    <linearGradient id="borderGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#475569" stop-opacity="0.9" />
+      <stop offset="100%" stop-color="#1E293B" stop-opacity="0.4" />
+    </linearGradient>
+  </defs>
+
+  <!-- 圓角方形底板（預留約 10% 安全邊距以符合 macOS Dock 比例） -->
+  <rect x="88" y="88" width="848" height="848" rx="192" fill="url(#bgGrad)" />
+  <rect x="88" y="88" width="848" height="848" rx="192" fill="url(#ambientGlow)" />
+  <rect x="92" y="92" width="840" height="840" rx="188" fill="none" stroke="url(#borderGrad)" stroke-width="8" />
+
+  <!-- 幾何 H 主體：左側柱（純白微冷灰） -->
+  <rect x="272" y="256" width="112" height="512" rx="40" fill="#F8FAFC" />
+
+  <!-- 幾何 H 主體：右側柱（天青→薰衣草漸層） -->
+  <rect x="640" y="256" width="112" height="512" rx="40" fill="url(#accentGrad)" />
+
+  <!-- 中央橫槓（結合終端機 > 箭頭與連線意象） -->
+  <path
+    d="M348 456 H576 L628 512 L576 568 H348 Z"
+    fill="url(#accentGrad)"
+    opacity="0.95"
+  />
+  <!-- 左柱內側柔和接縫高光 -->
+  <rect x="336" y="456" width="88" height="112" rx="16" fill="#F8FAFC" />
+
+  <!-- 終端機游標提示點（增強 Coding Agent 識別度） -->
+  <rect x="448" y="492" width="112" height="40" rx="20" fill="#0F172A" opacity="0.88" />
+
+  <!-- 右上角極簡智能星芒 -->
+  <path
+    d="M780 206 L792 242 L828 254 L792 266 L780 302 L768 266 L732 254 L768 242 Z"
+    fill="#38BDF8"
+  />
+</svg>

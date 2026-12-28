@@ -1,3 +1,11 @@
+interface DirectoryPickerWindow extends Window {
+  showDirectoryPicker?: (options?: { mode?: 'read' | 'readwrite' }) => Promise<{ name?: string }>;
+}
+
+interface DirectoryInputElement extends HTMLInputElement {
+  directory?: boolean;
+}
+
 /**
  * Utility to pop up native OS File Explorer (檔案總管) for directory selection
  */
@@ -36,14 +44,15 @@ export async function pickDirectoryFromExplorer(): Promise<{ name: string; path?
   // Method 2: Modern Browser File System Access API
   if (typeof window !== 'undefined' && 'showDirectoryPicker' in window) {
     try {
-      const dirHandle = await (window as any).showDirectoryPicker({
+      const pickerWindow = window as DirectoryPickerWindow;
+      const dirHandle = await pickerWindow.showDirectoryPicker?.({
         mode: 'read',
       });
       if (dirHandle && dirHandle.name) {
         return { name: dirHandle.name };
       }
-    } catch (err: any) {
-      if (err.name === 'AbortError') {
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name === 'AbortError') {
         return null; // User cancelled
       }
       console.warn('[pickDirectory] showDirectoryPicker error, falling back to input:', err);
@@ -52,10 +61,10 @@ export async function pickDirectoryFromExplorer(): Promise<{ name: string; path?
 
   // Method 3: HTML5 directory input fallback
   return new Promise((resolve) => {
-    const input = document.createElement('input');
+    const input: DirectoryInputElement = document.createElement('input');
     input.type = 'file';
     input.webkitdirectory = true;
-    (input as any).directory = true;
+    input.directory = true;
     input.style.position = 'fixed';
     input.style.left = '-9999px';
     input.style.top = '-9999px';
@@ -64,11 +73,12 @@ export async function pickDirectoryFromExplorer(): Promise<{ name: string; path?
 
     let resolved = false;
 
-    input.onchange = (e: any) => {
+    input.onchange = (e: Event) => {
       resolved = true;
-      const files = e.target.files;
+      const target = e.target as HTMLInputElement | null;
+      const files = target?.files;
       if (files && files.length > 0) {
-        const firstFile = files[0];
+        const firstFile = files[0]!;
         const rel = firstFile.webkitRelativePath || '';
         const folderName =
           rel.split('/')[0] || rel.split('\\')[0] || firstFile.name || 'Selected Folder';
