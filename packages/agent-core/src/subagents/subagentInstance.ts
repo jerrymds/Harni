@@ -6,6 +6,8 @@ import {
   type FileDiagnosticsResult,
   type FileDiff,
   type FileScopePolicy,
+  type NormalizedOsSandboxConfig,
+  type OsSandboxConfig,
   type ScopeViolationAuditResult,
   type SubagentDefinition,
   type SubagentInstanceInfo,
@@ -35,9 +37,14 @@ import { ToolRegistry } from '../tools/toolRegistry.js';
 import type { McpServerManager } from '../mcp/mcpServerManager.js';
 import { isRateLimitError } from '../utils/rateLimit.js';
 import { assertLocalOnlyAllowed } from '../utils/localOnlyGuard.js';
+import { formatOsSandboxPromptNote } from '../sandbox/osSandbox.js';
+import {
+  normalizeOsSandboxConfig,
+} from '@harni/types';
 import {
   auditAndRevertOutOfScopeChanges,
   captureBaselineChangedFiles,
+  constrainFileScopePolicy,
   formatFileScopePromptSection,
   formatScopeViolationWarning,
   hasActiveFileScope,
@@ -45,6 +52,7 @@ import {
   isPathWritable,
   mergeFileScopePolicies,
 } from '../utils/fileScopeGuard.js';
+import { resolveCanonicalToolName } from '../tools/toolAdapter.js';
 import type { GitCheckpointService } from '../git/gitCheckpointService.js';
 import type { WorkflowPluginManager } from '../plugins/pluginManager.js';
 import type { SwarmBoardService } from '../swarm/swarmBoardService.js';
@@ -83,6 +91,7 @@ export interface SubagentInstanceOptions {
     sessionId: string,
     request: ToolCallRequest & { subagentId: string; subagentRole: string },
     signal?: AbortSignal,
+    options?: { force?: boolean },
   ) => Promise<{ approved: boolean; feedback?: string }>;
   anthropicOAuth?: boolean;
   openaiOAuth?: boolean;
@@ -93,6 +102,7 @@ export interface SubagentInstanceOptions {
   timeoutMs?: number;
   writablePaths?: string[];
   readonlyPaths?: string[];
+  parentFileScopePolicy?: FileScopePolicy;
   gitCheckpointService?: GitCheckpointService;
   worktreePath?: string;
   worktreeBranch?: string;
@@ -117,6 +127,7 @@ export interface SubagentInstanceOptions {
   getAvailableModelsWithQuota?: () => Promise<import('@harni/types').ModelQuotaResponse | null>;
   memoryService?: MemoryService;
   localOnlyMode?: boolean;
+  osSandboxConfig?: Partial<OsSandboxConfig>;
   usingCustomProvider?: boolean;
 }
 
@@ -155,6 +166,7 @@ export class SubagentInstance extends EventEmitter {
     sessionId: string,
     request: ToolCallRequest & { subagentId: string; subagentRole: string },
     signal?: AbortSignal,
+    options?: { force?: boolean },
   ) => Promise<{ approved: boolean; feedback?: string }>;
   private askUserQuestion?: (
     sessionId: string,
@@ -213,6 +225,7 @@ export class SubagentInstance extends EventEmitter {
   private memoryService?: MemoryService;
   private mainWorkspaceRoot?: string;
   private localOnlyMode: boolean = false;
+  private osSandboxConfig: NormalizedOsSandboxConfig;
   private usingCustomProvider: boolean = false;
 
   constructor(options: SubagentInstanceOptions) {
@@ -236,6 +249,7 @@ export class SubagentInstance extends EventEmitter {
     this.getAvailableModelsWithQuota = options.getAvailableModelsWithQuota;
     this.memoryService = options.memoryService;
     this.localOnlyMode = Boolean(options.localOnlyMode);
+    this.osSandboxConfig = normalizeOsSandboxConfig(options.osSandboxConfig);
     this.usingCustomProvider = Boolean(options.usingCustomProvider);
     this.provider = options.provider;
     this.toolRegistry = options.toolRegistry;
@@ -256,7 +270,7 @@ export class SubagentInstance extends EventEmitter {
     this.maxTokensBudget = options.maxTokensBudget ?? options.definition.maxTokensBudget;
     this.timeoutMs = options.timeoutMs ?? options.definition.timeoutMs;
     this.gitCheckpointService = options.gitCheckpointService;
-    this.fileScopePolicy = mergeFileScopePolicies(
+    const ownScopePolicy = mergeFileScopePolicies(
       {
         writablePaths: options.writablePaths,
         readonlyPaths: options.readonlyPaths,
@@ -265,6 +279,10 @@ export class SubagentInstance extends EventEmitter {
         writablePaths: options.definition.writablePaths,
         readonlyPaths: options.definition.readonlyPaths,
       },
+    );
+    this.fileScopePolicy = constrainFileScopePolicy(
+      ownScopePolicy,
+      options.parentFileScopePolicy,
     );
     this.worktreePath = options.worktreePath;
     this.worktreeBranch = options.worktreeBranch;
@@ -294,6 +312,19 @@ export class SubagentInstance extends EventEmitter {
 
   public getFileScopePolicy(): FileScopePolicy | undefined {
     return this.fileScopePolicy;
+  }
+
+  public isReadOnly(): boolean {
+    const allowedCanonical = this.definition.allowedTools?.map((t) =>
+      resolveCanonicalToolName(t),
+    );
+    return (
+      this.definition.enableWriteTools === false &&
+      (!allowedCanonical ||
+        (!allowedCanonical.includes('run_command') &&
+          !allowedCanonical.includes('write_file') &&
+          !allowedCanonical.includes('edit_file')))
+    );
   }
 
   public getBaselineChangedFiles(): Set<string> | undefined {
@@ -363,7 +394,10 @@ export class SubagentInstance extends EventEmitter {
         );
         return comp.text;
       },
-      requestToolApproval: async (toolCall: import('@harni/types').ToolCall) => {
+      requestToolApproval: async (
+        toolCall: import('@harni/types').ToolCall,
+        approvalOptions?: { force?: boolean },
+      ) => {
         if (!this.requestToolApproval) {
           return { approved: false, feedback: 'Approval not configured' };
         }
@@ -378,6 +412,7 @@ export class SubagentInstance extends EventEmitter {
             subagentRole: this.role,
           },
           this.abortController?.signal,
+          approvalOptions,
         );
       },
       notifyCodeModified: (filePath?: string) => {
@@ -791,14 +826,25 @@ export class SubagentInstance extends EventEmitter {
     this.model = newModel;
     this.updatedAt = Date.now();
     this.provider.setModel(newModel);
-    const maybeAcpHolder = this as unknown as {
-      acpSession?: { setModel?: (m: string) => Promise<void> | void };
+    const getSettableAcpSession = (
+      obj: unknown,
+    ): { setModel: (m: string) => Promise<void> | void } | undefined => {
+      if (!obj || typeof obj !== 'object' || !('acpSession' in obj)) {
+        return undefined;
+      }
+      const candidate = (obj as { acpSession?: unknown }).acpSession;
+      if (
+        candidate &&
+        typeof candidate === 'object' &&
+        'setModel' in candidate &&
+        typeof (candidate as { setModel?: unknown }).setModel === 'function'
+      ) {
+        return candidate as { setModel: (m: string) => Promise<void> | void };
+      }
+      return undefined;
     };
-    const maybeProviderAcp = this.provider as unknown as {
-      acpSession?: { setModel?: (m: string) => Promise<void> | void };
-    };
-    const acpSession = maybeAcpHolder.acpSession ?? maybeProviderAcp.acpSession;
-    if (acpSession?.setModel) {
+    const acpSession = getSettableAcpSession(this) ?? getSettableAcpSession(this.provider);
+    if (acpSession) {
       Promise.resolve(acpSession.setModel(newModel)).catch(() => {});
     }
   }
@@ -1121,6 +1167,7 @@ export class SubagentInstance extends EventEmitter {
 
         const systemPrompt = SystemPromptBuilder.build({
           workspaceRoot: this.workspaceRoot,
+          osSandboxNote: formatOsSandboxPromptNote(this.osSandboxConfig),
           mode: 'custom',
           locale: this.locale,
           customInstructions: `${baseSystemPrompt}\n\n[Role]: ${this.role}\n[Subagent Depth]: ${this.depth}`,
@@ -1310,6 +1357,7 @@ export class SubagentInstance extends EventEmitter {
           const baseSystemPrompt = this.definition.systemPrompt;
           const systemPrompt = SystemPromptBuilder.build({
             workspaceRoot: this.workspaceRoot,
+            osSandboxNote: formatOsSandboxPromptNote(this.osSandboxConfig),
             mode: 'custom',
             locale: this.locale,
             customInstructions: `${baseSystemPrompt}\n\n[Role]: ${this.role}\n[Subagent Depth]: ${this.depth}`,
@@ -1511,6 +1559,9 @@ export class SubagentInstance extends EventEmitter {
       openaiOAuth: this.openaiOAuth,
       openaiAccountId: this.openaiAccountId,
       localOnlyMode: this.localOnlyMode,
+      osSandboxConfig: this.osSandboxConfig,
+      fileScopePolicy: this.fileScopePolicy,
+      isReadOnlyAgent: this.isReadOnly(),
       skipInlineDiagnostics: this.pluginManager
         ? this.pluginManager.hasPlugin('harni.syntax-diagnostics')
         : false,
@@ -1613,19 +1664,17 @@ export class SubagentInstance extends EventEmitter {
           this.definition.enableWriteTools === false
             ? mcpToolAllowedReadOnly
             : true,
-        metadata: {},
+        metadata: { toolGuardEnabled: toolGuardActive },
       };
 
       const coreExecutor = async (): Promise<ToolResult> => {
+        const liveArgs = (toolCtx.toolCall.arguments ?? {}) as Record<string, unknown>;
         if (mcpTool && this.mcpManager) {
-          return await this.mcpManager.callTool(
-            toolCall.name,
-            (toolCall.arguments || {}) as Record<string, unknown>,
-          );
+          return await this.mcpManager.callTool(toolCtx.toolCall.name, liveArgs);
         } else {
           return await this.toolRegistry.executeTool(
-            toolCall.name,
-            toolCall.arguments,
+            toolCtx.toolCall.name,
+            liveArgs,
             execContext,
           );
         }

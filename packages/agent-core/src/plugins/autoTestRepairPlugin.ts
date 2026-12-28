@@ -2,6 +2,7 @@ import {
   PluginPriority,
   type ChatMessage,
   type CompletionGateResult,
+  type NormalizedOsSandboxConfig,
   type ProbeCandidate,
   type ToolCallMiddlewareContext,
   type ToolCallNext,
@@ -30,6 +31,7 @@ export interface AutoTestRepairPluginOptions {
   getDefaultEnabled?: () => boolean;
   getDefaultTestCommand?: () => string | undefined;
   getDefaultMaxRetries?: () => number;
+  getOsSandboxConfig?: () => NormalizedOsSandboxConfig;
   onVerificationReport?: (report: VerificationReport) => void;
 }
 
@@ -178,11 +180,13 @@ export class AutoTestRepairPlugin implements WorkflowPlugin {
 
     const report = await VerificationRunner.runPipeline({
       workspaceRoot,
+      mainWorkspaceRoot: ctx.getMainWorkspaceRoot(),
       stages: targetStages,
       commands: detectedCommands,
       failFast: true,
       timeoutMs: autoTestConfig.timeoutMs,
       executeTerminalCommand: this.options.executeTerminalCommand,
+      osSandboxConfig: this.options.getOsSandboxConfig?.(),
       onStageStart: (_stage, command) => {
         if (ctx.taskState) {
           ctx.taskState.autoTestStatus = {

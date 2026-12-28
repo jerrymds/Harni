@@ -1,4 +1,5 @@
 import {
+  isLocalUrl,
   isUnsafeMetadataHost,
   stripTrailingChars,
   type MemoryEmbeddingConfig,
@@ -147,10 +148,33 @@ export function fuseRanksWithRrf<
 export class MemoryEmbeddingClient {
   private readonly config: MemoryEmbeddingConfig;
   private readonly fetchFn: EmbeddingFetchFn;
+  private localOnlyModeGetter?: () => boolean;
 
-  constructor(config: MemoryEmbeddingConfig, fetchFn?: EmbeddingFetchFn) {
+  constructor(
+    config: MemoryEmbeddingConfig,
+    fetchFn?: EmbeddingFetchFn,
+    localOnlyModeGetter?: () => boolean,
+  ) {
     this.config = { ...config };
     this.fetchFn = fetchFn ?? globalThis.fetch;
+    this.localOnlyModeGetter = localOnlyModeGetter;
+  }
+
+  public setLocalOnlyModeGetter(getter?: () => boolean): void {
+    this.localOnlyModeGetter = getter;
+  }
+
+  private validateUrl(targetUrl: string): void {
+    const parsed = new URL(targetUrl);
+    if (
+      (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+      isUnsafeMetadataHost(parsed.hostname)
+    ) {
+      throw new Error('Unsafe embedding URL');
+    }
+    if (this.localOnlyModeGetter?.() && !isLocalUrl(targetUrl)) {
+      throw new Error('Local-Only Mode blocked non-local embedding URL');
+    }
   }
 
   public getConfig(): MemoryEmbeddingConfig {
@@ -184,22 +208,13 @@ export class MemoryEmbeddingClient {
       return null;
     }
 
-    let parsedBaseUrl: URL;
-    try {
-      parsedBaseUrl = new URL(this.config.baseURL.trim());
-    } catch {
-      console.warn('[MemoryEmbeddingClient] Invalid embedding baseURL');
-      return null;
-    }
-    if (
-      (parsedBaseUrl.protocol !== 'http:' && parsedBaseUrl.protocol !== 'https:') ||
-      isUnsafeMetadataHost(parsedBaseUrl.hostname)
-    ) {
-      console.warn('[MemoryEmbeddingClient] Blocked unsafe embedding baseURL');
-      return null;
-    }
-
     const endpoint = `${stripTrailingChars(this.config.baseURL.trim(), '/')}/embeddings`;
+    try {
+      this.validateUrl(endpoint);
+    } catch (err) {
+      console.warn('[MemoryEmbeddingClient] Blocked unsafe embedding baseURL:', err);
+      return null;
+    }
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
     };
@@ -235,15 +250,7 @@ export class MemoryEmbeddingClient {
         },
         {
           fetchFn: this.fetchFn,
-          validateUrl: (targetUrl) => {
-            const parsed = new URL(targetUrl);
-            if (
-              (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
-              isUnsafeMetadataHost(parsed.hostname)
-            ) {
-              throw new Error('Unsafe embedding redirect URL');
-            }
-          },
+          validateUrl: (targetUrl) => this.validateUrl(targetUrl),
         },
       );
 
@@ -319,22 +326,13 @@ export class MemoryEmbeddingClient {
       return results;
     }
 
-    let parsedBaseUrl: URL;
-    try {
-      parsedBaseUrl = new URL(this.config.baseURL.trim());
-    } catch {
-      console.warn('[MemoryEmbeddingClient] Invalid embedding baseURL');
-      return results;
-    }
-    if (
-      (parsedBaseUrl.protocol !== 'http:' && parsedBaseUrl.protocol !== 'https:') ||
-      isUnsafeMetadataHost(parsedBaseUrl.hostname)
-    ) {
-      console.warn('[MemoryEmbeddingClient] Blocked unsafe embedding baseURL');
-      return results;
-    }
-
     const endpoint = `${stripTrailingChars(this.config.baseURL.trim(), '/')}/embeddings`;
+    try {
+      this.validateUrl(endpoint);
+    } catch (err) {
+      console.warn('[MemoryEmbeddingClient] Blocked unsafe embedding baseURL:', err);
+      return results;
+    }
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
     };
@@ -381,15 +379,7 @@ export class MemoryEmbeddingClient {
           },
           {
             fetchFn: this.fetchFn,
-            validateUrl: (targetUrl) => {
-              const parsed = new URL(targetUrl);
-              if (
-                (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
-                isUnsafeMetadataHost(parsed.hostname)
-              ) {
-                throw new Error('Unsafe embedding redirect URL');
-              }
-            },
+            validateUrl: (targetUrl) => this.validateUrl(targetUrl),
           },
         );
 

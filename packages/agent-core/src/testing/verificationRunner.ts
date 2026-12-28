@@ -1,6 +1,7 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type {
+  OsSandboxConfig,
   VerificationReport,
   VerificationStageName,
   VerificationStageResult,
@@ -23,6 +24,7 @@ const TYPECHECK_SCRIPT_KEYS = ['typecheck', 'type-check', 'check-types'] as cons
 
 export interface RunVerificationOptions {
   workspaceRoot: string;
+  mainWorkspaceRoot?: string;
   stages?: VerificationStageName[];
   commands?: Partial<Record<VerificationStageName, string>>;
   failFast?: boolean;
@@ -35,6 +37,7 @@ export interface RunVerificationOptions {
   onStageStart?: (stage: VerificationStageName, command: string) => void;
   onStageComplete?: (result: VerificationStageResult) => void;
   onData?: (data: string) => void;
+  osSandboxConfig?: OsSandboxConfig;
 }
 
 type NodePackageManager = 'pnpm' | 'yarn' | 'bun' | 'npm';
@@ -202,8 +205,10 @@ export class VerificationRunner {
       const execResult = await AutoTestRunner.runTest({
         command,
         workspaceRoot: options.workspaceRoot,
+        mainWorkspaceRoot: options.mainWorkspaceRoot,
         timeoutMs,
         executeTerminalCommand: options.executeTerminalCommand,
+        osSandboxConfig: options.osSandboxConfig,
         onData: options.onData,
       });
 

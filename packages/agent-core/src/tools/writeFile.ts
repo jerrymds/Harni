@@ -57,21 +57,63 @@ export class WriteFileTool extends BaseTool<WriteFileParams> {
         };
       }
 
+      const MAX_WRITE_CONTENT_BYTES = 10 * 1024 * 1024; // 10 MB
+      const MAX_DIFF_BYTES = 5 * 1024 * 1024; // 5 MB
+      const newContentBytes = Buffer.byteLength(params.content, 'utf8');
+      if (newContentBytes > MAX_WRITE_CONTENT_BYTES) {
+        return {
+          toolCallId: '',
+          isError: true,
+          output: `寫入內容過大 (${(newContentBytes / (1024 * 1024)).toFixed(2)} MB)，超過上限 10 MB。`,
+        };
+      }
+
       const parentDir = path.dirname(safePath);
       await fs.mkdir(parentDir, { recursive: true });
 
       let originalContent = '';
       let isNewFile = true;
+      let canEmitDiff = newContentBytes <= MAX_DIFF_BYTES;
 
       try {
-        originalContent = await fs.readFile(safePath, 'utf-8');
+        const stat = await fs.stat(safePath);
+        if (!stat.isFile()) {
+          return {
+            toolCallId: '',
+            isError: true,
+            output: `無法覆寫非一般檔案 '${params.path}'。`,
+          };
+        }
         isNewFile = false;
-      } catch {
-        isNewFile = true;
+        if (stat.size > MAX_DIFF_BYTES) {
+          canEmitDiff = false;
+        } else if (canEmitDiff) {
+          const buf = await fs.readFile(safePath);
+          const checkLen = Math.min(buf.length, 1024);
+          let isBinary = false;
+          for (let i = 0; i < checkLen; i += 1) {
+            if (buf[i] === 0) {
+              isBinary = true;
+              break;
+            }
+          }
+          if (isBinary) {
+            canEmitDiff = false;
+          } else {
+            originalContent = buf.toString('utf-8');
+          }
+        }
+      } catch (err: unknown) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code === 'ENOENT') {
+          isNewFile = true;
+        } else {
+          throw err;
+        }
       }
 
       // Notify Diff listeners for Monaco Diff Viewer in Web UI
-      if (context.onFileDiff) {
+      if (context.onFileDiff && canEmitDiff) {
         context.onFileDiff({
           path: params.path,
           originalContent,

@@ -1017,7 +1017,7 @@ describe('Phase 3 Core Memory Features', () => {
           title: 'Memory A',
           content: 'Covers a.ts',
           relatedFiles: ['a.ts'],
-          gitCommit: 'commit_shared_1',
+          gitCommit: 'a1b2c3d4',
         });
         const memB = memoryService.saveMemory({
           scope: 'workspace',
@@ -1026,18 +1026,45 @@ describe('Phase 3 Core Memory Features', () => {
           title: 'Memory B',
           content: 'Covers b.ts',
           relatedFiles: ['b.ts'],
-          gitCommit: 'commit_shared_1',
+          gitCommit: 'a1b2c3d4',
         });
 
         const checker = new MemoryStalenessChecker(memoryService, mockGit);
         const report = await checker.checkWorkspaceStaleness(repoDir, { diffLineThreshold: 50 });
 
         expect((mockGit.runGit as ReturnType<typeof vi.fn>)).toHaveBeenCalledTimes(1);
+        expect((mockGit.runGit as ReturnType<typeof vi.fn>)).toHaveBeenCalledWith(
+          ['-c', 'core.quotepath=false', 'diff', '--numstat', 'a1b2c3d4', '--', 'a.ts', 'b.ts'],
+          repoDir,
+          5000,
+        );
         expect(report.staleCount).toBe(1);
         expect(report.staleIds).toEqual([memA.id]);
         expect(report.verifiedCount).toBe(1);
         expect(memoryService.getMemory(memA.id)?.stale).toBe(true);
         expect(memoryService.getMemory(memB.id)?.stale).toBe(false);
+
+        // Invalid/flag-like gitCommit must be skipped and never passed to git diff
+        const mockGitFlag = {
+          isGitRepo: vi.fn(async () => true),
+          getHeadCommit: vi.fn(async () => 'deadbeef'),
+          runGit: vi.fn(async () => ({ exitCode: 0, stdout: '', stderr: '' })),
+        } as unknown as GitCheckpointService;
+        memoryService.saveMemory({
+          scope: 'workspace',
+          workspaceRoot: repoDir,
+          category: 'fact',
+          title: 'Memory Bad Commit',
+          content: 'Flag-like commit',
+          relatedFiles: ['a.ts'],
+          gitCommit: '--output=pwn',
+        });
+        const checkerFlag = new MemoryStalenessChecker(memoryService, mockGitFlag);
+        await checkerFlag.checkWorkspaceStaleness(repoDir, { diffLineThreshold: 50 });
+        const calledArgs = (mockGitFlag.runGit as ReturnType<typeof vi.fn>).mock.calls.map(
+          (c) => (c[0] as string[]).join(' '),
+        );
+        expect(calledArgs.some((a) => a.includes('--output=pwn'))).toBe(false);
       } finally {
         memoryService.close();
       }

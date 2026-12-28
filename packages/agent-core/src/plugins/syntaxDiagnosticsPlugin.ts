@@ -1,4 +1,3 @@
-import * as path from 'node:path';
 import {
   PluginPriority,
   type ToolCallMiddlewareContext,
@@ -9,6 +8,8 @@ import {
   type WorkflowPluginContext,
 } from '@harni/types';
 import { SyntaxLinterService } from '../diagnostics/syntaxLinterService.js';
+import { resolveSafePath } from '../utils/pathSecurity.js';
+import { defaultSecretGuard } from '../utils/secretGuard.js';
 
 export class SyntaxDiagnosticsPlugin implements WorkflowPlugin {
   public readonly id = 'harni.syntax-diagnostics';
@@ -43,35 +44,41 @@ export class SyntaxDiagnosticsPlugin implements WorkflowPlugin {
 
       if (targetPath) {
         const workspaceRoot = ctx.getWorkspaceRoot();
-        const normalizedRoot = path.resolve(workspaceRoot);
-        const resolvedPath = path.isAbsolute(targetPath)
-          ? path.resolve(targetPath)
-          : path.resolve(normalizedRoot, targetPath);
+        let safePath: string;
+        try {
+          safePath = resolveSafePath(targetPath, workspaceRoot);
+        } catch {
+          return result;
+        }
 
-        const relative = path.relative(normalizedRoot, resolvedPath);
-        const isSafe = !relative.startsWith('..') && !path.isAbsolute(relative);
+        const secretCheck = await defaultSecretGuard.checkPath(
+          safePath,
+          workspaceRoot,
+          'read',
+        );
+        if (secretCheck.blocked) {
+          return result;
+        }
 
-        if (isSafe) {
-          try {
-            const diagResult = await SyntaxLinterService.diagnoseFile({
-              filePath: resolvedPath,
-              workspaceRoot,
-            });
+        try {
+          const diagResult = await SyntaxLinterService.diagnoseFile({
+            filePath: safePath,
+            workspaceRoot,
+          });
 
-            if (diagResult.diagnostics.length > 0) {
-              if (ctx.notifyDiagnostics) {
-                ctx.notifyDiagnostics(diagResult);
-              }
-              if (
-                typeof result.output === 'string' &&
-                diagResult.formattedOutput
-              ) {
-                result.output += `\n${diagResult.formattedOutput}`;
-              }
+          if (diagResult.diagnostics.length > 0) {
+            if (ctx.notifyDiagnostics) {
+              ctx.notifyDiagnostics(diagResult);
             }
-          } catch {
-            // Non-blocking for diagnostics
+            if (
+              typeof result.output === 'string' &&
+              diagResult.formattedOutput
+            ) {
+              result.output += `\n${diagResult.formattedOutput}`;
+            }
           }
+        } catch {
+          // Non-blocking for diagnostics
         }
       }
     }

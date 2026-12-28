@@ -25,6 +25,7 @@ import {
 } from '../src/index.js';
 import { EpisodicRecallService } from '../src/memory/episodicRecall.js';
 import { MemoryReflector } from '../src/memory/memoryReflector.js';
+import { MemoryCompactionFlusher } from '../src/memory/memoryCompactionFlusher.js';
 import { ToolGuardPlugin } from '../src/plugins/toolGuardPlugin.js';
 import { SystemPromptBuilder } from '../src/prompts/systemPrompt.js';
 
@@ -105,6 +106,83 @@ describe('Phase 1 Core Memory System', () => {
       expect(redacted).not.toContain('MIIEowIBAAKCAQEA');
       expect(redacted).toContain('[REDACTED]');
       expect(redacted).toContain('Bearer [REDACTED]');
+
+      const extended = redactSensitiveContent(
+        [
+          'postgres://admin:supersecretpw@db.example.com/app',
+          'xoxb-1234567890-abcdef123456',
+          'npm_1234567890abcdefghij1234567890',
+          'sk_live_1234567890abcdef123456',
+          'MY_SERVICE_TOKEN=verysecretvalue12345',
+        ].join('\n'),
+      );
+      expect(extended).not.toContain('supersecretpw');
+      expect(extended).not.toContain('xoxb-1234567890');
+      expect(extended).not.toContain('npm_1234567890');
+      expect(extended).not.toContain('sk_live_1234567890');
+      expect(extended).not.toContain('verysecretvalue12345');
+      expect(extended).toContain('[REDACTED]');
+    });
+
+    it('redacts secrets in MemoryReflector/MemoryCompactionFlusher prompts and clears pendingChains', async () => {
+      const memService = new MemoryService({ dbPath: ':memory:' });
+      try {
+        const reflector = new MemoryReflector(memService);
+        const secret = 'sk-proj-abcdefghijklmnopqrstuvwxyz123456';
+        let capturedPrompt = '';
+        await reflector.reflectAndConsolidate(
+          {
+            sessionId: 's_redact',
+            workspaceRoot: tempDir,
+            taskDescription: `Fix issue with ${secret}`,
+            modifiedFiles: ['src/a.ts'],
+            gitDiffExcerpt: `+ const k = "${secret}";`,
+            successfulActions: [`ran with ${secret}`],
+            encounteredErrors: [`err ${secret}`],
+            approvalRejections: [],
+            questionDecisions: [],
+          },
+          {
+            mode: 'auto',
+            llmCaller: async (prompt) => {
+              capturedPrompt = prompt;
+              return '{"candidates": []}';
+            },
+          },
+        );
+        expect(capturedPrompt).not.toContain(secret);
+        expect(capturedPrompt).toContain('[REDACTED:openai-key]');
+
+        const flusher = new MemoryCompactionFlusher(memService, reflector, {
+          minMessages: 1,
+          minChars: 10,
+        });
+        let flushPrompt = '';
+        flusher.enqueue({
+          sessionId: 's_flush',
+          workspaceRoot: tempDir,
+          mode: 'auto',
+          prunedMessages: [
+            {
+              id: 'm1',
+              role: 'tool',
+              content: `Tool output contained secret token ${secret} and more text to flush`,
+              timestamp: Date.now(),
+            },
+          ],
+          llmCaller: async (prompt) => {
+            flushPrompt = prompt;
+            return '{"candidates": []}';
+          },
+        });
+        await flusher.awaitPending('s_flush');
+        expect(flushPrompt).not.toContain(secret);
+        expect(flushPrompt).toContain('[REDACTED:openai-key]');
+        const chains = (flusher as unknown as { pendingChains: Map<string, Promise<void>> }).pendingChains;
+        expect(chains.size).toBe(0);
+      } finally {
+        memService.close();
+      }
     });
   });
 

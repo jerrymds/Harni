@@ -1,3 +1,28 @@
+import { isLocalUrl, isUnsafeMetadataHost } from '@harni/types';
+import { LocalOnlyModeError } from './localOnlyGuard.js';
+
+export function assertSafeProviderRequestUrl(
+  targetUrl: string,
+  options?: { localOnlyMode?: boolean; provider?: string; purpose?: string },
+): void {
+  const parsed = new URL(targetUrl);
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`Unsupported protocol '${parsed.protocol}' for URL '${targetUrl}'`);
+  }
+  if (isUnsafeMetadataHost(parsed.hostname)) {
+    throw new Error(
+      `Blocked unsafe metadata/link-local host '${parsed.hostname}' in URL '${targetUrl}'`,
+    );
+  }
+  if (options?.localOnlyMode && !isLocalUrl(targetUrl)) {
+    throw new LocalOnlyModeError({
+      provider: options.provider ?? 'llm',
+      baseURL: targetUrl,
+      purpose: options.purpose ?? 'LLM request',
+    });
+  }
+}
+
 export interface SafeRedirectFetchOptions {
   fetchFn?: typeof fetch;
   validateUrl: (targetUrl: string) => void;

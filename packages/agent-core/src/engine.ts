@@ -35,6 +35,7 @@ import {
   createDefaultDecisionModelConfig,
   DecisionService,
 } from './decision/decisionService.js';
+import { UsageTrackingService } from './usage/usageTrackingService.js';
 import {
   auditAndRevertOutOfScopeChanges,
   captureBaselineChangedFiles,
@@ -51,9 +52,20 @@ import {
   LocalOnlyModeError,
 } from './utils/localOnlyGuard.js';
 import {
+  detectOsSandboxCapabilities,
+  formatOsSandboxPromptNote,
+} from './sandbox/osSandbox.js';
+import { redactSecrets } from './utils/secretGuard.js';
+import { inspectWorkspaceHooks } from './hooks/hookConfigLoader.js';
+import {
+  createEmptyDecisionLayerUsage,
   getDecisionProviderPreset,
   isDecisionProviderType,
   normalizeAgentMode,
+  normalizeOsSandboxConfig,
+  normalizeUserHooksConfig,
+  estimateTokenCostUsd,
+  roundUsd,
 } from '@harni/types';
 import type { ToolExecutionContext } from './tools/baseTool.js';
 import type {
@@ -70,6 +82,8 @@ import type {
   CreatePullRequestParams,
   CreatePullRequestResult,
   DecisionAuthMode,
+  DecisionCallEventInput,
+  DecisionLayerUsage,
   DecisionModelConfig,
   DecisionModelPublicConfig,
   DecisionProviderType,
@@ -84,6 +98,8 @@ import type {
   GitFileRevertResult,
   GitWorkingTreeChangesResponse,
   HarnessExperience,
+  HookTestRequest,
+  HookTestResponse,
   LLMProviderType,
   MemoryEmbeddingConfig,
   MemoryEmbeddingPublicConfig,
@@ -94,7 +110,13 @@ import type {
   MemoryReflectionModelConfig,
   MemoryStalenessReport,
   ModelQuotaResponse,
+  NormalizedOsSandboxConfig,
+  NormalizedUserHooksConfig,
+  OsSandboxCapabilities,
+  OsSandboxConfig,
+  OsSandboxStatusResponse,
   ServerToClientEvents,
+  SessionUsagePersistenceAdapter,
   SubagentModelTier,
   SubagentStatus,
   SwarmBoardState,
@@ -103,10 +125,14 @@ import type {
   SwarmPlanOverview,
   SystemPromptSection,
   TaskState,
+  TaskUsageBreakdown,
   TokenUsage,
   ToolCall,
   ToolCallRequest,
   ToolResult,
+  UsageLayerSummary,
+  UserHooksConfig,
+  UserHooksStatusResponse,
   VerificationReport,
   VerificationStageName,
   WorktreeMergeResult,
@@ -121,6 +147,7 @@ import {
   createDefaultWorkflowPlugins,
   ExperienceLearningPlugin,
   AutoTestRepairPlugin,
+  UserHooksPlugin,
 } from './plugins/index.js';
 import type { McpOAuthTokenProvider, McpServerConfig } from './mcp/mcpTypes.js';
 import type { McpManagerConnectResult } from './mcp/mcpServerManager.js';
@@ -163,6 +190,8 @@ export interface AgentEngineConfig {
   memoryLearningMode?: MemoryLearningMode;
   reflectionLlmCaller?: ReflectionLlmCaller;
   localOnlyMode?: boolean;
+  osSandboxConfig?: Partial<OsSandboxConfig>;
+  userHooksConfig?: Partial<UserHooksConfig>;
   swarmPersistenceAdapter?: SwarmPersistenceAdapter;
   swarmStallIdleTimeoutMs?: number;
 }
@@ -208,6 +237,15 @@ interface SessionTask {
   openaiOAuth?: boolean;
   openaiAccountId?: string;
   subagentTokenUsage: TokenUsage;
+  mainReportedUsage?: TokenUsage;
+  mainUsageReported?: boolean;
+  mainTurnsCompleted?: number;
+  mainEstimatedCostUsd?: number;
+  mainPricingSource?: import('@harni/types').CostPricingSource;
+  subagentEstimatedCostUsd?: number;
+  subagentPricingSource?: import('@harni/types').CostPricingSource;
+  decisionUsage?: DecisionLayerUsage;
+  lastProviderBaseUrl?: string;
   cachedExperiences?: HarnessExperience[];
   successfulActions: string[];
   encounteredErrors: string[];
@@ -222,6 +260,7 @@ interface SessionTask {
   usingCustomProvider?: boolean;
   fileScopePolicy?: FileScopePolicy;
   baselineChangedFiles?: Set<string>;
+  osSandboxConfig?: NormalizedOsSandboxConfig;
 }
 
 export class AgentCoreEngine extends EventEmitter {
@@ -256,6 +295,7 @@ export class AgentCoreEngine extends EventEmitter {
   private _reflectionBaseUrl?: string;
   private rawMemoryEmbeddingConfig?: MemoryEmbeddingConfig;
   private decisionService = new DecisionService();
+  private usageTrackingService = new UsageTrackingService();
   private rawDecisionModelConfig: DecisionModelConfig = createDefaultDecisionModelConfig();
   private decisionKeyMeta = {
     hasOwnApiKey: false,
@@ -266,6 +306,9 @@ export class AgentCoreEngine extends EventEmitter {
   private memoryReflector?: MemoryReflector;
   private compactionFlusher?: MemoryCompactionFlusher;
   private localOnlyMode: boolean = false;
+  private protectedLocalhostPorts: number[] = [];
+  private osSandboxConfig: NormalizedOsSandboxConfig = normalizeOsSandboxConfig();
+  private userHooksConfig: NormalizedUserHooksConfig = normalizeUserHooksConfig();
 
   public autoApprove: boolean = false;
 
@@ -392,6 +435,17 @@ export class AgentCoreEngine extends EventEmitter {
     this._memoryLearningMode = config.memoryLearningMode ?? 'auto';
     this.reflectionLlmCaller = config.reflectionLlmCaller;
     this.localOnlyMode = Boolean(config.localOnlyMode);
+    this.decisionService.setLocalOnlyMode(this.localOnlyMode);
+    const envSandboxBinary = process.env.HARNI_SANDBOX_BINARY?.trim();
+    this.osSandboxConfig = normalizeOsSandboxConfig({
+      ...(config.osSandboxConfig ?? {}),
+      ...(config.osSandboxConfig?.binaryPath || !envSandboxBinary
+        ? {}
+        : { binaryPath: envSandboxBinary }),
+    });
+    if (config.userHooksConfig) {
+      this.userHooksConfig = normalizeUserHooksConfig(config.userHooksConfig);
+    }
 
     if (config.memoryService) {
       this.memoryService = config.memoryService;
@@ -401,6 +455,7 @@ export class AgentCoreEngine extends EventEmitter {
 
     if (this.memoryService) {
       this.memoryService.setDecisionService(this.decisionService);
+      this.memoryService.setLocalOnlyModeGetter(() => this.localOnlyMode);
       this.memoryReflector = new MemoryReflector(this.memoryService);
       this.compactionFlusher = new MemoryCompactionFlusher(
         this.memoryService,
@@ -414,6 +469,7 @@ export class AgentCoreEngine extends EventEmitter {
     this.mcpManager = new McpServerManager({
       workspaceRoot: config.workspaceRoot,
       oauthTokenProvider: config.mcpOAuthTokenProvider,
+      localOnlyMode: this.localOnlyMode,
     });
     this.schedulerService = new SchedulerService();
     this.swarmBoardService = new SwarmBoardService();
@@ -443,8 +499,9 @@ export class AgentCoreEngine extends EventEmitter {
       memoryService: this.memoryService,
       decisionService: this.decisionService,
       localOnlyMode: this.localOnlyMode,
-      requestToolApproval: (sessionId, request, signal) =>
-        this.handleSubagentToolApproval(sessionId, request, signal),
+      osSandboxConfig: this.osSandboxConfig,
+      requestToolApproval: (sessionId, request, signal, options) =>
+        this.handleSubagentToolApproval(sessionId, request, signal, options),
       askUserQuestion: (sessionId, params, signal) =>
         this.handleSubagentAskQuestion(sessionId, params, signal),
       getExperiencesForPrompt: async (query, wsRoot, sessionId) => {
@@ -480,6 +537,8 @@ export class AgentCoreEngine extends EventEmitter {
         getDefaultAutoTestEnabled: () => this.autoTestEnabled,
         getDefaultTestCommand: () => this.defaultTestCommand,
         getDefaultMaxTestRetries: () => this.maxTestRetries,
+        getOsSandboxConfig: () => this.getOsSandboxConfig(),
+        getUserHooksConfig: () => this.getUserHooksConfig(),
         onVerificationReport: (report) => this.recordVerificationReport(report),
         executeTerminalCommand: this.executeTerminalCommand,
         getBaseCustomInstructions: () => this.customInstructions,
@@ -509,6 +568,9 @@ export class AgentCoreEngine extends EventEmitter {
       },
     });
 
+    this.decisionService.setOnCallRecorded((event) => {
+      this.handleDecisionCallRecorded(event);
+    });
     this.bindSubagentEvents();
     this.bindSchedulerEvents();
     this.bindSwarmEvents();
@@ -658,6 +720,7 @@ export class AgentCoreEngine extends EventEmitter {
         anthropicOAuth: sessionTask.anthropicOAuth,
         openaiOAuth: sessionTask.openaiOAuth,
         openaiAccountId: sessionTask.openaiAccountId,
+        localOnlyMode: this.localOnlyMode,
         workspaceRoot: sessionTask.workspaceRoot,
         sessionId: ephemeralSessionId,
       });
@@ -856,8 +919,11 @@ export class AgentCoreEngine extends EventEmitter {
               ),
           }
         : {}),
-      requestToolApproval: async (toolCall: import('@harni/types').ToolCall) => {
-        if (this.autoApprove) {
+      requestToolApproval: async (
+        toolCall: import('@harni/types').ToolCall,
+        approvalOptions?: { force?: boolean },
+      ) => {
+        if (this.autoApprove && !approvalOptions?.force) {
           return { approved: true };
         }
         const approvalSignal = signal ?? sessionTask.abortController?.signal;
@@ -932,7 +998,10 @@ export class AgentCoreEngine extends EventEmitter {
         });
       },
       notifyTerminalData: (data: string) => {
-        this.emitEvent('terminal:data', { data, sessionId: sessionTask.sessionId });
+        this.emitEvent('terminal:data', {
+          data: redactSecrets(data).text,
+          sessionId: sessionTask.sessionId,
+        });
       },
       isSubagentsEnabled: () => sessionTask.subagentsEnabled !== false,
       isStrictOrchestrationEnabled: () => sessionTask.strictOrchestration === true,
@@ -954,6 +1023,7 @@ export class AgentCoreEngine extends EventEmitter {
       },
       getAutoTestConfig: () => sessionTask.autoTestConfig,
       getFileScopePolicy: () => sessionTask.fileScopePolicy,
+      getModifiedFiles: () => Array.from(sessionTask.modifiedFiles),
     };
   }
 
@@ -1207,18 +1277,137 @@ export class AgentCoreEngine extends EventEmitter {
         features: { ...raw.features },
       },
       blockedByLocalOnly,
+      this.localOnlyMode,
     );
   }
 
   public setLocalOnlyMode(enabled: boolean): void {
     this.localOnlyMode = Boolean(enabled);
+    this.mcpManager.setLocalOnlyMode(this.localOnlyMode);
     this.subagentManager?.setLocalOnlyMode(this.localOnlyMode);
+    this.decisionService.setLocalOnlyMode(this.localOnlyMode);
     this.applyEffectiveMemoryEmbeddingConfig();
     this.applyEffectiveDecisionModelConfig();
   }
 
   public isLocalOnlyMode(): boolean {
     return this.localOnlyMode;
+  }
+
+  private mergeBlockedLocalhostPorts(ports?: readonly number[]): number[] {
+    const merged = new Set<number>(this.protectedLocalhostPorts);
+    if (Array.isArray(ports)) {
+      for (const p of ports) {
+        if (Number.isInteger(p) && p >= 1 && p <= 65535) {
+          merged.add(p);
+        }
+      }
+    }
+    return Array.from(merged);
+  }
+
+  public setSandboxBlockedLocalhostPorts(ports: readonly number[]): void {
+    this.protectedLocalhostPorts = Array.from(
+      new Set(ports.filter((p) => Number.isInteger(p) && p >= 1 && p <= 65535)),
+    );
+    const mergedPorts = this.mergeBlockedLocalhostPorts(
+      this.osSandboxConfig.blockedLocalhostPorts,
+    );
+    this.osSandboxConfig = normalizeOsSandboxConfig({
+      ...this.osSandboxConfig,
+      blockedLocalhostPorts: mergedPorts,
+    });
+    this.subagentManager?.setOsSandboxConfig(this.osSandboxConfig);
+  }
+
+  public getOsSandboxConfig(): NormalizedOsSandboxConfig {
+    return {
+      ...this.osSandboxConfig,
+      allowedDomains: [...this.osSandboxConfig.allowedDomains],
+      additionalWritablePaths: [...this.osSandboxConfig.additionalWritablePaths],
+      deniedReadPaths: [...this.osSandboxConfig.deniedReadPaths],
+      ...(this.osSandboxConfig.blockedLocalhostPorts
+        ? { blockedLocalhostPorts: [...this.osSandboxConfig.blockedLocalhostPorts] }
+        : {}),
+    };
+  }
+
+  public setOsSandboxConfig(config: Partial<OsSandboxConfig>): NormalizedOsSandboxConfig {
+    const envSandboxBinary = process.env.HARNI_SANDBOX_BINARY?.trim();
+    const merged: Partial<OsSandboxConfig> = {
+      ...this.osSandboxConfig,
+      ...config,
+    };
+    const mergedPorts = this.mergeBlockedLocalhostPorts(config.blockedLocalhostPorts);
+    if (mergedPorts.length > 0) {
+      merged.blockedLocalhostPorts = mergedPorts;
+    } else {
+      delete merged.blockedLocalhostPorts;
+    }
+    if (!config.binaryPath && !this.osSandboxConfig.binaryPath && envSandboxBinary) {
+      merged.binaryPath = envSandboxBinary;
+    }
+    this.osSandboxConfig = normalizeOsSandboxConfig(merged);
+    this.subagentManager?.setOsSandboxConfig(this.osSandboxConfig);
+    return this.getOsSandboxConfig();
+  }
+
+  public getOsSandboxCapabilities(): OsSandboxCapabilities {
+    return detectOsSandboxCapabilities(this.osSandboxConfig);
+  }
+
+  public getOsSandboxStatus(): OsSandboxStatusResponse {
+    const config = this.getOsSandboxConfig();
+    return {
+      config,
+      capabilities: detectOsSandboxCapabilities(config),
+    };
+  }
+
+  public getUserHooksConfig(): NormalizedUserHooksConfig {
+    return {
+      ...this.userHooksConfig,
+      hooks: this.userHooksConfig.hooks.map((h) => ({
+        ...h,
+        ...(h.env ? { env: { ...h.env } } : {}),
+      })),
+    };
+  }
+
+  public setUserHooksConfig(config: Partial<UserHooksConfig>): NormalizedUserHooksConfig {
+    this.userHooksConfig = normalizeUserHooksConfig(config);
+    return this.getUserHooksConfig();
+  }
+
+  public getUserHooksStatus(workspaceRoot?: string): UserHooksStatusResponse {
+    const config = this.getUserHooksConfig();
+    const targetRoot = path.resolve(workspaceRoot || this.workspaceRoot);
+    const plugin = this.pluginManager.getPlugin<UserHooksPlugin>('harni.user-hooks');
+    return {
+      pluginEnabled: this.pluginManager.isPluginEnabled('harni.user-hooks'),
+      config,
+      workspaceHooks: inspectWorkspaceHooks(targetRoot, config.defaultTimeoutMs),
+      recentExecutions: plugin ? plugin.getRecentExecutions() : [],
+    };
+  }
+
+  public async testUserHookRule(
+    request: HookTestRequest,
+    workspaceRoot?: string,
+  ): Promise<HookTestResponse> {
+    const targetRoot = path.resolve(workspaceRoot || this.workspaceRoot);
+    const plugin =
+      this.pluginManager.getPlugin<UserHooksPlugin>('harni.user-hooks') ??
+      new UserHooksPlugin({
+        getHooksConfig: () => this.getUserHooksConfig(),
+        getOsSandboxConfig: () => this.getOsSandboxConfig(),
+      });
+    return await plugin.testHookRule(request, targetRoot);
+  }
+
+  public clearUserHookHistory(): void {
+    const plugin = this.pluginManager.getPlugin<UserHooksPlugin>('harni.user-hooks');
+    plugin?.clearRecentExecutions();
   }
 
   public setMemoryEmbeddingConfig(config: MemoryEmbeddingConfig): void {
@@ -1271,6 +1460,16 @@ export class AgentCoreEngine extends EventEmitter {
     this.decisionService.setStatsPersistenceAdapter(adapter);
   }
 
+  public setSessionUsagePersistenceAdapter(
+    adapter?: SessionUsagePersistenceAdapter,
+  ): void {
+    this.usageTrackingService.setPersistenceAdapter(adapter);
+  }
+
+  public getPendingApprovalToolCallId(sessionId = 'default'): string | null {
+    return this.tasksBySession.get(sessionId)?.pendingApproval?.toolCallId ?? null;
+  }
+
   public getDecisionStats(options?: {
     recentLimit?: number;
   }): DecisionStatsSnapshot {
@@ -1279,6 +1478,81 @@ export class AgentCoreEngine extends EventEmitter {
 
   public resetDecisionStats(): void {
     this.decisionService.resetStats();
+    this.usageTrackingService.resetDecisionUsageInSessions();
+    for (const sessionTask of this.tasksBySession.values()) {
+      sessionTask.decisionUsage = createEmptyDecisionLayerUsage();
+      if (sessionTask.taskState) {
+        this.syncTaskState(sessionTask);
+      }
+    }
+  }
+
+  private resetSessionUsageCounters(sessionTask: SessionTask): void {
+    this.usageTrackingService.resetSessionCounters(sessionTask);
+  }
+
+  private hydrateSessionUsageCounters(sessionTask: SessionTask, sessionId: string): void {
+    this.usageTrackingService.hydrateSessionCounters(sessionTask, sessionId);
+  }
+
+  private handleDecisionCallRecorded(event: DecisionCallEventInput): void {
+    if (event.feature === 'connectionTest' || !event.sessionId) {
+      return;
+    }
+    const sessionTask = this.tasksBySession.get(event.sessionId);
+    if (!sessionTask) {
+      return;
+    }
+    this.usageTrackingService.recordDecisionCall(
+      sessionTask,
+      event,
+      this.rawDecisionModelConfig.provider,
+      this.rawDecisionModelConfig.baseURL,
+    );
+    if (sessionTask.taskState) {
+      this.syncTaskState(sessionTask);
+    }
+  }
+
+  private buildSessionUsageBreakdown(sessionTask: SessionTask): TaskUsageBreakdown {
+    return this.usageTrackingService.buildSessionUsageBreakdown({
+      sessionId: sessionTask.sessionId,
+      taskId: sessionTask.taskState?.id,
+      prompt: sessionTask.taskState?.prompt,
+      provider: sessionTask.taskState?.provider ?? this.defaultProvider,
+      model: sessionTask.taskState?.model ?? this.defaultModel ?? '',
+      defaultBaseURL: this.baseURL,
+      contextTokenUsage: sessionTask.contextManager?.getTokenUsage() || {
+        promptTokens: 0,
+        completionTokens: 0,
+        totalTokens: 0,
+      },
+      counters: sessionTask,
+    });
+  }
+
+  public getUsageLayerSummary(options?: { limit?: number }): UsageLayerSummary {
+    const liveSessions = Array.from(this.tasksBySession.values()).map((sessionTask) => ({
+      sessionId: sessionTask.sessionId,
+      hasTaskState: Boolean(sessionTask.taskState),
+      existingBreakdown: sessionTask.taskState?.usageBreakdown,
+      buildBreakdown: () => this.buildSessionUsageBreakdown(sessionTask),
+    }));
+    const decisionTotals = this.decisionService.getStats({ recentLimit: 1 }).totals;
+    return this.usageTrackingService.getUsageLayerSummary(liveSessions, decisionTotals, options);
+  }
+
+  public resetUsageStats(): UsageLayerSummary {
+    this.usageTrackingService.clearAllPersistedUsage();
+    for (const sessionTask of this.tasksBySession.values()) {
+      this.resetSessionUsageCounters(sessionTask);
+      if (sessionTask.taskState) {
+        sessionTask.taskState.usageBreakdown =
+          this.buildSessionUsageBreakdown(sessionTask);
+      }
+    }
+    this.decisionService.resetStats();
+    return this.getUsageLayerSummary();
   }
 
   public async testDecisionConnection(
@@ -1499,6 +1773,12 @@ export class AgentCoreEngine extends EventEmitter {
   public async createWorktreePullRequest(
     params: CreatePullRequestParams,
   ): Promise<CreatePullRequestResult> {
+    if (this.localOnlyMode) {
+      throw new LocalOnlyModeError({
+        provider: 'git',
+        purpose: 'create pull request (git push / gh pr create)',
+      });
+    }
     return this.gitCheckpointService.createPullRequestFromWorktree(params);
   }
 
@@ -1804,11 +2084,12 @@ export class AgentCoreEngine extends EventEmitter {
             if (!sessionTask.subagentTokenUsage) {
               sessionTask.subagentTokenUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
             }
-            sessionTask.subagentTokenUsage.promptTokens += payload.tokenUsage.promptTokens || 0;
-            sessionTask.subagentTokenUsage.completionTokens += payload.tokenUsage.completionTokens || 0;
-            sessionTask.subagentTokenUsage.totalTokens +=
-              payload.tokenUsage.totalTokens ||
-              (payload.tokenUsage.promptTokens || 0) + (payload.tokenUsage.completionTokens || 0);
+            const subPrompt = payload.tokenUsage.promptTokens || 0;
+            const subCompletion = payload.tokenUsage.completionTokens || 0;
+            const subTotal = payload.tokenUsage.totalTokens || subPrompt + subCompletion;
+            sessionTask.subagentTokenUsage.promptTokens += subPrompt;
+            sessionTask.subagentTokenUsage.completionTokens += subCompletion;
+            sessionTask.subagentTokenUsage.totalTokens += subTotal;
             if (payload.tokenUsage.cacheReadTokens) {
               sessionTask.subagentTokenUsage.cacheReadTokens =
                 (sessionTask.subagentTokenUsage.cacheReadTokens || 0) + payload.tokenUsage.cacheReadTokens;
@@ -1817,6 +2098,28 @@ export class AgentCoreEngine extends EventEmitter {
               sessionTask.subagentTokenUsage.cacheWriteTokens =
                 (sessionTask.subagentTokenUsage.cacheWriteTokens || 0) + payload.tokenUsage.cacheWriteTokens;
             }
+            const subInstance = this.subagentManager
+              .getInstancesBySession(payload.sessionId)
+              .find((s) => s.id === payload.subagentId);
+            const subModel =
+              subInstance?.model ||
+              sessionTask.taskState?.model ||
+              this.defaultModel ||
+              '';
+            const subCost = estimateTokenCostUsd({
+              provider: sessionTask.taskState?.provider || this.defaultProvider,
+              model: subModel,
+              baseURL: sessionTask.lastProviderBaseUrl || this.baseURL,
+              inputTokens: subPrompt,
+              outputTokens: subCompletion,
+              cacheReadTokens: payload.tokenUsage.cacheReadTokens,
+              cacheWriteTokens: payload.tokenUsage.cacheWriteTokens,
+              layer: 'production',
+            });
+            sessionTask.subagentEstimatedCostUsd = roundUsd(
+              (sessionTask.subagentEstimatedCostUsd ?? 0) + subCost.costUsd,
+            );
+            sessionTask.subagentPricingSource = subCost.source;
             this.syncTaskState(sessionTask);
           }
 
@@ -1958,11 +2261,16 @@ export class AgentCoreEngine extends EventEmitter {
       this.subagentApprovalQueues.delete(sessionId);
       const sessionTask = this.tasksBySession.get(sessionId);
       if (sessionTask) {
-        sessionTask.subagentTokenUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+        this.resetSessionUsageCounters(sessionTask);
         sessionTask.wakeupQueue = [];
         sessionTask.contextManager.clear();
         sessionTask.taskState.subagents = [];
         this.tasksBySession.delete(sessionId);
+      }
+      try {
+        this.usageTrackingService.deleteSessionUsage(sessionId);
+      } catch (err) {
+        console.warn('[Engine] Failed to delete persisted session usage:', err);
       }
     } else {
       this.compactionFlusher?.clearSession();
@@ -1974,7 +2282,7 @@ export class AgentCoreEngine extends EventEmitter {
       this.swarmBoardService.clearSession();
       this.subagentApprovalQueues.clear();
       for (const sessionTask of this.tasksBySession.values()) {
-        sessionTask.subagentTokenUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+        this.resetSessionUsageCounters(sessionTask);
         sessionTask.wakeupQueue = [];
         sessionTask.contextManager.clear();
         sessionTask.taskState.subagents = [];
@@ -2105,6 +2413,7 @@ export class AgentCoreEngine extends EventEmitter {
       strictOrchestration?: boolean;
       writablePaths?: string[];
       readonlyPaths?: string[];
+      osSandboxConfig?: Partial<OsSandboxConfig>;
       /** @deprecated Antigravity now runs exclusively in ACP mode; ignored. */
   antigravityMode?: AntigravityExecutionMode;
       contextWindow?: number;
@@ -2206,6 +2515,12 @@ export class AgentCoreEngine extends EventEmitter {
         openaiOAuth: options.openaiOAuth,
         openaiAccountId: options.openaiAccountId,
         subagentTokenUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+        mainReportedUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+        mainUsageReported: false,
+        mainTurnsCompleted: 0,
+        mainEstimatedCostUsd: 0,
+        subagentEstimatedCostUsd: 0,
+        decisionUsage: createEmptyDecisionLayerUsage(),
         cachedExperiences: undefined,
         successfulActions: [],
         encounteredErrors: [],
@@ -2218,6 +2533,12 @@ export class AgentCoreEngine extends EventEmitter {
         usingCustomProvider: Boolean(options.customProvider),
         fileScopePolicy: explicitFileScopePolicy,
         baselineChangedFiles: undefined,
+        osSandboxConfig: options.osSandboxConfig
+          ? normalizeOsSandboxConfig({
+              ...this.osSandboxConfig,
+              ...options.osSandboxConfig,
+            })
+          : undefined,
         autoTestConfig: {
           enabled: effectiveAutoTest,
           testCommand: effectiveTestCommand,
@@ -2244,6 +2565,9 @@ export class AgentCoreEngine extends EventEmitter {
           updatedAt: Date.now(),
         },
       };
+      if (!options.resetContext) {
+        this.hydrateSessionUsageCounters(sessionTask, sessionId);
+      }
       this.tasksBySession.set(sessionId, sessionTask);
     } else {
       const rootChanged =
@@ -2283,6 +2607,12 @@ export class AgentCoreEngine extends EventEmitter {
       sessionTask.openaiOAuth = options.openaiOAuth;
       sessionTask.openaiAccountId = options.openaiAccountId;
       sessionTask.usingCustomProvider = Boolean(options.customProvider);
+      if (options.osSandboxConfig) {
+        sessionTask.osSandboxConfig = normalizeOsSandboxConfig({
+          ...this.osSandboxConfig,
+          ...options.osSandboxConfig,
+        });
+      }
       if (hasExplicitFileScope) {
         sessionTask.fileScopePolicy = explicitFileScopePolicy;
       } else if (options.resetContext) {
@@ -2335,7 +2665,7 @@ export class AgentCoreEngine extends EventEmitter {
       };
     } else if (options.resetContext) {
       sessionTask.contextManager.clear();
-      sessionTask.subagentTokenUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+      this.resetSessionUsageCounters(sessionTask);
       this.subagentManager.clearSessionSubagents(sessionId);
       sessionTask.taskState = {
         id: taskId,
@@ -2374,9 +2704,48 @@ export class AgentCoreEngine extends EventEmitter {
     }
 
     const pluginCtx = this.createPluginContext(sessionTask, abortController.signal);
+    const promptSubmitResult = await this.pluginManager.runUserPromptSubmit(pluginCtx, {
+      prompt,
+      contextFiles: options.contextFiles,
+      attachmentNames: options.attachments?.map((a) => a.name),
+    });
+    if (sessionTask.runId !== currentRunId) {
+      return;
+    }
+
+    if (promptSubmitResult.action === 'block') {
+      const blockReason =
+        promptSubmitResult.reason || 'Prompt submission was blocked by a UserPromptSubmit hook.';
+      sessionTask.contextManager.addMessage({
+        id: `msg_user_${Date.now()}`,
+        role: 'user',
+        content: prompt,
+        attachments: options.attachments,
+        timestamp: Date.now(),
+      });
+      sessionTask.contextManager.addMessage({
+        id: `msg_hook_block_${Date.now()}`,
+        role: 'assistant',
+        content: `⛔ **Prompt blocked by UserPromptSubmit hook**:\n\n${blockReason}`,
+        timestamp: Date.now(),
+      });
+      this.setStatus(sessionTask, 'error');
+      this.syncTaskState(sessionTask);
+      this.emitEvent('error', {
+        code: 'HOOK_BLOCKED',
+        message: blockReason,
+        sessionId,
+        taskId: sessionTask.taskState.id,
+      });
+      return;
+    }
+
+    const effectivePrompt = promptSubmitResult.prompt ?? prompt;
+    sessionTask.taskState.prompt = effectivePrompt;
+
     await this.pluginManager.runTaskStart(pluginCtx, {
       ...options,
-      prompt,
+      prompt: effectivePrompt,
       enableWorktree: options.enableWorktree,
       enableCheckpoint: options.enableCheckpoint,
       worktreeTimeoutMs: options.worktreeTimeoutMs,
@@ -2415,7 +2784,10 @@ export class AgentCoreEngine extends EventEmitter {
     }
 
     // 1. Append User Message to Context
-    let userMessageContent = prompt;
+    let userMessageContent = effectivePrompt;
+    if (promptSubmitResult.additionalContext && promptSubmitResult.additionalContext.length > 0) {
+      userMessageContent += `\n\n[Hook Context: UserPromptSubmit]\n${promptSubmitResult.additionalContext.join('\n\n')}`;
+    }
     if (options.contextFiles && options.contextFiles.length > 0) {
       userMessageContent += `\n\n[Referenced files: ${options.contextFiles.join(', ')}]`;
     }
@@ -2460,6 +2832,7 @@ export class AgentCoreEngine extends EventEmitter {
         anthropicOAuth: options.anthropicOAuth,
         openaiOAuth: options.openaiOAuth,
         openaiAccountId: options.openaiAccountId,
+        localOnlyMode: this.localOnlyMode,
         workspaceRoot: sessionTask.workspaceRoot,
         sessionId: sessionTask.sessionId,
         executeAcpTool: async (name, args, meta) => {
@@ -2624,8 +2997,11 @@ export class AgentCoreEngine extends EventEmitter {
       }
 
       // 3. Build system prompt
+      const effectiveSandboxConfig =
+        sessionTask.osSandboxConfig ?? this.getOsSandboxConfig();
       const systemPrompt = SystemPromptBuilder.build({
         workspaceRoot: sessionTask.workspaceRoot,
+        osSandboxNote: formatOsSandboxPromptNote(effectiveSandboxConfig),
         mode: sessionTask.taskState.mode,
         locale: sessionTask.locale,
         customInstructions: this.customInstructions,
@@ -2635,13 +3011,17 @@ export class AgentCoreEngine extends EventEmitter {
       });
 
       // 6. Call LLM with streaming
+      sessionTask.lastProviderBaseUrl = provider.getBaseURL() || this.baseURL;
+      let turnUsage: Partial<TokenUsage> | undefined;
       const result = await provider.streamCompletion(
         sessionTask.contextManager.getMessages(),
         systemPrompt,
         allDefinitions,
         (chunk) => {
           if (isSupersededOrAborted()) return;
-          if (chunk.type === 'token') {
+          if (chunk.type === 'usage' && chunk.usage) {
+            turnUsage = chunk.usage;
+          } else if (chunk.type === 'token') {
             this.emitEvent('chat:token', { text: chunk.content, sessionId, taskId: sessionTask.taskState.id });
           } else if (chunk.type === 'thinking') {
             this.emitEvent('chat:thinking', { thought: chunk.thought, sessionId, taskId: sessionTask.taskState.id });
@@ -2707,6 +3087,54 @@ export class AgentCoreEngine extends EventEmitter {
         abortController.signal,
       );
       if (isSupersededOrAborted()) return;
+
+      sessionTask.mainTurnsCompleted = (sessionTask.mainTurnsCompleted ?? 0) + 1;
+      const resolvedTurnUsage = turnUsage ?? result.usage;
+      if (resolvedTurnUsage) {
+        const turnPrompt = Math.max(0, resolvedTurnUsage.promptTokens || 0);
+        const turnCompletion = Math.max(0, resolvedTurnUsage.completionTokens || 0);
+        const turnTotal = Math.max(
+          0,
+          resolvedTurnUsage.totalTokens || turnPrompt + turnCompletion,
+        );
+        if (turnPrompt > 0 || turnCompletion > 0 || turnTotal > 0) {
+          sessionTask.mainUsageReported = true;
+          if (!sessionTask.mainReportedUsage) {
+            sessionTask.mainReportedUsage = {
+              promptTokens: 0,
+              completionTokens: 0,
+              totalTokens: 0,
+            };
+          }
+          sessionTask.mainReportedUsage.promptTokens += turnPrompt;
+          sessionTask.mainReportedUsage.completionTokens += turnCompletion;
+          sessionTask.mainReportedUsage.totalTokens += turnTotal;
+          if (resolvedTurnUsage.cacheReadTokens) {
+            sessionTask.mainReportedUsage.cacheReadTokens =
+              (sessionTask.mainReportedUsage.cacheReadTokens || 0) +
+              resolvedTurnUsage.cacheReadTokens;
+          }
+          if (resolvedTurnUsage.cacheWriteTokens) {
+            sessionTask.mainReportedUsage.cacheWriteTokens =
+              (sessionTask.mainReportedUsage.cacheWriteTokens || 0) +
+              resolvedTurnUsage.cacheWriteTokens;
+          }
+          const turnCost = estimateTokenCostUsd({
+            provider: sessionTask.taskState.provider,
+            model: sessionTask.taskState.model,
+            baseURL: sessionTask.lastProviderBaseUrl,
+            inputTokens: turnPrompt,
+            outputTokens: turnCompletion,
+            cacheReadTokens: resolvedTurnUsage.cacheReadTokens,
+            cacheWriteTokens: resolvedTurnUsage.cacheWriteTokens,
+            layer: 'production',
+          });
+          sessionTask.mainEstimatedCostUsd = roundUsd(
+            (sessionTask.mainEstimatedCostUsd ?? 0) + turnCost.costUsd,
+          );
+          sessionTask.mainPricingSource = turnCost.source;
+        }
+      }
 
       // 7. Record Assistant message
       const assistantMessage: ChatMessage = {
@@ -2934,13 +3362,14 @@ export class AgentCoreEngine extends EventEmitter {
           ),
         };
 
+    const toolGuardActive = this.pluginManager.isPluginEnabled('harni.tool-guard');
     const toolCtx: ToolCallMiddlewareContext = {
       toolCall: normalizedToolCall,
       canonicalToolName,
       requiresApproval,
       isMcpTool: Boolean(mcpTool),
       mcpToolAllowedReadOnly,
-      metadata: {},
+      metadata: { toolGuardEnabled: toolGuardActive },
     };
 
     const execContext: ToolExecutionContext = {
@@ -2959,6 +3388,9 @@ export class AgentCoreEngine extends EventEmitter {
       openaiOAuth: sessionTask.openaiOAuth,
       openaiAccountId: sessionTask.openaiAccountId,
       localOnlyMode: this.localOnlyMode,
+      osSandboxConfig: sessionTask.osSandboxConfig ?? this.getOsSandboxConfig(),
+      fileScopePolicy: sessionTask.fileScopePolicy,
+      isReadOnlyAgent: sessionTask.taskState.mode === 'ask',
       subagentManager: this.subagentManager,
       schedulerService: this.schedulerService,
       swarmBoardService: this.swarmBoardService,
@@ -2989,7 +3421,7 @@ export class AgentCoreEngine extends EventEmitter {
         });
       },
       onTerminalData: (data: string) => {
-        this.emitEvent('terminal:data', { data, sessionId });
+        this.emitEvent('terminal:data', { data: redactSecrets(data).text, sessionId });
       },
       executeTerminalCommand: this.executeTerminalCommand,
       askQuestion: async (params) => {
@@ -3096,22 +3528,19 @@ export class AgentCoreEngine extends EventEmitter {
 
     const coreExecutor = async (): Promise<ToolResult> => {
       this.setStatus(sessionTask, 'executing_tool');
+      const liveArgs = (toolCtx.toolCall.arguments ?? {}) as Record<string, unknown>;
       if (mcpTool) {
-        return await this.mcpManager.callTool(
-          toolCall.name,
-          toolCall.arguments as Record<string, unknown>,
-        );
+        return await this.mcpManager.callTool(toolCtx.toolCall.name, liveArgs);
       } else {
         return await this.toolRegistry.executeTool(
-          toolCall.name,
-          normalizedToolCall.arguments,
+          toolCtx.toolCall.name,
+          liveArgs,
           execContext,
         );
       }
     };
 
     let toolResult: ToolResult;
-    const toolGuardActive = this.pluginManager.isPluginEnabled('harni.tool-guard');
     if (
       !toolGuardActive &&
       hasActiveFileScope(sessionTask.fileScopePolicy) &&
@@ -3200,10 +3629,11 @@ export class AgentCoreEngine extends EventEmitter {
         canonicalToolName === 'write_to_file' ||
         canonicalToolName === 'replace_file_content'
       ) {
+        const effectiveArgs = (toolCtx.toolCall.arguments ?? {}) as Record<string, unknown>;
         const targetPath = String(
-          toolCall.arguments.path ??
-            toolCall.arguments.TargetFile ??
-            toolCall.arguments.AbsolutePath ??
+          effectiveArgs.path ??
+            effectiveArgs.TargetFile ??
+            effectiveArgs.AbsolutePath ??
             '',
         );
         if (targetPath) {
@@ -3651,6 +4081,9 @@ export class AgentCoreEngine extends EventEmitter {
       cacheWriteTokens:
         (ctxUsage.cacheWriteTokens || 0) + (subUsage.cacheWriteTokens || 0) || undefined,
     };
+    const breakdown = this.buildSessionUsageBreakdown(sessionTask);
+    sessionTask.taskState.usageBreakdown = breakdown;
+    this.usageTrackingService.persistBreakdownIfActive(breakdown);
     sessionTask.taskState.updatedAt = Date.now();
     this.emitEvent('task:state', {
       ...sessionTask.taskState,
@@ -3662,8 +4095,9 @@ export class AgentCoreEngine extends EventEmitter {
     sessionId: string,
     request: ToolCallRequest & { subagentId: string; subagentRole: string },
     signal?: AbortSignal,
+    options?: { force?: boolean },
   ): Promise<{ approved: boolean; feedback?: string }> {
-    if (this.autoApprove) {
+    if (this.autoApprove && !options?.force) {
       return { approved: true };
     }
     if (signal?.aborted) {
@@ -3919,6 +4353,7 @@ export class AgentCoreEngine extends EventEmitter {
     const report = await VerificationRunner.runPipeline({
       ...options,
       workspaceRoot: targetRoot,
+      osSandboxConfig: options?.osSandboxConfig ?? this.getOsSandboxConfig(),
       executeTerminalCommand:
         options?.executeTerminalCommand ?? this.executeTerminalCommand,
     });

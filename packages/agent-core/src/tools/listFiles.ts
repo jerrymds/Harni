@@ -2,7 +2,12 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { BaseTool, type ToolExecutionContext } from './baseTool.js';
 import { defaultSecretGuard } from '../utils/secretGuard.js';
-import type { ListFilesParams, ToolParametersSchema, ToolResult } from '@harni/types';
+import {
+  globMatchLinear,
+  type ListFilesParams,
+  type ToolParametersSchema,
+  type ToolResult,
+} from '@harni/types';
 
 const DEFAULT_IGNORES = new Set([
   '.git',
@@ -68,35 +73,46 @@ export class ListFilesTool extends BaseTool<ListFilesParams> {
 
       const isRecursive = params.recursive ?? true;
       const rawPattern = params.pattern?.trim();
-      let patternRegex: RegExp | null = null;
-      if (rawPattern) {
-        const escaped = rawPattern
-          .replace(/[.+^${}()|[\]\\]/g, '\\$&')
-          .replace(/\*/g, '.*')
-          .replace(/\?/g, '.');
-        patternRegex = new RegExp(rawPattern.includes('*') || rawPattern.includes('?') ? `^${escaped}$` : escaped, 'i');
-      }
+      const hasWildcard = Boolean(
+        rawPattern && (rawPattern.includes('*') || rawPattern.includes('?')),
+      );
+      const lowerPattern = rawPattern?.toLowerCase();
 
+      const MAX_LIST_ENTRIES = 2000;
       const entries: string[] = [];
+      let truncated = false;
 
       const matchesFilter = (relPath: string, name: string): boolean => {
-        if (!patternRegex) return true;
-        return patternRegex.test(name) || patternRegex.test(relPath);
+        if (!rawPattern) return true;
+        if (hasWildcard) {
+          return globMatchLinear(rawPattern, name) || globMatchLinear(rawPattern, relPath);
+        }
+        return (
+          name.toLowerCase().includes(lowerPattern!) ||
+          relPath.toLowerCase().includes(lowerPattern!)
+        );
       };
 
       const walk = async (currentDir: string, relativePrefix: string, depth = 0) => {
-        if (depth > 10) return; // guard against deep recursion
+        if (depth > 10 || truncated) return; // guard against deep recursion and entry limit
         const dirents = await fs.readdir(currentDir, { withFileTypes: true });
 
         for (const dirent of dirents) {
-          if (DEFAULT_IGNORES.has(dirent.name)) continue;
+          if (entries.length >= MAX_LIST_ENTRIES) {
+            truncated = true;
+            return;
+          }
+          if (DEFAULT_IGNORES.has(dirent.name) || dirent.isSymbolicLink()) continue;
+
+          const isDir = dirent.isDirectory();
+          const isFile = dirent.isFile();
+          if (!isDir && !isFile) continue;
 
           const fullPath = path.join(currentDir, dirent.name);
           const relPath = path.join(relativePrefix, dirent.name).replace(/\\/g, '/');
           const workspaceRelPath = path
             .relative(resolvedWorkspaceRoot, fullPath)
             .replace(/\\/g, '/');
-          const isDir = dirent.isDirectory();
 
           if (
             secretGuard.checkPathSync(
@@ -113,7 +129,7 @@ export class ListFilesTool extends BaseTool<ListFilesParams> {
             if (matchesFilter(relPath, dirent.name)) {
               entries.push(`${relPath}/`);
             }
-            if (isRecursive) {
+            if (isRecursive && !truncated) {
               await walk(fullPath, relPath, depth + 1);
             }
           } else if (matchesFilter(relPath, dirent.name)) {
@@ -124,11 +140,12 @@ export class ListFilesTool extends BaseTool<ListFilesParams> {
 
       await walk(safeDir, '');
 
+      const suffix = truncated ? `\n...[truncated at ${MAX_LIST_ENTRIES} entries]` : '';
       return {
         toolCallId: '',
         isError: false,
-        output: entries.length > 0 ? entries.join('\n') : '(empty directory)',
-        summary: `Found ${entries.length} items in ${targetRelPath}`,
+        output: entries.length > 0 ? `${entries.join('\n')}${suffix}` : '(empty directory)',
+        summary: `Found ${entries.length} items in ${targetRelPath}${truncated ? ' (truncated)' : ''}`,
       };
     } catch (err: unknown) {
       const errorMsg = err instanceof Error ? err.message : String(err);

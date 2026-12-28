@@ -121,6 +121,27 @@ export class InvokeSubagentTool extends BaseTool<InvokeSubagentParams> {
       };
     }
 
+    if (context.isReadOnlyAgent) {
+      for (const s of params.subagents) {
+        if (s.isolation && s.isolation !== 'inherit') {
+          return {
+            toolCallId: '',
+            isError: true,
+            output: `Read-only agent cannot spawn subagent with workspace isolation '${s.isolation}'.`,
+            summary: 'Blocked isolated subagent in read-only context',
+          };
+        }
+        if (!context.subagentManager.isReadOnlyType(s.typeName)) {
+          return {
+            toolCallId: '',
+            isError: true,
+            output: `Read-only agent cannot spawn writable or command-executing subagent type '${s.typeName}'.`,
+            summary: 'Blocked writable subagent in read-only context',
+          };
+        }
+      }
+    }
+
     const spawnParams = params.subagents.map((s) => ({
       typeName: s.typeName,
       role: s.role,
@@ -153,6 +174,8 @@ export class InvokeSubagentTool extends BaseTool<InvokeSubagentParams> {
       fork: s.fork,
       writablePaths: s.writablePaths,
       readonlyPaths: s.readonlyPaths,
+      parentFileScopePolicy: context.fileScopePolicy,
+      callerIsReadOnly: context.isReadOnlyAgent,
       swarmBoardService: context.swarmBoardService,
       getSessionMessages: context.getSessionMessages,
     }));

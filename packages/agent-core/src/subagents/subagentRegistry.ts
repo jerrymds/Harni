@@ -2,9 +2,24 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type { LLMProviderType, SubagentDefinition, SubagentModelTier } from '@harni/types';
 import { HarnirulesParser } from './harnirulesParser.js';
+import { resolveSafePath } from '../utils/pathSecurity.js';
+
+const MAX_HARNIRULES_FILE_BYTES = 128 * 1024;
+
+function cloneDefinition(def: SubagentDefinition): SubagentDefinition {
+  return {
+    ...def,
+    ...(def.allowedTools ? { allowedTools: [...def.allowedTools] } : {}),
+    ...(def.writablePaths ? { writablePaths: [...def.writablePaths] } : {}),
+    ...(def.readonlyPaths ? { readonlyPaths: [...def.readonlyPaths] } : {}),
+  };
+}
 
 export class SubagentRegistry {
+  private baseDefinitions = new Map<string, SubagentDefinition>();
   private definitions = new Map<string, SubagentDefinition>();
+  private readonly strictReadOnlyBuiltins = new Set(['researcher', 'architect']);
+  private readonly noWriteBuiltins = new Set(['researcher', 'architect', 'reviewer']);
   private modelTierMap: Partial<Record<SubagentModelTier, string>> = {};
 
   public setModelTierMap(map: Partial<Record<SubagentModelTier, string>>): void {
@@ -81,7 +96,16 @@ export class SubagentRegistry {
   }
 
   public register(def: SubagentDefinition): void {
-    this.definitions.set(def.name.toLowerCase(), def);
+    const key = def.name.toLowerCase();
+    this.baseDefinitions.set(key, cloneDefinition(def));
+    this.definitions.set(key, cloneDefinition(def));
+  }
+
+  public resetWorkspaceRules(): void {
+    this.definitions.clear();
+    for (const [key, def] of this.baseDefinitions.entries()) {
+      this.definitions.set(key, cloneDefinition(def));
+    }
   }
 
   public normalizeArchetypeName(name: string): string {
@@ -108,11 +132,18 @@ export class SubagentRegistry {
 
   public remove(name: string): boolean {
     const lower = name.toLowerCase();
-    if (this.definitions.delete(lower)) {
+    const removedBase = this.baseDefinitions.delete(lower);
+    const removedLive = this.definitions.delete(lower);
+    if (removedBase || removedLive) {
       return true;
     }
     const normalized = this.normalizeArchetypeName(name);
-    return normalized !== lower ? this.definitions.delete(normalized) : false;
+    if (normalized !== lower) {
+      const remNormBase = this.baseDefinitions.delete(normalized);
+      const remNormLive = this.definitions.delete(normalized);
+      return remNormBase || remNormLive;
+    }
+    return false;
   }
 
   /**
@@ -120,50 +151,76 @@ export class SubagentRegistry {
    */
   public loadRulesFromContent(content: string, isDedicatedSubagentFile = false): number {
     const rules = HarnirulesParser.parse(content, isDedicatedSubagentFile);
-    return HarnirulesParser.applyRules(rules, this.definitions);
+    return HarnirulesParser.applyRules(rules, this.definitions, {
+      strictReadOnlyBuiltins: this.strictReadOnlyBuiltins,
+      noWriteBuiltins: this.noWriteBuiltins,
+    });
   }
 
   /**
    * Discover and parse .harnirules in the workspace root.
-   * Supports .harnirules as a directory (with sub-agent.md and various markdown files)
-   * as well as a single .harnirules file for backward compatibility.
+   * Resets previous workspace rules first so switching workspaces never leaks overrides.
+   * Rejects symlinks, files escaping workspaceRoot, and oversized files.
    */
   public async loadFromWorkspace(workspaceRoot: string): Promise<number> {
-    const harnirulesDir = path.join(workspaceRoot, '.harnirules');
+    this.resetWorkspaceRules();
     let totalApplied = 0;
 
     try {
-      const stats = await fs.stat(harnirulesDir);
+      const harnirulesDir = resolveSafePath('.harnirules', workspaceRoot);
+      const stats = await fs.lstat(harnirulesDir);
+      if (stats.isSymbolicLink()) {
+        return 0;
+      }
       if (stats.isDirectory()) {
-        const files = await fs.readdir(harnirulesDir);
+        const dirents = await fs.readdir(harnirulesDir, { withFileTypes: true });
         const dedicatedNames = ['sub-agent.md', 'subagent.md', 'subagents.md'];
+        const mdFiles = dirents
+          .filter((d) => d.name.endsWith('.md') && !d.isSymbolicLink() && d.isFile())
+          .map((d) => d.name)
+          .sort();
 
-        for (const file of files) {
-          if (!file.endsWith('.md')) continue;
-          const filePath = path.join(harnirulesDir, file);
+        for (const file of mdFiles) {
           try {
+            const filePath = resolveSafePath(path.join('.harnirules', file), workspaceRoot);
+            const fileStat = await fs.lstat(filePath);
+            if (
+              fileStat.isSymbolicLink() ||
+              !fileStat.isFile() ||
+              fileStat.size > MAX_HARNIRULES_FILE_BYTES
+            ) {
+              continue;
+            }
             const content = await fs.readFile(filePath, 'utf-8');
             const isDedicated = dedicatedNames.includes(file.toLowerCase());
             totalApplied += this.loadRulesFromContent(content, isDedicated);
           } catch {
-            // Ignore unreadable file
+            // Ignore unreadable or unsafe file
           }
         }
         return totalApplied;
       }
     } catch {
-      // .harnirules is not a directory or does not exist
+      // .harnirules is not a directory, escapes workspace, or does not exist
     }
 
     // Fallback: check .harnirules or .harnirules.md as single files
     const candidateFiles = ['.harnirules', '.harnirules.md'];
     for (const file of candidateFiles) {
-      const fullPath = path.join(workspaceRoot, file);
       try {
+        const fullPath = resolveSafePath(file, workspaceRoot);
+        const fileStat = await fs.lstat(fullPath);
+        if (
+          fileStat.isSymbolicLink() ||
+          !fileStat.isFile() ||
+          fileStat.size > MAX_HARNIRULES_FILE_BYTES
+        ) {
+          continue;
+        }
         const content = await fs.readFile(fullPath, 'utf-8');
         return this.loadRulesFromContent(content, false);
       } catch {
-        // file doesn't exist or cannot be read, continue
+        // file doesn't exist, escapes workspace, or cannot be read, continue
       }
     }
 

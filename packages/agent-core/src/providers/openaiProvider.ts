@@ -6,6 +6,10 @@ import {
   type StreamChunk,
 } from './baseProvider.js';
 import {
+  assertSafeProviderRequestUrl,
+  fetchWithSafeRedirects,
+} from '../utils/safeFetch.js';
+import {
   hasLocalHostnameWithoutScheme,
   isLocalUrl,
   stripTrailingChars,
@@ -14,6 +18,20 @@ import {
   type ToolCall,
   type ToolDefinition,
 } from '@harni/types';
+
+const STREAM_INCLUDE_USAGE_PROVIDERS: ReadonlySet<string> = new Set([
+  'openai',
+  'gemini',
+  'openrouter',
+  'deepseek',
+  'groq',
+  'xai',
+  'together',
+  'mistral',
+  'fireworks',
+  'cerebras',
+  'siliconflow',
+]);
 
 const OPENAI_COMPATIBLE_DEFAULTS: Record<
   string,
@@ -243,17 +261,38 @@ export class OpenAIProvider extends BaseLLMProvider {
       tools: formattedTools.length > 0 ? formattedTools : undefined,
       stream: true,
       temperature: this.temperature,
+      ...(STREAM_INCLUDE_USAGE_PROVIDERS.has(this.providerType)
+        ? { stream_options: { include_usage: true } }
+        : {}),
     };
 
-    const response = await fetch(`${this.baseURL}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${apiKey}`,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify(payload),
-      signal,
+    const endpoint = `${this.baseURL}/chat/completions`;
+    assertSafeProviderRequestUrl(endpoint, {
+      localOnlyMode: this.localOnlyMode,
+      provider: this.providerType,
+      purpose: 'LLM completion',
     });
+
+    const response = await fetchWithSafeRedirects(
+      endpoint,
+      {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${apiKey}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+        signal,
+      },
+      {
+        validateUrl: (targetUrl) =>
+          assertSafeProviderRequestUrl(targetUrl, {
+            localOnlyMode: this.localOnlyMode,
+            provider: this.providerType,
+            purpose: 'LLM completion redirect',
+          }),
+      },
+    );
 
     if (!response.ok) {
       const errorText = await response.text();
@@ -271,28 +310,75 @@ export class OpenAIProvider extends BaseLLMProvider {
 
     let fullText = '';
     let fullThinking = '';
+    let lastUsage: Partial<import('@harni/types').TokenUsage> | undefined;
     const toolCallsMap = new Map<
       number,
       { id: string; name: string; argsString: string }
     >();
     let buffer = '';
+    let streamDone = false;
 
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
+    try {
+      while (!streamDone) {
+        const { done, value } = await reader.read();
+        if (done) {
+          streamDone = true;
+          break;
+        }
 
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() || '';
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() || '';
 
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed.startsWith('data: ')) continue;
-        const dataStr = trimmed.slice(6);
-        if (dataStr === '[DONE]') break;
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith('data: ')) continue;
+          const dataStr = trimmed.slice(6);
+          if (dataStr === '[DONE]') {
+            streamDone = true;
+            break;
+          }
 
-        try {
-          const chunk = JSON.parse(dataStr);
+          let chunk;
+          try {
+            chunk = JSON.parse(dataStr);
+          } catch {
+            // ignore parsing error in chunk line
+            continue;
+          }
+
+          if (chunk.usage && typeof chunk.usage === 'object') {
+            const promptTokens =
+              typeof chunk.usage.prompt_tokens === 'number'
+                ? chunk.usage.prompt_tokens
+                : typeof chunk.usage.input_tokens === 'number'
+                  ? chunk.usage.input_tokens
+                  : 0;
+            const completionTokens =
+              typeof chunk.usage.completion_tokens === 'number'
+                ? chunk.usage.completion_tokens
+                : typeof chunk.usage.output_tokens === 'number'
+                  ? chunk.usage.output_tokens
+                  : 0;
+            const totalTokens =
+              typeof chunk.usage.total_tokens === 'number'
+                ? chunk.usage.total_tokens
+                : promptTokens + completionTokens;
+            const cacheReadTokens =
+              typeof chunk.usage.prompt_tokens_details?.cached_tokens === 'number'
+                ? chunk.usage.prompt_tokens_details.cached_tokens
+                : undefined;
+            if (promptTokens > 0 || completionTokens > 0 || totalTokens > 0) {
+              lastUsage = {
+                promptTokens,
+                completionTokens,
+                totalTokens,
+                ...(cacheReadTokens !== undefined && cacheReadTokens > 0
+                  ? { cacheReadTokens }
+                  : {}),
+              };
+            }
+          }
           const delta = chunk.choices?.[0]?.delta;
           if (!delta) continue;
 
@@ -324,9 +410,16 @@ export class OpenAIProvider extends BaseLLMProvider {
               toolCallsMap.set(idx, existing);
             }
           }
-        } catch {
-          // ignore parsing error in chunk line
         }
+      }
+    } finally {
+      if (!streamDone) {
+        await reader.cancel().catch(() => {});
+      }
+      try {
+        reader.releaseLock();
+      } catch {
+        // ignore release error
       }
     }
 
@@ -343,10 +436,15 @@ export class OpenAIProvider extends BaseLLMProvider {
       onChunk({ type: 'tool_call', ...toolCallObj });
     }
 
+    if (lastUsage) {
+      onChunk({ type: 'usage', usage: lastUsage });
+    }
+
     return {
       text: fullText,
       thinking: fullThinking || undefined,
       toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
+      ...(lastUsage ? { usage: lastUsage } : {}),
     };
   }
 
@@ -393,16 +491,36 @@ export class OpenAIProvider extends BaseLLMProvider {
     };
     if (this.accountId) headers['ChatGPT-Account-ID'] = this.accountId;
 
-    const response = await fetch('https://chatgpt.com/backend-api/codex/responses', {
-      method: 'POST', headers, signal,
-      body: JSON.stringify({
-        model: this.model || 'gpt-5.3-codex', instructions: systemPrompt, input,
-        tools: formattedTools.length ? formattedTools : undefined,
-        tool_choice: formattedTools.length ? 'auto' : undefined,
-        parallel_tool_calls: true, stream: true, store: false,
-        reasoning: this.thinkingDepth === 'off' ? undefined : { effort: this.thinkingDepth === 'ultra' ? 'high' : this.thinkingDepth, summary: 'auto' },
-      }),
+    const codexEndpoint = 'https://chatgpt.com/backend-api/codex/responses';
+    assertSafeProviderRequestUrl(codexEndpoint, {
+      localOnlyMode: this.localOnlyMode,
+      provider: 'openai',
+      purpose: 'OpenAI subscription completion',
     });
+
+    const response = await fetchWithSafeRedirects(
+      codexEndpoint,
+      {
+        method: 'POST',
+        headers,
+        signal,
+        body: JSON.stringify({
+          model: this.model || 'gpt-5.3-codex', instructions: systemPrompt, input,
+          tools: formattedTools.length ? formattedTools : undefined,
+          tool_choice: formattedTools.length ? 'auto' : undefined,
+          parallel_tool_calls: true, stream: true, store: false,
+          reasoning: this.thinkingDepth === 'off' ? undefined : { effort: this.thinkingDepth === 'ultra' ? 'high' : this.thinkingDepth, summary: 'auto' },
+        }),
+      },
+      {
+        validateUrl: (targetUrl) =>
+          assertSafeProviderRequestUrl(targetUrl, {
+            localOnlyMode: this.localOnlyMode,
+            provider: 'openai',
+            purpose: 'OpenAI subscription redirect',
+          }),
+      },
+    );
     if (!response.ok) {
       const errorText = await response.text();
       let detail = errorText;
@@ -420,57 +538,85 @@ export class OpenAIProvider extends BaseLLMProvider {
     let fullText = '';
     let fullThinking = '';
     let completed = false;
+    let lastUsage: Partial<import('@harni/types').TokenUsage> | undefined;
     const toolCalls: Array<{ id: string; name: string; arguments: Record<string, unknown> }> = [];
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() || '';
-      for (const line of lines) {
-        if (!line.startsWith('data:')) continue;
-        const raw = line.slice(5).trim();
-        if (!raw || raw === '[DONE]') continue;
-        try {
-          const event = JSON.parse(raw);
-          if (event.type === 'response.output_text.delta' && event.delta) {
-            fullText += event.delta;
-            onChunk({ type: 'token', content: event.delta });
-          } else if ((event.type === 'response.reasoning_summary_text.delta' || event.type === 'response.reasoning_text.delta') && event.delta) {
-            fullThinking += event.delta;
-            onChunk({ type: 'thinking', thought: event.delta });
-          } else if (event.type === 'response.output_item.done' && event.item?.type === 'function_call') {
-            let args: Record<string, unknown> = {};
-            try { args = JSON.parse(event.item.arguments || '{}'); } catch { args = { raw: event.item.arguments || '' }; }
-            const call = { id: event.item.call_id || event.item.id, name: event.item.name, arguments: args };
-            toolCalls.push(call);
-            onChunk({ type: 'tool_call', ...call });
-          } else if (event.type === 'response.completed' && event.response?.usage) {
-            completed = true;
-            const usage = event.response.usage;
-            onChunk({ type: 'usage', usage: {
-              promptTokens: usage.input_tokens || 0,
-              completionTokens: usage.output_tokens || 0,
-              totalTokens: usage.total_tokens || 0,
-            } });
-          } else if (event.type === 'response.completed') {
-            completed = true;
-          } else if (event.type === 'error') {
-            throw new Error(event.message || event.error?.message || 'OpenAI 串流發生錯誤');
-          } else if (event.type === 'response.failed') {
-            throw new Error(event.response?.error?.message || 'OpenAI 無法產生回應');
-          } else if (event.type === 'response.incomplete') {
-            throw new Error(event.response?.incomplete_details?.reason || 'OpenAI 回應未完成');
-          }
-        } catch (err) {
-          if (err instanceof SyntaxError) continue;
-          throw err;
+    let streamDone = false;
+    try {
+      while (!streamDone) {
+        const { done, value } = await reader.read();
+        if (done) {
+          streamDone = true;
+          break;
         }
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() || '';
+        for (const line of lines) {
+          if (!line.startsWith('data:')) continue;
+          const raw = line.slice(5).trim();
+          if (!raw || raw === '[DONE]') {
+            if (raw === '[DONE]') {
+              streamDone = true;
+              break;
+            }
+            continue;
+          }
+          try {
+            const event = JSON.parse(raw);
+            if (event.type === 'response.output_text.delta' && event.delta) {
+              fullText += event.delta;
+              onChunk({ type: 'token', content: event.delta });
+            } else if ((event.type === 'response.reasoning_summary_text.delta' || event.type === 'response.reasoning_text.delta') && event.delta) {
+              fullThinking += event.delta;
+              onChunk({ type: 'thinking', thought: event.delta });
+            } else if (event.type === 'response.output_item.done' && event.item?.type === 'function_call') {
+              let args: Record<string, unknown> = {};
+              try { args = JSON.parse(event.item.arguments || '{}'); } catch { args = { raw: event.item.arguments || '' }; }
+              const call = { id: event.item.call_id || event.item.id, name: event.item.name, arguments: args };
+              toolCalls.push(call);
+              onChunk({ type: 'tool_call', ...call });
+            } else if (event.type === 'response.completed' && event.response?.usage) {
+              completed = true;
+              const usage = event.response.usage;
+              lastUsage = {
+                promptTokens: usage.input_tokens || 0,
+                completionTokens: usage.output_tokens || 0,
+                totalTokens: usage.total_tokens || 0,
+              };
+              onChunk({ type: 'usage', usage: lastUsage });
+            } else if (event.type === 'response.completed') {
+              completed = true;
+            } else if (event.type === 'error') {
+              throw new Error(event.message || event.error?.message || 'OpenAI 串流發生錯誤');
+            } else if (event.type === 'response.failed') {
+              throw new Error(event.response?.error?.message || 'OpenAI 無法產生回應');
+            } else if (event.type === 'response.incomplete') {
+              throw new Error(event.response?.incomplete_details?.reason || 'OpenAI 回應未完成');
+            }
+          } catch (err) {
+            if (err instanceof SyntaxError) continue;
+            throw err;
+          }
+        }
+      }
+    } finally {
+      if (!streamDone) {
+        await reader.cancel().catch(() => {});
+      }
+      try {
+        reader.releaseLock();
+      } catch {
+        // ignore release error
       }
     }
     if (!completed && !fullText && !toolCalls.length) {
       throw new Error('OpenAI 訂閱串流在沒有完成事件的情況下中斷。');
     }
-    return { text: fullText, thinking: fullThinking || undefined, toolCalls: toolCalls.length ? toolCalls : undefined };
+    return {
+      text: fullText,
+      thinking: fullThinking || undefined,
+      toolCalls: toolCalls.length ? toolCalls : undefined,
+      ...(lastUsage ? { usage: lastUsage } : {}),
+    };
   }
 }

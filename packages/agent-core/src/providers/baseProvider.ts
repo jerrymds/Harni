@@ -42,6 +42,7 @@ export interface ProviderOptions {
   /** OpenAI access token issued by the Codex ChatGPT subscription OAuth flow. */
   openaiOAuth?: boolean;
   openaiAccountId?: string;
+  localOnlyMode?: boolean;
   autoApprove?: boolean;
   requestApproval?: (request: {
     toolCallId: string;
@@ -81,6 +82,7 @@ export abstract class BaseLLMProvider {
   protected thinkingDepth: ThinkingDepth;
   protected workspaceRoot?: string;
   protected subagentId?: string;
+  protected readonly localOnlyMode: boolean;
   protected autoApprove?: boolean;
   protected requestApproval?: (request: {
     toolCallId: string;
@@ -104,6 +106,7 @@ export abstract class BaseLLMProvider {
     this.workspaceRoot = options.workspaceRoot;
     this.sessionId = options.sessionId;
     this.subagentId = options.subagentId;
+    this.localOnlyMode = Boolean(options.localOnlyMode);
     this.autoApprove = options.autoApprove;
     this.requestApproval = options.requestApproval;
     this.executeAcpTool = options.executeAcpTool;

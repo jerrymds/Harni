@@ -26,7 +26,7 @@ import type { SkillRegistry } from '../skills/skillRegistry.js';
 import type { ToolDefinition, ToolResult } from '@harni/types';
 
 export class ToolRegistry {
-  private tools = new Map<string, BaseTool<any>>();
+  private tools = new Map<string, BaseTool<unknown>>();
   private skillRegistry?: SkillRegistry;
 
   constructor(registerDefaults = true, skillRegistry?: SkillRegistry) {
@@ -41,7 +41,7 @@ export class ToolRegistry {
     this.register(new UseSkillTool(skillRegistry));
   }
 
-  public register(tool: BaseTool<any>): void {
+  public register(tool: BaseTool<unknown>): void {
     this.tools.set(tool.name, tool);
   }
 
@@ -52,11 +52,11 @@ export class ToolRegistry {
     return canonical;
   }
 
-  public getTool(name: string): BaseTool<any> | undefined {
+  public getTool(name: string): BaseTool<unknown> | undefined {
     return this.tools.get(name) ?? this.tools.get(resolveCanonicalToolName(name));
   }
 
-  public getAllTools(): BaseTool<any>[] {
+  public getAllTools(): BaseTool<unknown>[] {
     return Array.from(this.tools.values());
   }
 

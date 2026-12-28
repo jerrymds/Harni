@@ -136,6 +136,7 @@ export class MemoryService {
   private readonly episodicRecall: EpisodicRecallService;
   private embeddingClient?: MemoryEmbeddingClient;
   private decisionService?: DecisionService;
+  private localOnlyModeGetter?: () => boolean;
   private closed = false;
 
   constructor(
@@ -149,7 +150,11 @@ export class MemoryService {
     }
     this.episodicRecall = new EpisodicRecallService(this.store.getDatabase());
     if (embeddingConfig) {
-      this.embeddingClient = new MemoryEmbeddingClient(embeddingConfig);
+      this.embeddingClient = new MemoryEmbeddingClient(
+        embeddingConfig,
+        undefined,
+        this.localOnlyModeGetter,
+      );
     }
   }
 
@@ -166,7 +171,16 @@ export class MemoryService {
     config: MemoryEmbeddingConfig,
     fetchFn?: EmbeddingFetchFn,
   ): void {
-    this.embeddingClient = new MemoryEmbeddingClient(config, fetchFn);
+    this.embeddingClient = new MemoryEmbeddingClient(
+      config,
+      fetchFn,
+      this.localOnlyModeGetter,
+    );
+  }
+
+  public setLocalOnlyModeGetter(getter?: () => boolean): void {
+    this.localOnlyModeGetter = getter;
+    this.embeddingClient?.setLocalOnlyModeGetter(getter);
   }
 
   public setDecisionService(service?: DecisionService): void {
@@ -606,6 +620,7 @@ export class MemoryService {
   public async getPromptMemoriesAsync(
     workspaceRoot: string,
     query?: string,
+    options?: { sessionId?: string; taskId?: string },
   ): Promise<{ pinned: MemoryItem[]; relevant: MemoryItem[] }> {
     const pinnedRes = this.store.search({
       scope: 'all',
@@ -639,7 +654,11 @@ export class MemoryService {
       const reranked = await this.decisionService!.rerankMemories(
         trimmedQuery,
         candidates,
-        { topK: 5 },
+        {
+          topK: 5,
+          ...(options?.sessionId ? { sessionId: options.sessionId } : {}),
+          ...(options?.taskId ? { taskId: options.taskId } : {}),
+        },
       );
       relevant = reranked ?? candidates.slice(0, 5);
     } else {

@@ -1,4 +1,7 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import type {
   IMcpClient,
   McpServerConfig,
@@ -11,6 +14,7 @@ import {
   MCP_CLIENT_VERSION,
   MCP_PROTOCOL_VERSION,
 } from './mcpTypes.js';
+import { stripSensitiveChildEnv } from '../sandbox/osSandbox.js';
 
 /** JSON-RPC 2.0 request envelope */
 interface JsonRpcRequest {
@@ -35,6 +39,136 @@ interface PendingRequest {
 
 const DEFAULT_INIT_TIMEOUT_MS = 30_000;
 const DEFAULT_LIST_TIMEOUT_MS = 30_000;
+const MAX_BUFFER_BYTES = 16 * 1024 * 1024;
+const MAX_HEADER_BYTES = 16 * 1024;
+
+const WINDOWS_SHIM_COMMANDS = new Set([
+  'npx',
+  'npm',
+  'pnpm',
+  'yarn',
+  'tsx',
+  'uvx',
+  'bun',
+  'bunx',
+]);
+
+function assertNoControlChars(value: string, label: string): void {
+  if (value.includes('\0') || value.includes('\r') || value.includes('\n')) {
+    throw new Error(`Invalid MCP ${label}: contains disallowed NUL/CR/LF characters`);
+  }
+}
+
+function escapeCmdCommand(command: string): string {
+  return command.replace(/[()%!^"<>&|;, ]/g, '^$&');
+}
+
+function escapeCmdArg(arg: string): string {
+  let s = String(arg)
+    .replace(/(\\*)"/g, '$1$1\\"')
+    .replace(/(\\*)$/, '$1$1');
+  s = `"${s}"`;
+  const meta = /[()%!^"<>&|]/g;
+  s = s.replace(meta, '^$&');
+  s = s.replace(meta, '^$&');
+  return s;
+}
+
+function defaultFileExists(filePath: string): boolean {
+  try {
+    return fs.statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+export function buildWindowsMcpSpawnSpec(
+  command: string,
+  args: readonly string[],
+  env?: NodeJS.ProcessEnv,
+  deps?: { platform?: NodeJS.Platform; fileExists?: (p: string) => boolean },
+): { command: string; args: string[]; windowsVerbatimArguments: boolean } {
+  assertNoControlChars(command, 'command');
+  for (const arg of args) {
+    assertNoControlChars(arg, 'argument');
+  }
+
+  const platform = deps?.platform ?? process.platform;
+  if (platform !== 'win32') {
+    return {
+      command,
+      args: [...args],
+      windowsVerbatimArguments: false,
+    };
+  }
+
+  const fileExists = deps?.fileExists ?? defaultFileExists;
+  const lowerCmd = command.toLowerCase();
+  if (lowerCmd.endsWith('.ps1')) {
+    return {
+      command: 'powershell.exe',
+      args: ['-NoProfile', '-NonInteractive', '-File', command, ...args],
+      windowsVerbatimArguments: false,
+    };
+  }
+
+  const buildCmdExecSpec = (targetCommand: string) => {
+    const escapedCmd = escapeCmdCommand(targetCommand);
+    const cmdLine =
+      args.length > 0
+        ? `"${escapedCmd} ${args.map(escapeCmdArg).join(' ')}"`
+        : `"${escapedCmd}"`;
+    const comSpec = env?.ComSpec || env?.COMSPEC || 'cmd.exe';
+    assertNoControlChars(comSpec, 'ComSpec');
+    return {
+      command: comSpec,
+      args: ['/d', '/s', '/c', cmdLine],
+      windowsVerbatimArguments: true,
+    };
+  };
+
+  if (lowerCmd.endsWith('.cmd') || lowerCmd.endsWith('.bat')) {
+    return buildCmdExecSpec(command);
+  }
+
+  const hasSeparator = command.includes('/') || command.includes('\\');
+  const bareName = lowerCmd.replace(/\.exe$/, '');
+  if (!hasSeparator && WINDOWS_SHIM_COMMANDS.has(bareName)) {
+    const pathEnv = env?.PATH || env?.Path || '';
+    const dirs = pathEnv
+      .split(';')
+      .map((entry) => entry.trim())
+      .filter(Boolean);
+    for (const dir of dirs) {
+      for (const ext of ['.exe', '.cmd', '.bat', '.ps1'] as const) {
+        const candidate = path.win32.join(dir, `${bareName}${ext}`);
+        if (!fileExists(candidate)) continue;
+        if (ext === '.exe') {
+          return {
+            command: candidate,
+            args: [...args],
+            windowsVerbatimArguments: false,
+          };
+        }
+        if (ext === '.ps1') {
+          return {
+            command: 'powershell.exe',
+            args: ['-NoProfile', '-NonInteractive', '-File', candidate, ...args],
+            windowsVerbatimArguments: false,
+          };
+        }
+        return buildCmdExecSpec(candidate);
+      }
+    }
+    return buildCmdExecSpec(command);
+  }
+
+  return {
+    command,
+    args: [...args],
+    windowsVerbatimArguments: false,
+  };
+}
 
 /**
  * Minimal Model Context Protocol stdio client.
@@ -51,6 +185,9 @@ export class McpClient implements IMcpClient {
   private nextId = 0;
   private pending = new Map<number, PendingRequest>();
   private stderrTail = '';
+  private stdoutDecoder = new StringDecoder('utf8');
+  private stderrDecoder = new StringDecoder('utf8');
+  private discardingOversizedLine = false;
 
   constructor(serverName: string, config: McpServerConfig) {
     this.serverName = serverName;
@@ -60,20 +197,6 @@ export class McpClient implements IMcpClient {
   /** Whether a child process is currently alive. */
   public get isRunning(): boolean {
     return this.child !== null && this.child.exitCode === null;
-  }
-
-  /** Determine if shell wrapper is needed for this command on Windows. */
-  private needsShell(command: string): boolean {
-    if (process.platform !== 'win32') return false;
-    // .cmd / .bat / .ps1 scripts always require cmd.exe to resolve.
-    const ext = command.toLowerCase().split('.').pop();
-    if (ext === 'cmd' || ext === 'bat' || ext === 'ps1') return true;
-    // Bare names on Windows may resolve to .cmd wrappers like npx.cmd.
-    if (!command.includes('/') && !command.includes('\\')) {
-      const bare = command.toLowerCase().replace(/\.exe$/, '');
-      if (['npx', 'npm', 'pnpm', 'yarn', 'tsx', 'uvx', 'bun', 'bunx'].includes(bare)) return true;
-    }
-    return false;
   }
 
   /**
@@ -87,25 +210,57 @@ export class McpClient implements IMcpClient {
     }
     this.buffer = '';
     this.stderrTail = '';
+    this.stdoutDecoder = new StringDecoder('utf8');
+    this.stderrDecoder = new StringDecoder('utf8');
+    this.discardingOversizedLine = false;
 
-    const child = spawn(this.config.command, this.config.args ?? [], {
+    const mergedEnv = { ...stripSensitiveChildEnv(process.env), ...this.config.env };
+    const spawnSpec = buildWindowsMcpSpawnSpec(
+      this.config.command,
+      this.config.args ?? [],
+      process.env,
+    );
+
+    const child = spawn(spawnSpec.command, spawnSpec.args, {
       cwd: this.config.cwd,
-      env: { ...process.env, ...this.config.env },
-      shell: this.needsShell(this.config.command),
+      env: mergedEnv,
+      shell: false,
+      windowsVerbatimArguments: spawnSpec.windowsVerbatimArguments,
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     });
     this.child = child;
 
+    child.stdin.on('error', (err) => {
+      console.warn(`[Mcp:${this.serverName}] stdin error: ${err.message}`);
+    });
+
     child.stdout.on('data', (chunk: Buffer) => {
-      this.onStdout(chunk.toString('utf8'));
+      this.onStdout(this.stdoutDecoder.write(chunk));
+    });
+    child.stdout.on('end', () => {
+      const tail = this.stdoutDecoder.end();
+      if (tail) {
+        this.onStdout(tail);
+      }
     });
 
     child.stderr.on('data', (chunk: Buffer) => {
-      const text = chunk.toString('utf8');
-      this.stderrTail = `${this.stderrTail}${text}`.slice(-8000);
-      if (text.trim()) {
-        console.warn(`[Mcp:${this.serverName}] stderr: ${text.trim()}`);
+      const text = this.stderrDecoder.write(chunk);
+      if (text) {
+        this.stderrTail = `${this.stderrTail}${text}`.slice(-8000);
+        if (text.trim()) {
+          console.warn(`[Mcp:${this.serverName}] stderr: ${text.trim()}`);
+        }
+      }
+    });
+    child.stderr.on('end', () => {
+      const tail = this.stderrDecoder.end();
+      if (tail) {
+        this.stderrTail = `${this.stderrTail}${tail}`.slice(-8000);
+        if (tail.trim()) {
+          console.warn(`[Mcp:${this.serverName}] stderr: ${tail.trim()}`);
+        }
       }
     });
 
@@ -209,7 +364,14 @@ export class McpClient implements IMcpClient {
     }
     const json = JSON.stringify(message);
     // Standard MCP stdio transport is newline-delimited JSON.
-    this.child.stdin.write(`${json}\n`);
+    try {
+      this.child.stdin.write(`${json}\n`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.rejectAllPending(
+        new Error(`MCP server '${this.serverName}' stdin write failed: ${msg}`),
+      );
+    }
   }
 
   private onStdout(chunk: string): void {
@@ -220,6 +382,17 @@ export class McpClient implements IMcpClient {
   /** Incremental parser supporting both standard newline-delimited JSON and Content-Length framing. */
   private parseBuffer(): void {
     while (this.buffer.length > 0) {
+      if (this.discardingOversizedLine) {
+        const discardNewlineIdx = this.buffer.indexOf('\n');
+        if (discardNewlineIdx === -1) {
+          this.buffer = '';
+          return;
+        }
+        this.buffer = this.buffer.slice(discardNewlineIdx + 1);
+        this.discardingOversizedLine = false;
+        continue;
+      }
+
       // Skip leading whitespace / blank lines
       const trimmedStart = this.buffer.search(/\S/);
       if (trimmedStart === -1) {
@@ -235,8 +408,12 @@ export class McpClient implements IMcpClient {
         // Headers may end with \r\r\n\r\r\n (Windows), \r\n\r\n, or \n\n
         const headerEndMatch = /(\r?\r?\n\r?\r?\n)/.exec(this.buffer);
         if (!headerEndMatch) {
-          if (this.buffer.length > 16384) {
-            this.buffer = this.buffer.slice(-4096);
+          if (Buffer.byteLength(this.buffer, 'utf8') > MAX_HEADER_BYTES) {
+            this.buffer = '';
+            this.rejectAllPending(
+              new Error(`MCP server '${this.serverName}' header exceeded ${MAX_HEADER_BYTES} bytes`),
+            );
+            void this.stop();
           }
           return;
         }
@@ -251,6 +428,16 @@ export class McpClient implements IMcpClient {
         }
 
         const contentLength = parseInt(lengthMatch[1], 10);
+        if (!Number.isFinite(contentLength) || contentLength < 0 || contentLength > MAX_BUFFER_BYTES) {
+          this.buffer = '';
+          this.rejectAllPending(
+            new Error(
+              `MCP server '${this.serverName}' message Content-Length (${contentLength}) exceeds ${MAX_BUFFER_BYTES} bytes`,
+            ),
+          );
+          void this.stop();
+          return;
+        }
         const payloadStart = headerEnd + separatorLength;
 
         const byteBuf = Buffer.from(this.buffer, 'utf8');
@@ -268,8 +455,12 @@ export class McpClient implements IMcpClient {
       // Standard MCP stdio transport: newline-delimited JSON (ndjson)
       const newlineIndex = this.buffer.indexOf('\n');
       if (newlineIndex === -1) {
-        if (this.buffer.length > 65536) {
-          this.buffer = this.buffer.slice(-16384);
+        if (Buffer.byteLength(this.buffer, 'utf8') > MAX_BUFFER_BYTES) {
+          this.buffer = '';
+          this.discardingOversizedLine = true;
+          this.rejectAllPending(
+            new Error(`MCP server '${this.serverName}' response exceeded ${MAX_BUFFER_BYTES} bytes`),
+          );
         }
         return;
       }
@@ -330,8 +521,7 @@ export class McpClient implements IMcpClient {
     const forceKill = () => {
       if (child.exitCode !== null) return;
       if (process.platform === 'win32' && child.pid) {
-        const { exec } = require('node:child_process') as typeof import('node:child_process');
-        exec(`taskkill /pid ${child.pid} /T /F`);
+        execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {});
       } else {
         try { child.kill('SIGKILL'); } catch { /* already dead */ }
       }

@@ -670,6 +670,25 @@ export class SwarmTool extends BaseTool<SwarmToolParams> {
       rawWorkspace && VALID_WORKSPACE_MODES.has(rawWorkspace) ? rawWorkspace : 'inherit';
     const autoMergeWorktree = params.autoMergeWorktree === true;
 
+    if (context.isReadOnlyAgent) {
+      if (isolation !== 'inherit') {
+        return {
+          toolCallId: '',
+          isError: true,
+          output: `Read-only swarm member cannot spawn workers with workspace isolation '${isolation}'.`,
+          summary: 'Blocked isolated swarm worker in read-only context',
+        };
+      }
+      if (!context.subagentManager.isReadOnlyType(typeName)) {
+        return {
+          toolCallId: '',
+          isError: true,
+          output: `Read-only swarm member cannot spawn writable or command-executing worker type '${typeName}'.`,
+          summary: 'Blocked writable swarm worker in read-only context',
+        };
+      }
+    }
+
     let initialMessages: ChatMessage[] | undefined;
     if (params.fork) {
       initialMessages = context.resolveForkMessages?.(params.fork);
@@ -774,6 +793,8 @@ export class SwarmTool extends BaseTool<SwarmToolParams> {
       timeoutMs: params.timeoutMs,
       writablePaths: params.writablePaths,
       readonlyPaths: params.readonlyPaths,
+      parentFileScopePolicy: context.fileScopePolicy,
+      callerIsReadOnly: context.isReadOnlyAgent,
       isolation,
       autoMergeWorktree,
       forkedFrom: params.fork,

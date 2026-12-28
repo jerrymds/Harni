@@ -4,6 +4,7 @@ import { formatExperiencesForPrompt } from '../harness/experienceFormat.js';
 export interface SystemPromptOptions {
   workspaceRoot: string;
   osName?: string;
+  osSandboxNote?: string;
   mode?: AgentMode;
   locale?: AppLocale;
   customInstructions?: string;
@@ -22,6 +23,7 @@ export class SystemPromptBuilder {
     const {
       workspaceRoot,
       osName = process.platform,
+      osSandboxNote,
       mode = 'code',
       locale,
       customInstructions,
@@ -43,10 +45,16 @@ export class SystemPromptBuilder {
     );
 
     // 2. Environment Information
-    sections.push(`==== ENVIRONMENT ====
-- Operating System: ${osName}
-- Working Directory (Workspace Root): ${workspaceRoot}
-- All file paths provided in tool calls must be relative to the Workspace Root or absolute paths strictly within the Workspace Root.`);
+    const envLines = [
+      '==== ENVIRONMENT ====',
+      `- Operating System: ${osName}`,
+      `- Working Directory (Workspace Root): ${workspaceRoot}`,
+      '- All file paths provided in tool calls must be relative to the Workspace Root or absolute paths strictly within the Workspace Root.',
+    ];
+    if (osSandboxNote && osSandboxNote.trim().length > 0) {
+      envLines.push(`- ${osSandboxNote.trim()}`);
+    }
+    sections.push(envLines.join('\n'));
 
     // 3. Mode Instructions
     sections.push(this.getModeInstructions(mode));

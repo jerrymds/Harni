@@ -1,5 +1,6 @@
 import { isUnsafeMetadataHost } from '@harni/types';
 import { fetchWithSafeRedirects } from '../utils/safeFetch.js';
+import { isLocalUrl, LocalOnlyModeError } from '../utils/localOnlyGuard.js';
 import type {
   IMcpClient,
   McpAuthChallenge,
@@ -47,6 +48,8 @@ const DEFAULT_INIT_TIMEOUT_MS = 30_000;
 const DEFAULT_LIST_TIMEOUT_MS = 30_000;
 const DEFAULT_CALL_TIMEOUT_MS = 120_000;
 const DELETE_TIMEOUT_MS = 3_000;
+const MAX_SSE_BUFFER_BYTES = 16 * 1024 * 1024;
+const MAX_SSE_EVENT_BYTES = 16 * 1024 * 1024;
 
 /** Error thrown when an HTTP MCP server rejects a request with 401 Unauthorized. */
 export class McpAuthRequiredError extends Error {
@@ -214,6 +217,7 @@ export class StreamableHttpMcpClient implements IMcpClient {
 
   private config: McpServerConfig;
   private tokenProvider?: McpOAuthTokenProvider;
+  private isLocalOnlyMode?: () => boolean;
   private endpointUrl: URL | null = null;
   private sessionId: string | undefined;
   private negotiatedProtocolVersion: string = MCP_STREAMABLE_HTTP_PROTOCOL_VERSION;
@@ -227,10 +231,24 @@ export class StreamableHttpMcpClient implements IMcpClient {
     serverName: string,
     config: McpServerConfig,
     tokenProvider?: McpOAuthTokenProvider,
+    isLocalOnlyMode?: () => boolean,
   ) {
     this.serverName = serverName;
     this.config = config;
     this.tokenProvider = tokenProvider;
+    this.isLocalOnlyMode = isLocalOnlyMode;
+  }
+
+  private assertUrlAllowed(targetUrl: string): URL {
+    const parsed = validateRemoteMcpUrl(targetUrl);
+    if (this.isLocalOnlyMode?.() && !isLocalUrl(targetUrl)) {
+      throw new LocalOnlyModeError({
+        provider: `mcp:${this.serverName}`,
+        baseURL: targetUrl,
+        purpose: 'MCP HTTP connection',
+      });
+    }
+    return parsed;
   }
 
   /** Whether the client has completed initialization and has not been stopped. */
@@ -264,7 +282,7 @@ export class StreamableHttpMcpClient implements IMcpClient {
     this.negotiatedProtocolVersion = MCP_STREAMABLE_HTTP_PROTOCOL_VERSION;
 
     const urlStr = resolveMcpServerUrl(this.config) ?? '';
-    this.endpointUrl = validateRemoteMcpUrl(urlStr);
+    this.endpointUrl = this.assertUrlAllowed(urlStr);
 
     try {
       await this.performHandshake();
@@ -332,7 +350,7 @@ export class StreamableHttpMcpClient implements IMcpClient {
           },
           {
             validateUrl: (targetUrl) => {
-              validateRemoteMcpUrl(targetUrl);
+              this.assertUrlAllowed(targetUrl);
             },
           },
         );
@@ -452,6 +470,7 @@ export class StreamableHttpMcpClient implements IMcpClient {
     if (!endpoint) {
       throw new Error(`MCP server '${this.serverName}' is not running`);
     }
+    this.assertUrlAllowed(endpoint.toString());
 
     const headers = await this.buildHeaders(overrideBearerToken);
     const hadSessionId = Boolean(headers['Mcp-Session-Id']);
@@ -477,7 +496,7 @@ export class StreamableHttpMcpClient implements IMcpClient {
         },
         {
           validateUrl: (targetUrl) => {
-            validateRemoteMcpUrl(targetUrl);
+            this.assertUrlAllowed(targetUrl);
           },
         },
       );
@@ -581,11 +600,13 @@ export class StreamableHttpMcpClient implements IMcpClient {
     const decoder = new TextDecoder();
     let buffer = '';
     let dataLines: string[] = [];
+    let eventDataBytes = 0;
 
     const dispatchEvent = (): { matched: true; value: unknown } | { matched: false } => {
       if (dataLines.length === 0) return { matched: false };
       const rawData = dataLines.join('\n');
       dataLines = [];
+      eventDataBytes = 0;
       let parsed: unknown;
       try {
         parsed = JSON.parse(rawData);
@@ -607,7 +628,14 @@ export class StreamableHttpMcpClient implements IMcpClient {
       }
       if (line.startsWith('data:')) {
         const value = line.slice(5);
-        dataLines.push(value.startsWith(' ') ? value.slice(1) : value);
+        const normalizedValue = value.startsWith(' ') ? value.slice(1) : value;
+        eventDataBytes += Buffer.byteLength(normalizedValue, 'utf8') + 1;
+        if (eventDataBytes > MAX_SSE_EVENT_BYTES) {
+          throw new Error(
+            `MCP SSE event payload exceeded ${MAX_SSE_EVENT_BYTES} bytes (server '${this.serverName}')`,
+          );
+        }
+        dataLines.push(normalizedValue);
       }
       // `event:`, `id:`, `retry:` fields are acknowledged; JSON-RPC id matching drives resolution.
       return { matched: false };
@@ -632,6 +660,11 @@ export class StreamableHttpMcpClient implements IMcpClient {
         }
 
         buffer += decoder.decode(value, { stream: true });
+        if (Buffer.byteLength(buffer, 'utf8') > MAX_SSE_BUFFER_BYTES) {
+          throw new Error(
+            `MCP SSE stream buffer exceeded ${MAX_SSE_BUFFER_BYTES} bytes (server '${this.serverName}')`,
+          );
+        }
         let newlineIdx = buffer.indexOf('\n');
         while (newlineIdx !== -1) {
           const line = buffer.slice(0, newlineIdx);
@@ -644,6 +677,9 @@ export class StreamableHttpMcpClient implements IMcpClient {
           newlineIdx = buffer.indexOf('\n');
         }
       }
+    } catch (err) {
+      await reader.cancel().catch(() => {});
+      throw err;
     } finally {
       reader.releaseLock();
     }

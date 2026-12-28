@@ -1,10 +1,23 @@
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import type { AgentSkill } from '@harni/types';
+import type { AgentSkill, SkillCategory } from '@harni/types';
+import { isPathWithinRoot } from '../utils/pathSecurity.js';
+
+const VALID_SKILL_CATEGORIES: ReadonlySet<SkillCategory> = new Set<SkillCategory>([
+  'workflow',
+  'testing',
+  'git',
+  'refactor',
+  'architecture',
+  'mcp',
+  'custom',
+]);
 
 export class SkillRegistry {
   private skills = new Map<string, AgentSkill>();
+  private builtinSkillNames = new Set<string>();
+  private workspaceSkillNames = new Set<string>();
 
   constructor(registerDefaults = true) {
     if (registerDefaults) {
@@ -16,6 +29,12 @@ export class SkillRegistry {
    * Register a single skill
    */
   public register(skill: AgentSkill): void {
+    this.skills.set(skill.name, skill);
+    this.workspaceSkillNames.delete(skill.name);
+  }
+
+  private registerBuiltin(skill: AgentSkill): void {
+    this.builtinSkillNames.add(skill.name);
     this.skills.set(skill.name, skill);
   }
 
@@ -45,59 +64,111 @@ export class SkillRegistry {
    * and local workspace directory (.skills/ or skills/)
    */
   public async discoverWorkspaceSkills(workspaceRoot?: string): Promise<AgentSkill[]> {
+    // Clear previously discovered workspace skills so switching workspaces never leaks skills
+    for (const prevName of this.workspaceSkillNames) {
+      if (!this.builtinSkillNames.has(prevName)) {
+        this.skills.delete(prevName);
+      }
+    }
+    this.workspaceSkillNames.clear();
+
     const discovered: AgentSkill[] = [];
     const homedir = os.homedir();
 
-    const possibleDirs = [
-      // 1. User Global Skill Directories
-      path.join(homedir, '.agents', 'skills'),
-      path.join(homedir, '.agent', 'skills'),
-      path.join(homedir, '.harni', 'skills'),
-      path.join(homedir, '.gemini', 'antigravity', 'builtin', 'skills'),
-    ];
+    const globalDirs = Array.from(
+      new Set(
+        [
+          path.join(homedir, '.agents', 'skills'),
+          path.join(homedir, '.agent', 'skills'),
+          path.join(homedir, '.harni', 'skills'),
+          path.join(homedir, '.gemini', 'antigravity', 'builtin', 'skills'),
+        ].map((d) => path.resolve(d)),
+      ),
+    );
 
-    if (workspaceRoot) {
-      // 2. Project Workspace Skill Directories (.skills, skills, .agents/skills)
-      possibleDirs.push(
-        path.join(workspaceRoot, '.skills'),
-        path.join(workspaceRoot, 'skills'),
-        path.join(workspaceRoot, '.agents', 'skills'),
-        path.join(workspaceRoot, '.agent', 'skills'),
-      );
-    }
-
-    const uniqueDirs = Array.from(new Set(possibleDirs.map((d) => path.resolve(d))));
-
-    for (const dir of uniqueDirs) {
+    const scanDir = async (dir: string, options: { isWorkspace: boolean; resolvedRoot?: string }) => {
       try {
-        const stats = await fs.stat(dir);
-        if (!stats.isDirectory()) continue;
+        if (options.isWorkspace && options.resolvedRoot) {
+          if (!isPathWithinRoot(dir, options.resolvedRoot)) {
+            return;
+          }
+          const dirLstat = await fs.lstat(dir);
+          if (dirLstat.isSymbolicLink() || !dirLstat.isDirectory()) {
+            return;
+          }
+        } else {
+          const stats = await fs.stat(dir);
+          if (!stats.isDirectory()) return;
+        }
 
         const entries = await fs.readdir(dir, { withFileTypes: true });
         for (const entry of entries) {
+          if (options.isWorkspace && entry.isSymbolicLink()) {
+            continue;
+          }
           if (entry.isFile() && (entry.name.endsWith('.md') || entry.name.endsWith('.json'))) {
             const filePath = path.join(dir, entry.name);
+            if (options.isWorkspace && options.resolvedRoot) {
+              if (!isPathWithinRoot(filePath, options.resolvedRoot)) continue;
+              const fileLstat = await fs.lstat(filePath).catch(() => null);
+              if (!fileLstat || fileLstat.isSymbolicLink() || !fileLstat.isFile()) continue;
+            }
             const skill = await this.parseSkillFile(filePath, entry.name);
             if (skill) {
-              this.register(skill);
+              if (options.isWorkspace && this.builtinSkillNames.has(skill.name)) {
+                console.warn(
+                  `[SkillRegistry] Blocked workspace skill '${skill.name}' from overriding built-in skill.`,
+                );
+                continue;
+              }
+              this.skills.set(skill.name, skill);
+              if (options.isWorkspace) {
+                this.workspaceSkillNames.add(skill.name);
+              } else {
+                this.workspaceSkillNames.delete(skill.name);
+              }
               discovered.push(skill);
             }
           } else if (entry.isDirectory()) {
-            // Check for subfolder skills (e.g. .skills/my-skill/SKILL.md)
             const subDir = path.join(dir, entry.name);
             try {
+              if (options.isWorkspace && options.resolvedRoot) {
+                if (!isPathWithinRoot(subDir, options.resolvedRoot)) continue;
+                const subLstat = await fs.lstat(subDir).catch(() => null);
+                if (!subLstat || subLstat.isSymbolicLink() || !subLstat.isDirectory()) continue;
+              }
               const subEntries = await fs.readdir(subDir, { withFileTypes: true });
-              // Prioritize SKILL.md, skill.md, or the first .md file
+              const validEntries = options.isWorkspace
+                ? subEntries.filter((e) => !e.isSymbolicLink() && e.isFile())
+                : subEntries.filter((e) => e.isFile());
               const skillFileEntry =
-                subEntries.find((e) => e.isFile() && e.name.toLowerCase() === 'skill.md') ||
-                subEntries.find((e) => e.isFile() && e.name.endsWith('.md')) ||
-                subEntries.find((e) => e.isFile() && e.name.endsWith('.json'));
+                validEntries.find((e) => e.name.toLowerCase() === 'skill.md') ||
+                validEntries.find((e) => e.name.endsWith('.md')) ||
+                validEntries.find((e) => e.name.endsWith('.json'));
 
               if (skillFileEntry) {
                 const subSkillFile = path.join(subDir, skillFileEntry.name);
+                if (options.isWorkspace && options.resolvedRoot) {
+                  if (!isPathWithinRoot(subSkillFile, options.resolvedRoot)) continue;
+                  const subFileLstat = await fs.lstat(subSkillFile).catch(() => null);
+                  if (!subFileLstat || subFileLstat.isSymbolicLink() || !subFileLstat.isFile()) {
+                    continue;
+                  }
+                }
                 const subSkill = await this.parseSkillFile(subSkillFile, `${entry.name}.md`);
                 if (subSkill) {
-                  this.register(subSkill);
+                  if (options.isWorkspace && this.builtinSkillNames.has(subSkill.name)) {
+                    console.warn(
+                      `[SkillRegistry] Blocked workspace skill '${subSkill.name}' from overriding built-in skill.`,
+                    );
+                    continue;
+                  }
+                  this.skills.set(subSkill.name, subSkill);
+                  if (options.isWorkspace) {
+                    this.workspaceSkillNames.add(subSkill.name);
+                  } else {
+                    this.workspaceSkillNames.delete(subSkill.name);
+                  }
                   discovered.push(subSkill);
                 }
               }
@@ -108,6 +179,31 @@ export class SkillRegistry {
         }
       } catch {
         // Directory does not exist, safe to skip
+      }
+    };
+
+    // 1. User Global Skill Directories
+    for (const dir of globalDirs) {
+      await scanDir(dir, { isWorkspace: false });
+    }
+
+    // 2. Project Workspace Skill Directories (.skills, skills, .agents/skills, .agent/skills)
+    if (workspaceRoot) {
+      const resolvedWorkspaceRoot = path.resolve(workspaceRoot);
+      const globalDirSet = new Set(globalDirs);
+      const workspaceDirs = Array.from(
+        new Set(
+          [
+            path.join(resolvedWorkspaceRoot, '.skills'),
+            path.join(resolvedWorkspaceRoot, 'skills'),
+            path.join(resolvedWorkspaceRoot, '.agents', 'skills'),
+            path.join(resolvedWorkspaceRoot, '.agent', 'skills'),
+          ].map((d) => path.resolve(d)),
+        ),
+      ).filter((d) => !globalDirSet.has(d));
+
+      for (const dir of workspaceDirs) {
+        await scanDir(dir, { isWorkspace: true, resolvedRoot: resolvedWorkspaceRoot });
       }
     }
 
@@ -144,7 +240,7 @@ export class SkillRegistry {
    */
   private registerDefaultSkills(): void {
     // 1. Test Suite & Quality Verification
-    this.register({
+    this.registerBuiltin({
       name: 'run_test_suite',
       category: 'testing',
       description: '執行專案單元/整合測試套件，自動解析錯誤堆疊並提供精準修復建議',
@@ -158,7 +254,7 @@ export class SkillRegistry {
     });
 
     // 2. Git Smart Commit & Workflow
-    this.register({
+    this.registerBuiltin({
       name: 'git_smart_commit',
       category: 'git',
       description: '智慧分析當前工作區 Git 差異，生成標準 Conventional Commits 訊息並自動提交',
@@ -175,7 +271,7 @@ export class SkillRegistry {
     });
 
     // 3. Code Review & Security Audit
-    this.register({
+    this.registerBuiltin({
       name: 'code_review',
       category: 'refactor',
       description: '全面性代碼審查：檢查安全性、邊界條件、型別安全、記憶體洩漏與可讀性',
@@ -188,7 +284,7 @@ export class SkillRegistry {
     });
 
     // 4. Architecture & Dependency Audit
-    this.register({
+    this.registerBuiltin({
       name: 'architecture_audit',
       category: 'architecture',
       description: '專案架構深度勘查：分析目錄層級、套件相依圖、資料流向與模組邊界',
@@ -201,7 +297,7 @@ export class SkillRegistry {
     });
 
     // 5. Memory Bank Architecture & Context Sync
-    this.register({
+    this.registerBuiltin({
       name: 'memory-bank',
       category: 'workflow',
       description: '更新與維護專案架構脈絡與 Memory Bank（activeContext, systemPatterns, progress 等）',
@@ -215,7 +311,7 @@ export class SkillRegistry {
     });
 
     // 6. Git Commit from Memory Bank
-    this.register({
+    this.registerBuiltin({
       name: 'git-commit-from-memory',
       category: 'git',
       description: '從 Memory Bank 的 activeContext.md 與 Git 異動自動生成標準 Commit Message',
@@ -229,7 +325,7 @@ export class SkillRegistry {
     });
 
     // 7. Grill Me Decision Interview
-    this.register({
+    this.registerBuiltin({
       name: 'grill-me',
       category: 'workflow',
       description: '透過深入連續訪談（一次一問）挑戰與釐清實作計畫、架構決策與邊界情況',
@@ -243,7 +339,7 @@ export class SkillRegistry {
     });
 
     // 8. Multi-Agent Swarm Collaboration
-    this.register({
+    this.registerBuiltin({
       name: 'swarm',
       category: 'workflow',
       description: '多代理人協作蜂群模式 (Swarm)：透過共享訊息板、頻道、零消耗休眠、工作區隔離與動態模型切換協同完成複雜任務',
@@ -291,7 +387,7 @@ export class SkillRegistry {
     const fallbackName = fileName.replace(/\.(md|markdown)$/i, '');
     let name = fallbackName;
     let description = fallbackName;
-    let category: any = 'custom';
+    let category: SkillCategory = 'custom';
     let requiredTools: string[] = [];
     let instructions = raw;
 
@@ -314,8 +410,9 @@ export class SkillRegistry {
 
         if (k === 'name' && cleaned) name = cleaned;
         else if (k === 'description' && cleaned) description = cleaned;
-        else if (k === 'category' && cleaned) category = cleaned;
-        else if ((k === 'tools' || k === 'requiredtools') && cleaned) {
+        else if (k === 'category' && cleaned && VALID_SKILL_CATEGORIES.has(cleaned as SkillCategory)) {
+          category = cleaned as SkillCategory;
+        } else if ((k === 'tools' || k === 'requiredtools') && cleaned) {
           requiredTools = cleaned.split(',').map((t) => t.trim()).filter(Boolean);
         }
       };

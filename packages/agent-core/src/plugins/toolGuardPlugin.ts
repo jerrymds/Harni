@@ -132,8 +132,14 @@ export class ToolGuardPlugin implements WorkflowPlugin {
     next: ToolCallNext,
   ): Promise<ToolResult> {
     // 0. Ask-mode hard read-only guardrails
+    const markBlockedByGuard = () => {
+      if (toolCtx.metadata) {
+        toolCtx.metadata.toolBlockedByGuard = true;
+      }
+    };
     if (this.isAskMode(ctx)) {
       if (this.askModeBlockedTools.has(toolCtx.canonicalToolName)) {
+        markBlockedByGuard();
         return {
           toolCallId: toolCtx.toolCall.id,
           isError: true,
@@ -143,6 +149,7 @@ export class ToolGuardPlugin implements WorkflowPlugin {
       }
 
       if (toolCtx.isMcpTool && toolCtx.mcpToolAllowedReadOnly === false) {
+        markBlockedByGuard();
         return {
           toolCallId: toolCtx.toolCall.id,
           isError: true,
@@ -161,6 +168,7 @@ export class ToolGuardPlugin implements WorkflowPlugin {
           | undefined;
 
         if (!Array.isArray(subagents) || subagents.length === 0) {
+          markBlockedByGuard();
           return {
             toolCallId: toolCtx.toolCall.id,
             isError: true,
@@ -176,6 +184,7 @@ export class ToolGuardPlugin implements WorkflowPlugin {
             sub?.isolation === 'share' ||
             sub?.isolation === 'branch'
           ) {
+            markBlockedByGuard();
             return {
               toolCallId: toolCtx.toolCall.id,
               isError: true,
@@ -185,6 +194,7 @@ export class ToolGuardPlugin implements WorkflowPlugin {
           }
           const typeName = typeof sub?.typeName === 'string' ? sub.typeName.trim() : '';
           if (!typeName || !this.isReadOnlySubagent(ctx, typeName)) {
+            markBlockedByGuard();
             return {
               toolCallId: toolCtx.toolCall.id,
               isError: true,
@@ -202,6 +212,7 @@ export class ToolGuardPlugin implements WorkflowPlugin {
       toolCtx.isMcpTool &&
       toolCtx.mcpToolAllowedReadOnly === false
     ) {
+      markBlockedByGuard();
       return {
         toolCallId: toolCtx.toolCall.id,
         isError: true,
@@ -216,6 +227,7 @@ export class ToolGuardPlugin implements WorkflowPlugin {
       ctx.isSubagentsEnabled?.() === false &&
       this.subagentToolNames.has(toolCtx.canonicalToolName)
     ) {
+      markBlockedByGuard();
       return {
         toolCallId: toolCtx.toolCall.id,
         isError: true,
@@ -239,6 +251,7 @@ export class ToolGuardPlugin implements WorkflowPlugin {
             ? 'typeName: "coder" (code implementation & file edits)'
             : 'typeName: "reviewer" (running test suites & verification) or "coder" (build/fix commands)';
 
+      markBlockedByGuard();
       return {
         toolCallId: toolCtx.toolCall.id,
         isError: true,
@@ -263,6 +276,7 @@ export class ToolGuardPlugin implements WorkflowPlugin {
           fileScopePolicy,
         );
         if (!scopeCheck.allowed) {
+          markBlockedByGuard();
           return {
             toolCallId: toolCtx.toolCall.id,
             isError: true,
@@ -277,8 +291,15 @@ export class ToolGuardPlugin implements WorkflowPlugin {
 
     // 3. User approval check
     if (toolCtx.requiresApproval && ctx.requestToolApproval) {
-      const approval = await ctx.requestToolApproval(toolCtx.toolCall);
+      const forceApproval = toolCtx.metadata?.forceApproval === true;
+      if (toolCtx.metadata) {
+        toolCtx.metadata.approvalHandled = true;
+      }
+      const approval = forceApproval
+        ? await ctx.requestToolApproval(toolCtx.toolCall, { force: true })
+        : await ctx.requestToolApproval(toolCtx.toolCall);
       if (!approval.approved) {
+        markBlockedByGuard();
         return {
           toolCallId: toolCtx.toolCall.id,
           isError: true,

@@ -1,7 +1,7 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { BaseTool, type ToolExecutionContext } from './baseTool.js';
-import { defaultSecretGuard } from '../utils/secretGuard.js';
+import { defaultSecretGuard, redactSecrets } from '../utils/secretGuard.js';
 import type { SearchFilesParams, ToolParametersSchema, ToolResult } from '@harni/types';
 
 const SEARCH_IGNORES = new Set([
@@ -68,6 +68,73 @@ const BINARY_EXTENSIONS = new Set([
   '.obj',
 ]);
 
+const MAX_REGEX_QUERY_LENGTH = 200;
+const MAX_REGEX_LINE_LENGTH = 20_000;
+
+function hasNestedQuantifier(pattern: string): boolean {
+  const stack: Array<{ hasQuantifier: boolean }> = [];
+  let inCharClass = false;
+  let i = 0;
+
+  while (i < pattern.length) {
+    const ch = pattern[i]!;
+    if (ch === '\\') {
+      i += 2;
+      continue;
+    }
+    if (inCharClass) {
+      if (ch === ']') {
+        inCharClass = false;
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === '[') {
+      inCharClass = true;
+      i += 1;
+      continue;
+    }
+    if (ch === '(') {
+      stack.push({ hasQuantifier: false });
+      i += 1;
+      continue;
+    }
+    if (ch === ')') {
+      const group = stack.pop();
+      const next = pattern[i + 1];
+      const isQuantified = next === '*' || next === '+' || next === '{';
+      if (group && group.hasQuantifier && isQuantified) {
+        return true;
+      }
+      if (stack.length > 0 && (group?.hasQuantifier || isQuantified)) {
+        stack[stack.length - 1]!.hasQuantifier = true;
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === '*' || ch === '+' || ch === '{') {
+      if (stack.length > 0) {
+        stack[stack.length - 1]!.hasQuantifier = true;
+      }
+      // Reject adjacent stacked quantifiers like a++ or a**
+      const prev = pattern[i - 1];
+      if ((prev === '*' || prev === '+' || prev === '}') && ch !== '{') {
+        return true;
+      }
+      if (ch === '{') {
+        const closeBrace = pattern.indexOf('}', i + 1);
+        if (closeBrace !== -1) {
+          i = closeBrace + 1;
+          continue;
+        }
+      }
+    }
+    i += 1;
+  }
+
+  return false;
+}
+
 export class SearchFilesTool extends BaseTool<SearchFilesParams> {
   public readonly name = 'search_files';
   public readonly description =
@@ -106,9 +173,28 @@ export class SearchFilesTool extends BaseTool<SearchFilesParams> {
         };
       }
 
+      if (params.isRegex) {
+        if (params.query.length > MAX_REGEX_QUERY_LENGTH) {
+          return {
+            toolCallId: '',
+            isError: true,
+            output: `Regex query exceeds maximum allowed length (${MAX_REGEX_QUERY_LENGTH} characters).`,
+          };
+        }
+        if (hasNestedQuantifier(params.query)) {
+          return {
+            toolCallId: '',
+            isError: true,
+            output: 'Unsafe regex pattern rejected: nested or stacked quantifiers are not allowed (ReDoS protection).',
+          };
+        }
+      }
+
       const targetRelPath = params.path || '.';
       const safeDir = this.resolveSafePath(targetRelPath, context.workspaceRoot);
       const resolvedWorkspaceRoot = path.resolve(context.workspaceRoot);
+      const realWorkspaceRoot = await fs.realpath(resolvedWorkspaceRoot).catch(() => resolvedWorkspaceRoot);
+      const realSafeDir = await fs.realpath(safeDir).catch(() => safeDir);
       const pattern = params.isRegex
         ? new RegExp(params.query, 'i')
         : params.query.toLowerCase();
@@ -119,16 +205,28 @@ export class SearchFilesTool extends BaseTool<SearchFilesParams> {
       const startWorkspaceRel = path
         .relative(resolvedWorkspaceRoot, safeDir)
         .replace(/\\/g, '/');
-      if (
-        startWorkspaceRel &&
-        !startWorkspaceRel.startsWith('..') &&
-        secretGuard.checkPathSync(
-          startWorkspaceRel,
-          'discover',
-          true,
-          context.workspaceRoot,
-        ).blocked
-      ) {
+      const realStartRel = path
+        .relative(realWorkspaceRoot, realSafeDir)
+        .replace(/\\/g, '/');
+      const isStartBlocked =
+        (startWorkspaceRel &&
+          !startWorkspaceRel.startsWith('..') &&
+          secretGuard.checkPathSync(
+            startWorkspaceRel,
+            'discover',
+            true,
+            context.workspaceRoot,
+          ).blocked) ||
+        (realStartRel &&
+          !realStartRel.startsWith('..') &&
+          realStartRel !== startWorkspaceRel &&
+          secretGuard.checkPathSync(
+            realStartRel,
+            'discover',
+            true,
+            context.workspaceRoot,
+          ).blocked);
+      if (isStartBlocked) {
         return {
           toolCallId: '',
           isError: false,
@@ -159,8 +257,8 @@ export class SearchFilesTool extends BaseTool<SearchFilesParams> {
           const ext = path.extname(fileName).toLowerCase();
           if (BINARY_EXTENSIONS.has(ext)) return;
 
-          const stat = await fs.stat(filePath);
-          if (stat.size > MAX_FILE_SIZE) return;
+          const stat = await fs.lstat(filePath);
+          if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_FILE_SIZE) return;
 
           const buf = await fs.readFile(filePath);
           if (isBinaryBuffer(buf)) return;
@@ -169,29 +267,39 @@ export class SearchFilesTool extends BaseTool<SearchFilesParams> {
           const lines = content.split('\n');
           for (let i = 0; i < lines.length; i++) {
             const line = lines[i]!;
+            if (params.isRegex && line.length > MAX_REGEX_LINE_LENGTH) {
+              continue;
+            }
             const isMatch = params.isRegex
               ? (pattern as RegExp).test(line)
               : line.toLowerCase().includes(pattern as string);
 
             if (isMatch) {
               let trimmedLine = line.trim();
+              let safeTrimmedLine: string;
               // Truncate overly long single lines (e.g., minified JSON or bundle JS)
+              // Redact a wider window around the match first so secrets spanning the boundary are masked.
               if (trimmedLine.length > MAX_LINE_LENGTH) {
                 const matchIdx = params.isRegex
                   ? trimmedLine.search(pattern as RegExp)
                   : trimmedLine.toLowerCase().indexOf(pattern as string);
                 if (matchIdx !== -1) {
-                  const start = Math.max(0, matchIdx - 100);
-                  const end = Math.min(trimmedLine.length, matchIdx + 150);
-                  const prefix = start > 0 ? '... ' : '';
-                  const suffix = end < trimmedLine.length ? ' ...' : '';
-                  trimmedLine = prefix + trimmedLine.substring(start, end).trim() + suffix;
+                  const winStart = Math.max(0, matchIdx - 180);
+                  const winEnd = Math.min(trimmedLine.length, matchIdx + 230);
+                  const redactedWindow = redactSecrets(trimmedLine.substring(winStart, winEnd)).text;
+                  const relStart = Math.max(0, Math.min(redactedWindow.length, matchIdx - winStart - 100));
+                  const relEnd = Math.min(redactedWindow.length, relStart + 250);
+                  const prefix = winStart + relStart > 0 ? '... ' : '';
+                  const suffix = winStart + relEnd < trimmedLine.length ? ' ...' : '';
+                  safeTrimmedLine = prefix + redactedWindow.substring(relStart, relEnd).trim() + suffix;
                 } else {
-                  trimmedLine = trimmedLine.slice(0, MAX_LINE_LENGTH) + ' ...';
+                  safeTrimmedLine = redactSecrets(trimmedLine.slice(0, MAX_LINE_LENGTH + 100)).text.slice(0, MAX_LINE_LENGTH) + ' ...';
                 }
+              } else {
+                safeTrimmedLine = redactSecrets(trimmedLine).text;
               }
 
-              const matchStr = `${relativePath}:${i + 1}: ${trimmedLine}`;
+              const matchStr = `${relativePath}:${i + 1}: ${safeTrimmedLine}`;
               if (totalChars + matchStr.length > MAX_OUTPUT_CHARS) {
                 isTruncated = true;
                 return;
@@ -213,14 +321,17 @@ export class SearchFilesTool extends BaseTool<SearchFilesParams> {
         const dirents = await fs.readdir(currentDir, { withFileTypes: true });
 
         for (const dirent of dirents) {
-          if (SEARCH_IGNORES.has(dirent.name)) continue;
+          if (SEARCH_IGNORES.has(dirent.name) || dirent.isSymbolicLink()) continue;
+
+          const isDir = dirent.isDirectory();
+          const isFile = dirent.isFile();
+          if (!isDir && !isFile) continue;
 
           const relPath = path.join(relativePrefix, dirent.name).replace(/\\/g, '/');
           const fullPath = path.join(currentDir, dirent.name);
           const workspaceRelPath = path
             .relative(resolvedWorkspaceRoot, fullPath)
             .replace(/\\/g, '/');
-          const isDir = dirent.isDirectory();
 
           if (
             secretGuard.checkPathSync(

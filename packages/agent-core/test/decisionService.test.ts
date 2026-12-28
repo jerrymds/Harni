@@ -1269,5 +1269,84 @@ describe('Decision Model Architecture (Stage A)', () => {
         await fs.rm(wsDir, { recursive: true, force: true });
       }
     });
+
+    it('accumulates token counts, estimatedCostUsd, sessionId, and taskId while excluding connectionTest from totals', async () => {
+      const decideMock = vi.fn();
+      const service = new DecisionService(
+        makeEnabledConfig({ provider: 'gemini', model: 'gemini-decision-2' }),
+        () => ({ decide: decideMock }),
+      );
+
+      decideMock.mockResolvedValueOnce({
+        answers: {
+          intent: {
+            type: 'choice',
+            choice: 'investigation',
+            probabilities: { investigation: 0.9 },
+            confidence: 0.9,
+          },
+        },
+        usage: {
+          totalInputTokens: 1000,
+          totalOutputTokens: 100,
+          totalTokens: 1100,
+        },
+        latencyMs: 30,
+      });
+      await service.classifySubagentIntent('Explore files', 'Researcher', undefined, {
+        sessionId: 'sess_tok_1',
+        taskId: 'task_tok_1',
+      });
+
+      decideMock.mockResolvedValueOnce({
+        answers: {
+          m_0: { type: 'noul', noul: 0.8, confidence: 0.8 },
+          m_1: { type: 'noul', noul: 0.2, confidence: 0.8 },
+        },
+        usage: {
+          totalInputTokens: 500,
+          totalOutputTokens: 50,
+          totalTokens: 550,
+          costUsd: 0.0005,
+        },
+        latencyMs: 40,
+      });
+      await service.rerankMemories('auth', [makeMemory('m0'), makeMemory('m1')], {
+        sessionId: 'sess_tok_1',
+        taskId: 'task_tok_1',
+      });
+
+      decideMock.mockResolvedValueOnce({
+        answers: {
+          probe: { type: 'noul', noul: 0.99, confidence: 0.99 },
+        },
+        usage: {
+          totalInputTokens: 200,
+          totalOutputTokens: 10,
+          totalTokens: 210,
+        },
+        latencyMs: 12,
+      });
+      await service.testConnection();
+
+      const snap = service.getStats();
+      expect(snap.totals.totalInputTokens).toBe(1500);
+      expect(snap.totals.totalOutputTokens).toBe(150);
+      expect(snap.totals.totalTokens).toBe(1650);
+      expect(snap.totals.usageReportedCalls).toBe(2);
+      // 1000 * 0.1/1M + 100 * 0.4/1M = 0.00014 + reported 0.0005 = 0.00064
+      expect(snap.totals.estimatedCostUsd).toBeCloseTo(0.00064, 7);
+      expect(snap.byFeature.connectionTest.totalTokens).toBe(210);
+      expect(snap.recentEvents[1]).toMatchObject({
+        feature: 'memoryRerank',
+        sessionId: 'sess_tok_1',
+        taskId: 'task_tok_1',
+        inputTokens: 500,
+        outputTokens: 50,
+        totalTokens: 550,
+        estimatedCostUsd: 0.0005,
+        usageReported: true,
+      });
+    });
   });
 });

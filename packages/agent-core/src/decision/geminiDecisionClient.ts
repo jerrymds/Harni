@@ -45,6 +45,7 @@ export class GeminiDecisionClient implements IDecisionClient {
   private readonly endpoint: string;
   private readonly model: string;
   private readonly timeoutMs: number;
+  private readonly localOnlyMode: boolean;
   private readonly fetchFn: DecisionFetchFn;
 
   constructor(
@@ -53,6 +54,7 @@ export class GeminiDecisionClient implements IDecisionClient {
       baseURL?: string;
       model?: string;
       timeoutMs?: number;
+      localOnlyMode?: boolean;
     },
     fetchFn: DecisionFetchFn = fetch,
   ) {
@@ -65,6 +67,7 @@ export class GeminiDecisionClient implements IDecisionClient {
       config.timeoutMs > 0
         ? config.timeoutMs
         : DEFAULT_DECISION_TIMEOUT_MS;
+    this.localOnlyMode = Boolean(config.localOnlyMode);
     this.fetchFn = fetchFn;
   }
 
@@ -116,7 +119,10 @@ export class GeminiDecisionClient implements IDecisionClient {
 
     const startTime = Date.now();
     try {
-      assertSafeDecisionEndpoint(this.endpoint, CLIENT_LABEL);
+      assertSafeDecisionEndpoint(this.endpoint, CLIENT_LABEL, {
+        localOnlyMode: this.localOnlyMode,
+        provider: 'gemini',
+      });
       const res = await fetchWithSafeRedirects(
         this.endpoint,
         {
@@ -131,7 +137,10 @@ export class GeminiDecisionClient implements IDecisionClient {
         {
           fetchFn: this.fetchFn,
           validateUrl: (targetUrl) =>
-            assertSafeDecisionEndpoint(targetUrl, CLIENT_LABEL),
+            assertSafeDecisionEndpoint(targetUrl, CLIENT_LABEL, {
+              localOnlyMode: this.localOnlyMode,
+              provider: 'gemini',
+            }),
         },
       );
 

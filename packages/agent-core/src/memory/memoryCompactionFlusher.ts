@@ -1,4 +1,5 @@
 import type { ChatMessage, MemoryLearningMode } from '@harni/types';
+import { redactSecrets } from '../utils/secretGuard.js';
 import type { MemoryService } from './memoryService.js';
 import {
   MemoryReflector,
@@ -54,10 +55,11 @@ export class MemoryCompactionFlusher {
       if (!rawContent) continue;
       if (rawContent.startsWith('[SYSTEM_NOTIFICATION')) continue;
 
+      const redactedContent = redactSecrets(rawContent).text;
       const text =
-        msg.role === 'tool' || rawContent.length > 600
-          ? rawContent.slice(0, 600)
-          : rawContent;
+        msg.role === 'tool' || redactedContent.length > 600
+          ? redactedContent.slice(0, 600)
+          : redactedContent;
 
       buffer.push({ role: msg.role, text });
     }
@@ -76,7 +78,7 @@ export class MemoryCompactionFlusher {
     const { sessionId, workspaceRoot, llmCaller, onLearned } = params;
 
     const prev = this.pendingChains.get(sessionId) ?? Promise.resolve();
-    const nextChain = prev
+    const nextChain: Promise<void> = prev
       .catch(() => {})
       .then(async () => {
         try {
@@ -89,6 +91,11 @@ export class MemoryCompactionFlusher {
           });
         } catch (err) {
           console.warn('[MemoryCompactionFlusher] Failed to flush pruned context:', err);
+        }
+      })
+      .finally(() => {
+        if (this.pendingChains.get(sessionId) === nextChain) {
+          this.pendingChains.delete(sessionId);
         }
       });
 
@@ -133,9 +140,11 @@ export class MemoryCompactionFlusher {
       'If nothing needs to be preserved, return { "candidates": [] }.',
     ].join('\n');
 
-    const prompt = params.entries
-      .map((entry, idx) => `[${idx + 1}] (${entry.role}): ${entry.text}`)
-      .join('\n\n');
+    const prompt = redactSecrets(
+      params.entries
+        .map((entry, idx) => `[${idx + 1}] (${entry.role}): ${entry.text}`)
+        .join('\n\n'),
+    ).text;
 
     const raw = await params.llmCaller(prompt, systemPrompt);
     const parsed = parseJsonObjectFromLlm(raw);

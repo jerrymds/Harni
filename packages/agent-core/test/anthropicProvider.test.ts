@@ -223,4 +223,61 @@ describe('AnthropicProvider', () => {
       ),
     ).rejects.toThrow('Overloaded: please retry later');
   });
+
+  it('blocks unsafe metadata redirects and releases stream reader on mid-stream error', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 307,
+      headers: new Headers({ location: 'http://169.254.169.254/latest/meta-data/' }),
+      body: { cancel: vi.fn().mockResolvedValue(undefined) },
+    } as unknown as Response);
+
+    const provider = new AnthropicProvider({ apiKey: 'sk-ant-test' });
+    await expect(
+      provider.streamCompletion([{ id: '1', role: 'user', content: 'hi', timestamp: 1 }], 'sys', [], () => {}),
+    ).rejects.toThrow(/metadata|link-local/i);
+
+    const cancelSpy = vi.fn().mockResolvedValue(undefined);
+    const releaseSpy = vi.fn();
+    const encoder = new TextEncoder();
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      body: {
+        getReader: () => {
+          let sent = false;
+          return {
+            read: async () => {
+              if (!sent) {
+                sent = true;
+                return {
+                  done: false,
+                  value: encoder.encode(
+                    'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"hi"}}\n\n',
+                  ),
+                };
+              }
+              return { done: true, value: undefined };
+            },
+            cancel: cancelSpy,
+            releaseLock: releaseSpy,
+          };
+        },
+      },
+    } as unknown as Response);
+
+    await expect(
+      provider.streamCompletion(
+        [{ id: '1', role: 'user', content: 'hi', timestamp: 1 }],
+        'sys',
+        [],
+        () => {
+          throw new Error('boom');
+        },
+      ),
+    ).rejects.toThrow('boom');
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+    expect(releaseSpy).toHaveBeenCalledTimes(1);
+  });
 });

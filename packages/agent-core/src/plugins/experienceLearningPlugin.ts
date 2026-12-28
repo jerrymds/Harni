@@ -300,6 +300,7 @@ export class ExperienceLearningPlugin implements WorkflowPlugin {
         const { pinned, relevant } = await this.memoryService.getPromptMemoriesAsync(
           targetRoot,
           currentPrompt,
+          { sessionId: ctx.sessionId, taskId: ctx.taskId },
         );
         const combined = [...pinned, ...relevant];
         for (const item of combined) {

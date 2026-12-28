@@ -6,6 +6,7 @@ import {
 } from './streamableHttpMcpClient.js';
 import {
   resolveMcpServerTransport,
+  resolveMcpServerUrl,
   type IMcpClient,
   type McpAuthChallenge,
   type McpOAuthTokenProvider,
@@ -14,6 +15,7 @@ import {
   type McpToolInfo,
   type McpToolResult,
 } from './mcpTypes.js';
+import { isLocalUrl, LocalOnlyModeError } from '../utils/localOnlyGuard.js';
 
 /** Namespace prefix for MCP-sourced tools exposed to the LLM. */
 const MCP_TOOL_PREFIX = 'mcp__';
@@ -35,6 +37,7 @@ export interface McpManagerConnectResult {
 export interface McpManagerOptions {
   workspaceRoot?: string;
   oauthTokenProvider?: McpOAuthTokenProvider;
+  localOnlyMode?: boolean;
 }
 
 /**
@@ -44,6 +47,7 @@ export interface McpManagerOptions {
 export class McpServerManager {
   private workspaceRoot?: string;
   private oauthTokenProvider?: McpOAuthTokenProvider;
+  private localOnlyMode = false;
   private configs = new Map<string, McpServerConfig>();
   private clients = new Map<string, IMcpClient>();
   private tools = new Map<string, McpToolEntry>();
@@ -54,6 +58,38 @@ export class McpServerManager {
   constructor(options: McpManagerOptions = {}) {
     this.workspaceRoot = options.workspaceRoot;
     this.oauthTokenProvider = options.oauthTokenProvider;
+    this.localOnlyMode = Boolean(options.localOnlyMode);
+  }
+
+  public isLocalOnlyMode(): boolean {
+    return this.localOnlyMode;
+  }
+
+  public setLocalOnlyMode(enabled: boolean): void {
+    this.localOnlyMode = Boolean(enabled);
+    if (!this.localOnlyMode) return;
+
+    for (const [name, config] of this.configs) {
+      if (resolveMcpServerTransport(config) !== 'http') continue;
+      const rawUrl = resolveMcpServerUrl(config) ?? '';
+      if (isLocalUrl(rawUrl)) continue;
+
+      this.removeToolsForServer(name);
+      const client = this.clients.get(name);
+      if (client) {
+        this.clients.delete(name);
+        void client.stop().catch(() => {});
+      }
+      this.authChallenges.delete(name);
+      this.serverErrors.set(
+        name,
+        new LocalOnlyModeError({
+          provider: `mcp:${name}`,
+          baseURL: rawUrl,
+          purpose: 'MCP HTTP connection',
+        }).message,
+      );
+    }
   }
 
   public setOAuthTokenProvider(provider: McpOAuthTokenProvider | undefined): void {
@@ -63,7 +99,20 @@ export class McpServerManager {
   private createClient(serverName: string, config: McpServerConfig): IMcpClient {
     const transport = resolveMcpServerTransport(config);
     if (transport === 'http') {
-      return new StreamableHttpMcpClient(serverName, config, this.oauthTokenProvider);
+      const rawUrl = resolveMcpServerUrl(config) ?? '';
+      if (this.localOnlyMode && !isLocalUrl(rawUrl)) {
+        throw new LocalOnlyModeError({
+          provider: `mcp:${serverName}`,
+          baseURL: rawUrl,
+          purpose: 'MCP HTTP connection',
+        });
+      }
+      return new StreamableHttpMcpClient(
+        serverName,
+        config,
+        this.oauthTokenProvider,
+        () => this.localOnlyMode,
+      );
     }
     return new McpClient(serverName, {
       ...config,
@@ -248,11 +297,14 @@ export class McpServerManager {
     const qualifiedName = this.buildQualifiedName(client.serverName, tool.name);
     const requiresApproval =
       config.requiresApproval !== undefined ? config.requiresApproval : true;
-    const isDenied =
+    const isExplicitlyDenied =
       tool.annotations?.destructiveHint === true ||
       tool.annotations?.readOnlyHint === false ||
       (config.readOnlyDenyTools?.includes(tool.name) ?? false);
-    const allowedForReadOnly = !isDenied;
+    const isExplicitlyAllowed =
+      tool.annotations?.readOnlyHint === true ||
+      (config.readOnlyAllowTools?.includes(tool.name) ?? false);
+    const allowedForReadOnly = !isExplicitlyDenied && isExplicitlyAllowed;
 
     const definition: ToolDefinition = {
       name: qualifiedName,
@@ -292,7 +344,7 @@ export class McpServerManager {
 
   /** Whether an MCP tool is allowed for read-only subagents. */
   public isToolAllowedForReadOnly(name: string): boolean {
-    return this.tools.get(name)?.allowedForReadOnly ?? true;
+    return this.tools.get(name)?.allowedForReadOnly ?? false;
   }
 
   /** Execute an MCP tool by its qualified name. */

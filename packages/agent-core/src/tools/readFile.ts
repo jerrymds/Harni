@@ -60,6 +60,13 @@ export class ReadFileTool extends BaseTool<ReadFileParams> {
       }
 
       const stat = await fs.stat(safePath);
+      if (!stat.isFile()) {
+        return {
+          toolCallId: '',
+          isError: true,
+          output: `無法讀取非一般檔案 '${params.path}'。`,
+        };
+      }
       const MAX_READ_SIZE = 2 * 1024 * 1024; // 2 MB
       if (stat.size > MAX_READ_SIZE) {
         return {

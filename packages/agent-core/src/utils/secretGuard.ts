@@ -1,7 +1,7 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import { stripLeadingChars, stripTrailingChars } from '@harni/types';
-import { isRelativeOutside } from './pathSecurity.js';
+import { matchPathGlob, stripLeadingChars, stripTrailingChars } from '@harni/types';
+import { isRelativeOutside, resolveRealTargetPathSync } from './pathSecurity.js';
 
 export interface SecretGuardOptions {
   /** 是否啟用 SecretGuard（預設 true） */
@@ -41,8 +41,10 @@ interface ParsedIgnoreRule {
   negated: boolean;
   dirOnly: boolean;
   anchored: boolean;
-  regex: RegExp;
+  caseSensitive: boolean;
 }
+
+const MAX_WORKSPACE_CACHE_ENTRIES = 64;
 
 interface CachedWorkspaceRules {
   harniignoreMtimeMs: number | null;
@@ -107,49 +109,6 @@ function normalizeRelativePath(inputPath: string): string {
   return normalized === '.' ? '' : normalized;
 }
 
-function escapeRegexChar(ch: string): string {
-  return ch.replace(/[.+^${}()|[\]\\]/g, '\\$&');
-}
-
-function globToRegExp(pattern: string, caseSensitive: boolean): RegExp {
-  let regexStr = '^';
-  let i = 0;
-
-  while (i < pattern.length) {
-    if (pattern.slice(i, i + 4) === '/**/') {
-      regexStr += '/(?:.+/)?';
-      i += 4;
-      continue;
-    }
-    if (pattern.slice(i, i + 3) === '**/') {
-      regexStr += '(?:.+/)?';
-      i += 3;
-      continue;
-    }
-    if (pattern.slice(i, i + 2) === '**') {
-      regexStr += '.*';
-      i += 2;
-      continue;
-    }
-    const ch = pattern[i]!;
-    if (ch === '*') {
-      regexStr += '[^/]*';
-      i += 1;
-      continue;
-    }
-    if (ch === '?') {
-      regexStr += '[^/]';
-      i += 1;
-      continue;
-    }
-    regexStr += escapeRegexChar(ch);
-    i += 1;
-  }
-
-  regexStr += '$';
-  return new RegExp(regexStr, caseSensitive ? '' : 'i');
-}
-
 function parseIgnoreRule(
   rawLine: string,
   allowNegation: boolean,
@@ -194,7 +153,7 @@ function parseIgnoreRule(
     negated,
     dirOnly,
     anchored,
-    regex: globToRegExp(pattern, caseSensitive),
+    caseSensitive,
   };
 }
 
@@ -221,10 +180,13 @@ function getAncestorDirectories(relPath: string): string[] {
 
 function matchesCandidate(rule: ParsedIgnoreRule, candidate: string): boolean {
   if (rule.anchored) {
-    return rule.regex.test(candidate);
+    return matchPathGlob(rule.pattern, candidate, rule.caseSensitive);
   }
   const base = path.posix.basename(candidate);
-  return rule.regex.test(base) || rule.regex.test(candidate);
+  return (
+    matchPathGlob(rule.pattern, base, rule.caseSensitive) ||
+    matchPathGlob(rule.pattern, candidate, rule.caseSensitive)
+  );
 }
 
 function ruleMatchesPath(
@@ -390,12 +352,24 @@ export class SecretGuard {
       ),
     ]);
 
+    if (this.workspaceCache.has(resolvedRoot)) {
+      this.workspaceCache.delete(resolvedRoot);
+    }
     this.workspaceCache.set(resolvedRoot, {
       harniignoreMtimeMs: harniResult.mtimeMs,
       harniignoreRules: harniResult.rules,
       gitignoreMtimeMs: gitResult.mtimeMs,
       gitignoreRules: gitResult.rules,
     });
+    while (this.workspaceCache.size > MAX_WORKSPACE_CACHE_ENTRIES) {
+      const oldestKey = this.workspaceCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.workspaceCache.delete(oldestKey);
+    }
+  }
+
+  public getWorkspaceCacheSize(): number {
+    return this.workspaceCache.size;
   }
 
   /** 檢查指定路徑（絕對或相對路徑）在給定模式下是否應被阻擋 */
@@ -417,12 +391,10 @@ export class SecretGuard {
       : path.resolve(resolvedRoot, targetPath);
 
     let resolvedIsDir = isDirectory;
-    let isSymlink = false;
     try {
       const lstat = await fs.lstat(resolvedTarget);
-      isSymlink = lstat.isSymbolicLink();
       if (resolvedIsDir === undefined) {
-        if (isSymlink) {
+        if (lstat.isSymbolicLink()) {
           const stat = await fs.stat(resolvedTarget);
           resolvedIsDir = stat.isDirectory();
         } else {
@@ -448,30 +420,41 @@ export class SecretGuard {
       return primaryResult;
     }
 
-    // Defense-in-depth: if target is a symlink inside workspace pointing to a secret file, check real target too
-    if (isSymlink) {
-      try {
-        const [realRoot, realTarget] = await Promise.all([
-          fs.realpath(resolvedRoot),
-          fs.realpath(resolvedTarget),
-        ]);
-        const realRelRaw = path.relative(realRoot, realTarget);
-        if (!isRelativeOutside(realRelRaw)) {
-          const realRel = normalizeRelativePath(realRelRaw);
-          if (realRel && realRel !== normalizedRel) {
-            const realResult = this.checkPathSync(
-              realRel,
-              mode,
-              resolvedIsDir,
-              resolvedRoot,
-            );
-            if (realResult.blocked) {
-              return realResult;
-            }
-          }
+    // Defense-in-depth: always check resolved real path (covers ancestor symlinks and dangling symlinks)
+    const realInfo = resolveRealTargetPathSync(resolvedTarget, resolvedRoot);
+    if (realInfo?.symlinkLoop) {
+      return {
+        blocked: true,
+        reason: 'custom-deny',
+        message: `Access denied by SecretGuard (symlink loop): '${normalizedRel || targetPath}' resolves through a symlink loop.`,
+      };
+    }
+
+    if (realInfo && realInfo.realTarget) {
+      const realRel = realInfo.isOutsideWorkspace
+        ? normalizeRelativePath(path.basename(realInfo.realTarget))
+        : normalizeRelativePath(realInfo.relativePosix);
+
+      let realIsDir = resolvedIsDir ?? false;
+      if (!realIsDir) {
+        try {
+          const realStat = await fs.stat(realInfo.realTarget);
+          realIsDir = realStat.isDirectory();
+        } catch {
+          // Target may not exist yet (dangling symlink)
         }
-      } catch {
-        // Ignore broken symlink stat failures; pathSecurity handles traversal checks
+      }
+
+      if (realRel && realRel !== normalizedRel) {
+        const realResult = this.checkPathSync(
+          realRel,
+          mode,
+          realIsDir,
+          resolvedRoot,
+        );
+        if (realResult.blocked) {
+          return realResult;
+        }
       }
     }
 

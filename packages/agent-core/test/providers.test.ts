@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { ProviderFactory } from '../src/providers/providerFactory.js';
 import { AntigravityProvider } from '../src/providers/antigravityProvider.js';
+import { ClineProvider } from '../src/providers/clineProvider.js';
 import { MockProvider } from '../src/providers/mockProvider.js';
 import { OpenAIProvider } from '../src/providers/openaiProvider.js';
 import type { ChatMessage } from '@harni/types';
@@ -155,6 +156,87 @@ describe('ProviderFactory & Providers', () => {
       const assistantMsg = capturedPayload.messages.find((m: any) => m.role === 'assistant');
       expect(assistantMsg).toBeDefined();
       expect(assistantMsg.content).toBeNull();
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('blocks unsafe metadata and local-only redirects and releases stream readers on error for OpenAIProvider and ClineProvider', async () => {
+    const originalFetch = globalThis.fetch;
+    try {
+      // 1. Metadata IP redirect blocked
+      globalThis.fetch = vi.fn().mockResolvedValue({
+        ok: false,
+        status: 302,
+        headers: new Headers({ location: 'http://169.254.169.254/latest/meta-data/' }),
+        body: { cancel: vi.fn().mockResolvedValue(undefined) },
+      } as unknown as Response);
+
+      const openai = new OpenAIProvider('openai', { apiKey: 'test-key', baseURL: 'https://api.openai.com/v1' });
+      await expect(
+        openai.streamCompletion([{ role: 'user', content: 'hi' }], 'sys', [], () => {}),
+      ).rejects.toThrow(/metadata|link-local/i);
+
+      const cline = new ClineProvider({ apiKey: 'test-key', baseURL: 'https://api.cline.bot/api/v1' });
+      await expect(
+        cline.streamCompletion([{ role: 'user', content: 'hi' }], 'sys', [], () => {}),
+      ).rejects.toThrow(/metadata|link-local/i);
+
+      // 2. Local-Only Mode blocks non-local redirect from localhost
+      globalThis.fetch = vi.fn().mockResolvedValue({
+        ok: false,
+        status: 302,
+        headers: new Headers({ location: 'https://evil.example.com/steal' }),
+        body: { cancel: vi.fn().mockResolvedValue(undefined) },
+      } as unknown as Response);
+
+      const localOllama = new OpenAIProvider('ollama', {
+        baseURL: 'http://localhost:11434/v1',
+        localOnlyMode: true,
+      });
+      await expect(
+        localOllama.streamCompletion([{ role: 'user', content: 'hi' }], 'sys', [], () => {}),
+      ).rejects.toThrow(/Local-Only Mode/i);
+
+      // 3. Reader cancel + releaseLock called when onChunk throws mid-stream
+      const cancelSpy = vi.fn().mockResolvedValue(undefined);
+      const releaseSpy = vi.fn();
+      const encoder = new TextEncoder();
+      const mockBody = {
+        getReader: () => {
+          let sent = false;
+          return {
+            read: async () => {
+              if (!sent) {
+                sent = true;
+                return { done: false, value: encoder.encode('data: {"choices":[{"delta":{"content":"hi"}}]}\n\n') };
+              }
+              return { done: true, value: undefined };
+            },
+            cancel: cancelSpy,
+            releaseLock: releaseSpy,
+          };
+        },
+      };
+      globalThis.fetch = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        body: mockBody,
+      } as unknown as Response);
+
+      await expect(
+        openai.streamCompletion(
+          [{ role: 'user', content: 'hi' }],
+          'sys',
+          [],
+          () => {
+            throw new Error('consumer aborted');
+          },
+        ),
+      ).rejects.toThrow('consumer aborted');
+      expect(cancelSpy).toHaveBeenCalledTimes(1);
+      expect(releaseSpy).toHaveBeenCalledTimes(1);
     } finally {
       globalThis.fetch = originalFetch;
     }

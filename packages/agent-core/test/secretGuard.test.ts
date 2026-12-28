@@ -462,5 +462,60 @@ describe('SecretGuard — Secret File Protection, Ignore Rules & Output Redactio
       expect(res.redactionCount).toBe(0);
       expect(Date.now() - start).toBeLessThan(200);
     });
+
+    it('blocks ancestor directory symlinks, dangling symlinks targeting .env, ReDoS globs, and caps workspaceCache at 64', async () => {
+      const symWs = path.join(tempRoot, 'sym-guard-ws');
+      await fs.rm(symWs, { recursive: true, force: true });
+      await fs.mkdir(path.join(symWs, 'private-vault'), { recursive: true });
+      await fs.writeFile(path.join(symWs, '.harniignore'), 'private-vault/\n', 'utf-8');
+      await fs.writeFile(path.join(symWs, 'private-vault', 'notes.txt'), 'secret-via-ancestor', 'utf-8');
+
+      const ancestorLink = path.join(symWs, 'public');
+      const danglingEnvLink = path.join(symWs, 'safe.txt');
+      let symlinksSupported = true;
+      try {
+        await fs.symlink(path.join(symWs, 'private-vault'), ancestorLink, 'junction');
+        await fs.symlink(path.join(symWs, '.env'), danglingEnvLink, 'file');
+      } catch {
+        symlinksSupported = false;
+      }
+
+      try {
+        if (symlinksSupported) {
+          const ancestorRead = await readTool.execute(
+            { path: 'public/notes.txt' },
+            { workspaceRoot: symWs },
+          );
+          expect(ancestorRead.isError).toBe(true);
+          expect(String(ancestorRead.output)).toContain('SecretGuard');
+
+          const danglingWrite = await writeTool.execute(
+            { path: 'safe.txt', content: 'SHOULD_NOT_CREATE_ENV=1\n' },
+            { workspaceRoot: symWs },
+          );
+          expect(danglingWrite.isError).toBe(true);
+          expect(String(danglingWrite.output)).toContain('SecretGuard');
+          await expect(fs.access(path.join(symWs, '.env'))).rejects.toThrow();
+        }
+
+        // ReDoS-free matching for repeated globstars
+        const guard = new SecretGuard({
+          extraDenyPatterns: ['**/**/**/**/**/**/secret.txt'],
+        });
+        await guard.loadWorkspaceRules(symWs);
+        const start = Date.now();
+        const longPath = `${'a/'.repeat(60)}other.txt`;
+        expect(guard.checkPathSync(longPath, 'read', false, symWs).blocked).toBe(false);
+        expect(Date.now() - start).toBeLessThan(100);
+
+        // Cache cap <= 64
+        for (let i = 0; i < 80; i += 1) {
+          await guard.loadWorkspaceRules(path.join(tempRoot, `virtual-ws-${i}`));
+        }
+        expect(guard.getWorkspaceCacheSize()).toBeLessThanOrEqual(64);
+      } finally {
+        await fs.rm(symWs, { recursive: true, force: true }).catch(() => {});
+      }
+    });
   });
 });

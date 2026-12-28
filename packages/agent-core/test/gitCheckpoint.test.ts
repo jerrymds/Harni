@@ -770,4 +770,59 @@ describe('GitCheckpointService & Worktree Unit Tests', () => {
     expect(unquote('"line1\\nline2"')).toBe('line1\nline2');
     expect(unquote('"quote\\"here"')).toBe('quote"here');
   });
+
+  it('preserves full filename on first-line unstaged modifications and handles CJK/spaced untracked files in getStatus', async () => {
+    await fs.writeFile(path.join(gitRepoDir, 'hello.txt'), 'first line unstaged edit', 'utf-8');
+    const cjkSpaced = '測試 檔案.txt';
+    await fs.writeFile(path.join(gitRepoDir, cjkSpaced), 'content', 'utf-8');
+
+    const status = await service.getStatus(gitRepoDir);
+    expect(status.isDirty).toBe(true);
+    expect(status.files).toContain('hello.txt');
+    expect(status.files).not.toContain('ello.txt');
+    expect(status.untracked).toContain(cjkSpaced);
+
+    await execFileAsync('git', ['checkout', '--', 'hello.txt'], { cwd: gitRepoDir });
+    await fs.rm(path.join(gitRepoDir, cjkSpaced), { force: true });
+  });
+
+  it('skips worktree deletion when branch suffix is empty and rejects binary files in getFileDiffContents', async () => {
+    const keepDir = path.join(gitRepoDir, '.harni-worktrees', 'keep-session');
+    await fs.mkdir(keepDir, { recursive: true });
+    await fs.writeFile(path.join(keepDir, 'marker.txt'), 'keep', 'utf-8');
+
+    const mockBranchRunGit = service.runGit.bind(service);
+    const spy = vi.spyOn(service, 'runGit').mockImplementation(async (args, cwd, timeout) => {
+      if (args[0] === 'branch' && args[1] === '--list') {
+        return { exitCode: 0, stdout: '  harni/task-\n', stderr: '' };
+      }
+      if (args[0] === 'branch' && args[1] === '-D') {
+        return { exitCode: 0, stdout: '', stderr: '' };
+      }
+      if (args[0] === 'worktree' && args[1] === 'remove') {
+        throw new Error('should not invoke worktree remove for empty sessionId');
+      }
+      return mockBranchRunGit(args, cwd, timeout);
+    });
+    try {
+      await service.pruneStaleBranches(gitRepoDir);
+      // Wait: step 3 removes unregistered dirs; verify step 2 never passed worktrees root itself
+      expect(
+        spy.mock.calls.some(
+          (c) => c[0][0] === 'worktree' && c[0][1] === 'remove',
+        ),
+      ).toBe(false);
+    } finally {
+      spy.mockRestore();
+      await fs.rm(path.join(gitRepoDir, '.harni-worktrees'), { recursive: true, force: true }).catch(() => {});
+    }
+
+    const binPath = path.join(gitRepoDir, 'sample.bin');
+    await fs.writeFile(binPath, Buffer.from([0x89, 0x50, 0x00, 0x01, 0x02]));
+    try {
+      await expect(service.getFileDiffContents(gitRepoDir, 'sample.bin')).rejects.toThrow(/binary/i);
+    } finally {
+      await fs.rm(binPath, { force: true }).catch(() => {});
+    }
+  });
 });

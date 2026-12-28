@@ -1,10 +1,12 @@
 import {
+  isLocalUrl,
   isUnsafeMetadataHost,
   type DecisionAnswer,
   type DecisionErrorType,
   type DecisionQuestion,
   type DecisionUsage,
 } from '@harni/types';
+import { LocalOnlyModeError } from '../utils/localOnlyGuard.js';
 import { redactSecrets } from '../utils/secretGuard.js';
 
 export const MAX_QUESTIONS_PER_REQUEST = 1000;
@@ -39,6 +41,7 @@ export function isNumberArray(value: unknown): value is number[] {
 export function assertSafeDecisionEndpoint(
   rawUrl: string,
   label = 'Decision',
+  options?: { localOnlyMode?: boolean; provider?: string },
 ): void {
   let parsed: URL;
   try {
@@ -51,6 +54,13 @@ export function assertSafeDecisionEndpoint(
     isUnsafeMetadataHost(parsed.hostname)
   ) {
     throw new Error(`Unsafe ${label} API endpoint host '${parsed.hostname}'.`);
+  }
+  if (options?.localOnlyMode && !isLocalUrl(rawUrl)) {
+    throw new LocalOnlyModeError({
+      provider: options.provider ?? label,
+      baseURL: rawUrl,
+      purpose: `${label} request`,
+    });
   }
 }
 
@@ -164,11 +174,19 @@ export function parseDecisionUsage(raw: unknown): DecisionUsage | undefined {
     'total_tokens',
     'totalTokens',
   ]);
+  const costUsd = pickFirstFiniteNumber(raw, [
+    'cost_usd',
+    'costUsd',
+    'cost',
+    'total_cost',
+    'totalCost',
+  ]);
 
   if (
     inputTokens === undefined &&
     outputTokens === undefined &&
-    totalTokens === undefined
+    totalTokens === undefined &&
+    costUsd === undefined
   ) {
     return undefined;
   }
@@ -177,6 +195,7 @@ export function parseDecisionUsage(raw: unknown): DecisionUsage | undefined {
     totalInputTokens: inputTokens ?? 0,
     totalOutputTokens: outputTokens ?? 0,
     totalTokens: totalTokens ?? (inputTokens ?? 0) + (outputTokens ?? 0),
+    ...(costUsd !== undefined && costUsd >= 0 ? { costUsd } : {}),
   };
 }
 

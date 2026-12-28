@@ -1,4 +1,9 @@
-import type { MemoryLearningMode, WorkflowPlugin } from '@harni/types';
+import type {
+  MemoryLearningMode,
+  NormalizedOsSandboxConfig,
+  NormalizedUserHooksConfig,
+  WorkflowPlugin,
+} from '@harni/types';
 import { WorkflowPluginManager } from './pluginManager.js';
 import { GitWorkspacePlugin, type GitWorkspacePluginOptions } from './gitWorkspacePlugin.js';
 import { RulesAndSkillsPlugin, type RulesAndSkillsPluginOptions } from './rulesAndSkillsPlugin.js';
@@ -15,6 +20,7 @@ import {
   type AutoTestPluginState,
 } from './autoTestRepairPlugin.js';
 import { RateLimitPlugin } from './rateLimitPlugin.js';
+import { UserHooksPlugin, type UserHooksPluginOptions } from './userHooksPlugin.js';
 
 export {
   WorkflowPluginManager,
@@ -31,6 +37,8 @@ export {
   type AutoTestRepairPluginOptions,
   type AutoTestPluginState,
   RateLimitPlugin,
+  UserHooksPlugin,
+  type UserHooksPluginOptions,
 };
 
 export interface DefaultWorkflowPluginsConfig {
@@ -46,6 +54,8 @@ export interface DefaultWorkflowPluginsConfig {
   getDefaultAutoTestEnabled?: () => boolean;
   getDefaultTestCommand?: () => string | undefined;
   getDefaultMaxTestRetries?: () => number;
+  getOsSandboxConfig?: () => NormalizedOsSandboxConfig;
+  getUserHooksConfig?: () => NormalizedUserHooksConfig;
   onVerificationReport?: (report: import('@harni/types').VerificationReport) => void;
   executeTerminalCommand?: (
     command: string,
@@ -90,7 +100,12 @@ export function createDefaultWorkflowPlugins(
       getDefaultEnabled: config.getDefaultAutoTestEnabled,
       getDefaultTestCommand: config.getDefaultTestCommand,
       getDefaultMaxRetries: config.getDefaultMaxTestRetries,
+      getOsSandboxConfig: config.getOsSandboxConfig,
       onVerificationReport: config.onVerificationReport,
+    }),
+    new UserHooksPlugin({
+      getHooksConfig: config.getUserHooksConfig,
+      getOsSandboxConfig: config.getOsSandboxConfig,
     }),
     new RateLimitPlugin(),
   ];

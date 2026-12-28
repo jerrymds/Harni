@@ -79,7 +79,36 @@ export class ReplaceFileContentTool extends BaseTool<ReplaceFileContentParams> {
         };
       }
 
-      const originalContent = await fs.readFile(safePath, 'utf-8');
+      const MAX_EDIT_FILE_BYTES = 5 * 1024 * 1024; // 5 MB
+      const stat = await fs.stat(safePath);
+      if (!stat.isFile()) {
+        return {
+          toolCallId: '',
+          isError: true,
+          output: `無法編輯非一般檔案 '${filePath}'。`,
+        };
+      }
+      if (stat.size > MAX_EDIT_FILE_BYTES) {
+        return {
+          toolCallId: '',
+          isError: true,
+          output: `檔案過大 (${(stat.size / (1024 * 1024)).toFixed(2)} MB)，超過 edit_file 上限 5 MB。`,
+        };
+      }
+
+      const rawBuf = await fs.readFile(safePath);
+      const checkLen = Math.min(rawBuf.length, 1024);
+      for (let i = 0; i < checkLen; i += 1) {
+        if (rawBuf[i] === 0) {
+          return {
+            toolCallId: '',
+            isError: true,
+            output: `無法編輯二進位檔案 '${filePath}'。`,
+          };
+        }
+      }
+
+      const originalContent = rawBuf.toString('utf-8');
       let newContent = originalContent;
 
       for (const chunk of chunks) {

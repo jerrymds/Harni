@@ -10,6 +10,7 @@ import {
   AgentCoreEngine,
   ContextManager,
   MemoryCompactionFlusher,
+  MemoryEmbeddingClient,
   MemoryReflector,
   MemoryService,
   MockProvider,
@@ -1030,6 +1031,30 @@ describe('Phase 2 Core Memory Reflection, SQLite Migration & Pre-Compaction Flus
         engine.getMemoryService()?.close();
         await engine.dispose();
       }
+    });
+
+    it('blocks non-local redirects in MemoryEmbeddingClient when localOnlyModeGetter returns true', async () => {
+      const fetchMock = vi.fn().mockResolvedValue({
+        ok: false,
+        status: 302,
+        headers: new Headers({ location: 'https://evil.example.com/steal-embedding' }),
+        body: { cancel: vi.fn().mockResolvedValue(undefined) },
+      } as unknown as Response);
+
+      const client = new MemoryEmbeddingClient(
+        {
+          enabled: true,
+          provider: 'ollama',
+          baseURL: 'http://localhost:11434/v1',
+          model: 'nomic-embed-text',
+        },
+        fetchMock,
+        () => true,
+      );
+
+      const vec = await client.embedText('confidential workspace memory');
+      expect(vec).toBeNull();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
     });
   });
 });

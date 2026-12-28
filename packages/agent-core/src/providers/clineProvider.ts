@@ -4,6 +4,10 @@ import {
   type ProviderOptions,
   type StreamChunk,
 } from './baseProvider.js';
+import {
+  assertSafeProviderRequestUrl,
+  fetchWithSafeRedirects,
+} from '../utils/safeFetch.js';
 import type { ChatMessage, LLMProviderType, ToolCall, ToolDefinition } from '@harni/types';
 
 export class ClineProvider extends BaseLLMProvider {
@@ -94,16 +98,33 @@ export class ClineProvider extends BaseLLMProvider {
       ? normalizedBaseUrl
       : `${normalizedBaseUrl}/chat/completions`;
 
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${apiKey}`,
-        'x-api-key': apiKey,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify(payload),
-      signal,
+    assertSafeProviderRequestUrl(endpoint, {
+      localOnlyMode: this.localOnlyMode,
+      provider: this.providerType,
+      purpose: 'LLM completion',
     });
+
+    const response = await fetchWithSafeRedirects(
+      endpoint,
+      {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${apiKey}`,
+          'x-api-key': apiKey,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+        signal,
+      },
+      {
+        validateUrl: (targetUrl) =>
+          assertSafeProviderRequestUrl(targetUrl, {
+            localOnlyMode: this.localOnlyMode,
+            provider: this.providerType,
+            purpose: 'LLM completion redirect',
+          }),
+      },
+    );
 
     if (!response.ok) {
       const errorText = await response.text();
@@ -126,25 +147,35 @@ export class ClineProvider extends BaseLLMProvider {
     let buffer = '';
     let streamFinished = false;
 
-    while (!streamFinished) {
-      const { done, value } = await reader.read();
-      if (done) break;
-
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() || '';
-
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed.startsWith('data: ')) continue;
-        const dataStr = trimmed.slice(6);
-        if (dataStr === '[DONE]') {
+    try {
+      while (!streamFinished) {
+        const { done, value } = await reader.read();
+        if (done) {
           streamFinished = true;
           break;
         }
 
-        try {
-          const chunk = JSON.parse(dataStr);
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() || '';
+
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith('data: ')) continue;
+          const dataStr = trimmed.slice(6);
+          if (dataStr === '[DONE]') {
+            streamFinished = true;
+            break;
+          }
+
+          let chunk;
+          try {
+            chunk = JSON.parse(dataStr);
+          } catch {
+            // ignore stream parse errors
+            continue;
+          }
+
           const delta = chunk.choices?.[0]?.delta;
           if (!delta) continue;
 
@@ -176,9 +207,16 @@ export class ClineProvider extends BaseLLMProvider {
               toolCallsMap.set(idx, existing);
             }
           }
-        } catch {
-          // ignore stream parse errors
         }
+      }
+    } finally {
+      if (!streamFinished) {
+        await reader.cancel().catch(() => {});
+      }
+      try {
+        reader.releaseLock();
+      } catch {
+        // ignore release error
       }
     }
 

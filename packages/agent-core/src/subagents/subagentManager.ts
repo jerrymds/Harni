@@ -1,16 +1,19 @@
 import { EventEmitter } from 'node:events';
 import * as fs from 'node:fs';
-import type {
-  AppLocale,
-  ChatMessage,
-  HarnessExperience,
-  LLMProviderType,
-  ModelQuotaResponse,
-  SubagentDefinition,
-  SubagentInstanceInfo,
-  SubagentModelTier,
-  SubagentStatus,
-  ToolCallRequest,
+import {
+  normalizeOsSandboxConfig,
+  type AppLocale,
+  type ChatMessage,
+  type HarnessExperience,
+  type LLMProviderType,
+  type ModelQuotaResponse,
+  type NormalizedOsSandboxConfig,
+  type OsSandboxConfig,
+  type SubagentDefinition,
+  type SubagentInstanceInfo,
+  type SubagentModelTier,
+  type SubagentStatus,
+  type ToolCallRequest,
 } from '@harni/types';
 import { DynamicSubagentHarness } from '../harness/dynamicSubagentHarness.js';
 import type { McpServerManager } from '../mcp/mcpServerManager.js';
@@ -84,6 +87,7 @@ export interface SubagentManagerConfig {
     sessionId: string,
     request: ToolCallRequest & { subagentId: string; subagentRole: string },
     signal?: AbortSignal,
+    options?: { force?: boolean },
   ) => Promise<{ approved: boolean; feedback?: string }>;
   askUserQuestion?: (
     sessionId: string,
@@ -102,6 +106,7 @@ export interface SubagentManagerConfig {
   decisionService?: DecisionService;
   getAvailableModelsWithQuota?: () => Promise<ModelQuotaResponse | null>;
   localOnlyMode?: boolean;
+  osSandboxConfig?: Partial<OsSandboxConfig>;
 }
 
 export class SubagentManager extends EventEmitter {
@@ -130,6 +135,7 @@ export class SubagentManager extends EventEmitter {
   private dynamicHarnessEnabled: boolean;
   private autoApprove: boolean = false;
   private localOnlyMode: boolean = false;
+  private osSandboxConfig: NormalizedOsSandboxConfig;
   private pluginManager?: import('../plugins/pluginManager.js').WorkflowPluginManager;
   private memoryService?: MemoryService;
   private decisionService?: DecisionService;
@@ -148,6 +154,7 @@ export class SubagentManager extends EventEmitter {
     sessionId: string,
     request: ToolCallRequest & { subagentId: string; subagentRole: string },
     signal?: AbortSignal,
+    options?: { force?: boolean },
   ) => Promise<{ approved: boolean; feedback?: string }>;
   private askUserQuestion?: (
     sessionId: string,
@@ -177,6 +184,7 @@ export class SubagentManager extends EventEmitter {
     this.rateLimitBaseDelayMs = config.rateLimitBaseDelayMs ?? 1000;
     this.dynamicHarnessEnabled = config.dynamicHarnessEnabled ?? true;
     this.localOnlyMode = Boolean(config.localOnlyMode);
+    this.osSandboxConfig = normalizeOsSandboxConfig(config.osSandboxConfig);
     this.getExperiencesForPrompt = config.getExperiencesForPrompt;
     this.gitCheckpointService = config.gitCheckpointService;
     this.mcpManager = config.mcpManager;
@@ -255,6 +263,19 @@ export class SubagentManager extends EventEmitter {
 
   public isLocalOnlyMode(): boolean {
     return this.localOnlyMode;
+  }
+
+  public setOsSandboxConfig(config: Partial<OsSandboxConfig>): void {
+    this.osSandboxConfig = normalizeOsSandboxConfig(config);
+  }
+
+  public getOsSandboxConfig(): NormalizedOsSandboxConfig {
+    return {
+      ...this.osSandboxConfig,
+      allowedDomains: [...this.osSandboxConfig.allowedDomains],
+      additionalWritablePaths: [...this.osSandboxConfig.additionalWritablePaths],
+      deniedReadPaths: [...this.osSandboxConfig.deniedReadPaths],
+    };
   }
 
   public setMaxConcurrent(max: number): void {
@@ -515,6 +536,22 @@ export class SubagentManager extends EventEmitter {
     this.registry.register(definition);
   }
 
+  public isReadOnlyType(typeName: string): boolean {
+    const def = this.registry.get(typeName);
+    if (!def || def.enableWriteTools !== false) {
+      return false;
+    }
+    const allowedCanonical = def.allowedTools?.map((t) =>
+      resolveCanonicalToolName(t),
+    );
+    return (
+      !allowedCanonical ||
+      (!allowedCanonical.includes('run_command') &&
+        !allowedCanonical.includes('write_file') &&
+        !allowedCanonical.includes('edit_file'))
+    );
+  }
+
   public async loadWorkspaceHarnirules(workspaceRoot?: string): Promise<number> {
     const root = workspaceRoot || this.workspaceRoot;
     return await this.registry.loadFromWorkspace(root);
@@ -595,6 +632,8 @@ export class SubagentManager extends EventEmitter {
             experiences,
             skipIntentPruning,
             decisionService: this.decisionService,
+            sessionId: params.sessionId,
+            taskId: params.parentId,
           });
 
           effectiveDefinition = {
@@ -670,6 +709,26 @@ export class SubagentManager extends EventEmitter {
             (!allowedCanonical.includes('run_command') &&
               !allowedCanonical.includes('write_file') &&
               !allowedCanonical.includes('edit_file')));
+        if (params.callerIsReadOnly) {
+          if (params.isolation && params.isolation !== 'inherit') {
+            return {
+              ok: false,
+              error: new Error(
+                `Read-only agent cannot spawn isolated workspace ('${params.isolation}') for subagent '${roleLabel}'.`,
+              ),
+              params,
+            };
+          }
+          if (!isReadOnlySubagent) {
+            return {
+              ok: false,
+              error: new Error(
+                `Read-only agent cannot spawn writable or command-executing subagent type '${resolvedTypeName}'.`,
+              ),
+              params,
+            };
+          }
+        }
         let createdInstance: SubagentInstance | undefined;
 
         // Create provider for subagent
@@ -684,6 +743,7 @@ export class SubagentManager extends EventEmitter {
             anthropicOAuth: params.anthropicOAuth,
             openaiOAuth: params.openaiOAuth,
             openaiAccountId: params.openaiAccountId,
+            localOnlyMode: effectiveLocalOnlyMode,
             sessionId: params.sessionId,
             subagentId,
             autoApprove: isReadOnlySubagent ? false : this.autoApprove,
@@ -757,6 +817,7 @@ export class SubagentManager extends EventEmitter {
           timeoutMs: params.timeoutMs ?? effectiveDefinition.timeoutMs,
           writablePaths: params.writablePaths,
           readonlyPaths: params.readonlyPaths,
+          parentFileScopePolicy: params.parentFileScopePolicy,
           gitCheckpointService: this.gitCheckpointService,
           anthropicOAuth: params.anthropicOAuth,
           openaiOAuth: params.openaiOAuth,
@@ -773,6 +834,12 @@ export class SubagentManager extends EventEmitter {
             params.getAvailableModelsWithQuota ?? this.getAvailableModelsWithQuota,
           memoryService: this.memoryService,
           localOnlyMode: effectiveLocalOnlyMode,
+          osSandboxConfig: params.osSandboxConfig
+            ? normalizeOsSandboxConfig({
+                ...this.osSandboxConfig,
+                ...params.osSandboxConfig,
+              })
+            : this.osSandboxConfig,
           usingCustomProvider: Boolean(params.customProvider),
         });
         createdInstance = instance;
@@ -885,10 +952,16 @@ export class SubagentManager extends EventEmitter {
     });
   }
 
-  public async sendMessage(subagentId: string, message: string): Promise<string> {
+  public async sendMessage(
+    subagentId: string,
+    message: string,
+    sessionId?: string,
+  ): Promise<string> {
     const instance = this.instances.get(subagentId);
-    if (!instance) {
-      throw new Error(`Subagent not found with ID: ${subagentId}`);
+    if (!instance || (sessionId && instance.sessionId !== sessionId)) {
+      throw new Error(
+        `Subagent not found with ID: ${subagentId}${sessionId ? ` in session '${sessionId}'` : ''}`,
+      );
     }
     return await instance.receiveMessage(message);
   }
@@ -1112,7 +1185,7 @@ export class SubagentManager extends EventEmitter {
     if (subagentIds && subagentIds.length > 0) {
       for (const id of subagentIds) {
         const inst = this.instances.get(id);
-        if (inst) {
+        if (inst && (!sessionId || inst.sessionId === sessionId)) {
           targetInstances.push(inst);
         }
       }

@@ -1,6 +1,13 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { exec } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
+import type { OsSandboxConfig } from '@harni/types';
+import {
+  executeSandboxedCommand,
+  OsSandboxError,
+  stripSensitiveChildEnv,
+} from '../sandbox/osSandbox.js';
 
 /**
  * Extensions treated as documentation / prose / binary assets instead of
@@ -64,6 +71,7 @@ export interface TestExecutionResult {
 export interface RunTestOptions {
   command: string;
   workspaceRoot: string;
+  mainWorkspaceRoot?: string;
   timeoutMs?: number;
   executeTerminalCommand?: (
     command: string,
@@ -71,6 +79,7 @@ export interface RunTestOptions {
     onData?: (data: string) => void,
   ) => Promise<{ exitCode: number; output: string }>;
   onData?: (data: string) => void;
+  osSandboxConfig?: OsSandboxConfig;
 }
 
 export class AutoTestRunner {
@@ -259,6 +268,52 @@ export class AutoTestRunner {
     const startTime = Date.now();
     const timeoutMs = options.timeoutMs ?? 60_000;
 
+    let sandboxWarningPrefix = '';
+    if (options.osSandboxConfig?.enabled) {
+      const testEnv = stripSensitiveChildEnv(process.env);
+      delete testEnv.PORT;
+      try {
+        const res = await executeSandboxedCommand({
+          command: options.command,
+          workspaceRoot: options.workspaceRoot,
+          mainWorkspaceRoot: options.mainWorkspaceRoot,
+          cwd: options.workspaceRoot,
+          config: options.osSandboxConfig,
+          env: testEnv,
+          timeoutMs,
+          onData: options.onData,
+        });
+        const durationMs = Date.now() - startTime;
+        if (res.sandboxed) {
+          return {
+            passed: res.exitCode === 0,
+            exitCode: res.exitCode,
+            output: res.output,
+            durationMs,
+            command: options.command,
+          };
+        }
+        if (res.warning) {
+          sandboxWarningPrefix = `[OS Sandbox Warning] ${res.warning}\n`;
+          options.onData?.(sandboxWarningPrefix);
+        }
+      } catch (err: unknown) {
+        const durationMs = Date.now() - startTime;
+        const msg = err instanceof OsSandboxError
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : String(err);
+        return {
+          passed: false,
+          exitCode: 1,
+          output: msg,
+          durationMs,
+          command: options.command,
+        };
+      }
+    }
+
     // Use custom terminal executor if available (e.g. node-pty via server)
     if (options.executeTerminalCommand) {
       try {
@@ -271,7 +326,7 @@ export class AutoTestRunner {
         return {
           passed: res.exitCode === 0,
           exitCode: res.exitCode,
-          output: res.output,
+          output: sandboxWarningPrefix + res.output,
           durationMs,
           command: options.command,
         };
@@ -281,7 +336,7 @@ export class AutoTestRunner {
         return {
           passed: false,
           exitCode: 1,
-          output: `執行測試失敗: ${msg}`,
+          output: sandboxWarningPrefix + `執行測試失敗: ${msg}`,
           durationMs,
           command: options.command,
         };
@@ -290,9 +345,11 @@ export class AutoTestRunner {
 
     // Default: child_process.exec with timeout
     return new Promise<TestExecutionResult>((resolve) => {
-      const testEnv = { ...process.env };
+      const testEnv = stripSensitiveChildEnv(process.env);
       // Strip Harni server PORT to prevent child test frameworks (e.g. Karma, Jest, dev-servers) from colliding with Harni's port 3001
       delete testEnv.PORT;
+      const stdoutDecoder = new StringDecoder('utf8');
+      const stderrDecoder = new StringDecoder('utf8');
 
       const proc = exec(
         options.command,
@@ -308,6 +365,10 @@ export class AutoTestRunner {
           },
         },
         (error, stdout, stderr) => {
+          const tailOut = stdoutDecoder.end();
+          const tailErr = stderrDecoder.end();
+          if (tailOut) options.onData?.(tailOut);
+          if (tailErr) options.onData?.(tailErr);
           const durationMs = Date.now() - startTime;
           const combined = [stdout, stderr].filter(Boolean).join('\n');
           if (error) {
@@ -315,7 +376,7 @@ export class AutoTestRunner {
             resolve({
               passed: false,
               exitCode,
-              output: combined || error.message,
+              output: sandboxWarningPrefix + (combined || error.message),
               durationMs,
               command: options.command,
             });
@@ -323,7 +384,7 @@ export class AutoTestRunner {
             resolve({
               passed: true,
               exitCode: 0,
-              output: combined,
+              output: sandboxWarningPrefix + combined,
               durationMs,
               command: options.command,
             });
@@ -332,10 +393,16 @@ export class AutoTestRunner {
       );
 
       if (options.onData && proc.stdout) {
-        proc.stdout.on('data', (chunk) => options.onData?.(chunk.toString()));
+        proc.stdout.on('data', (chunk: Buffer | string) => {
+          const text = typeof chunk === 'string' ? chunk : stdoutDecoder.write(chunk);
+          if (text) options.onData?.(text);
+        });
       }
       if (options.onData && proc.stderr) {
-        proc.stderr.on('data', (chunk) => options.onData?.(chunk.toString()));
+        proc.stderr.on('data', (chunk: Buffer | string) => {
+          const text = typeof chunk === 'string' ? chunk : stderrDecoder.write(chunk);
+          if (text) options.onData?.(text);
+        });
       }
     });
   }

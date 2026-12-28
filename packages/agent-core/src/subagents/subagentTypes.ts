@@ -5,6 +5,7 @@ import type {
   FileDiagnosticsResult,
   LLMProviderType,
   ModelQuotaResponse,
+  OsSandboxConfig,
   ScopeViolationAuditResult,
   SubagentInstanceInfo,
   SubagentModelTier,
@@ -43,11 +44,14 @@ export interface SpawnSubagentParams {
   openaiOAuth?: boolean;
   openaiAccountId?: string;
   localOnlyMode?: boolean;
+  osSandboxConfig?: Partial<OsSandboxConfig>;
   background?: boolean;
   maxTokensBudget?: number;
   timeoutMs?: number;
   writablePaths?: string[];
   readonlyPaths?: string[];
+  parentFileScopePolicy?: import('@harni/types').FileScopePolicy;
+  callerIsReadOnly?: boolean;
   isolation?: SwarmWorkspaceMode;
   autoMergeWorktree?: boolean;
   alias?: string;

@@ -141,6 +141,7 @@ export class SystemOneDecisionClient implements IDecisionClient {
   private readonly model: string;
   private readonly timeoutMs: number;
   private readonly authMode: DecisionAuthMode;
+  private readonly localOnlyMode: boolean;
   private readonly fetchFn: DecisionFetchFn;
 
   constructor(
@@ -151,6 +152,7 @@ export class SystemOneDecisionClient implements IDecisionClient {
       model?: string;
       timeoutMs?: number;
       authMode?: DecisionAuthMode;
+      localOnlyMode?: boolean;
     },
     fetchFn: DecisionFetchFn = fetch,
   ) {
@@ -168,6 +170,7 @@ export class SystemOneDecisionClient implements IDecisionClient {
       config.timeoutMs > 0
         ? config.timeoutMs
         : DEFAULT_DECISION_TIMEOUT_MS;
+    this.localOnlyMode = Boolean(config.localOnlyMode);
     this.fetchFn = fetchFn;
   }
 
@@ -243,7 +246,10 @@ export class SystemOneDecisionClient implements IDecisionClient {
 
     const startTime = Date.now();
     try {
-      assertSafeDecisionEndpoint(this.endpoint, label);
+      assertSafeDecisionEndpoint(this.endpoint, label, {
+        localOnlyMode: this.localOnlyMode,
+        provider: this.provider,
+      });
       const res = await fetchWithSafeRedirects(
         this.endpoint,
         {
@@ -254,7 +260,11 @@ export class SystemOneDecisionClient implements IDecisionClient {
         },
         {
           fetchFn: this.fetchFn,
-          validateUrl: (targetUrl) => assertSafeDecisionEndpoint(targetUrl, label),
+          validateUrl: (targetUrl) =>
+            assertSafeDecisionEndpoint(targetUrl, label, {
+              localOnlyMode: this.localOnlyMode,
+              provider: this.provider,
+            }),
         },
       );
 

@@ -407,22 +407,40 @@ export class GitCheckpointService {
   public async getStatus(
     workspaceRoot: string,
   ): Promise<{ isDirty: boolean; files: string[]; untracked: string[] }> {
-    const { stdout, exitCode } = await this.runGit(
-      ['status', '--porcelain=v1', '.'],
-      workspaceRoot,
-      10000,
-    );
-    if (exitCode !== 0 || !stdout) {
+    let stdout = '';
+    try {
+      const res = await this.executeGit(
+        ['-c', 'core.quotepath=false', 'status', '--porcelain=v1', '-uall', '.'],
+        {
+          cwd: workspaceRoot,
+          timeout: 10000,
+          windowsHide: true,
+          maxBuffer: 20 * 1024 * 1024,
+        },
+      );
+      stdout = res.stdout;
+    } catch {
       return { isDirty: false, files: [], untracked: [] };
     }
 
-    const lines = stdout.split('\n').filter((l) => l.trim().length > 0);
+    if (!stdout) {
+      return { isDirty: false, files: [], untracked: [] };
+    }
+
+    // Never call .trim() on porcelain stdout before slicing status/path columns;
+    // a leading space on line 1 (e.g. " M hello.txt") would be stripped and corrupt the filename.
+    const lines = stdout.split(/\r?\n/).filter((l) => l.length >= 4);
     const files: string[] = [];
     const untracked: string[] = [];
 
     for (const line of lines) {
       const status = line.slice(0, 2);
-      const filePath = line.slice(3).trim();
+      let rawPath = line.slice(3);
+      if (status.includes('R') && rawPath.includes(' -> ')) {
+        rawPath = rawPath.slice(rawPath.indexOf(' -> ') + 4);
+      }
+      const filePath = this.normalizePosixPath(this.unquoteGitPath(rawPath));
+      if (!filePath) continue;
       if (status.includes('?')) {
         untracked.push(filePath);
       } else {
@@ -656,6 +674,7 @@ export class GitCheckpointService {
     workspaceRoot: string,
     filePath: string,
   ): Promise<FileDiff> {
+    const MAX_DIFF_FILE_BYTES = 5 * 1024 * 1024;
     const { safeAbsPath, posixRelPath } = this.resolveSafePosixRelPath(workspaceRoot, filePath);
 
     let originalContent = '';
@@ -665,11 +684,17 @@ export class GitCheckpointService {
         cwd: workspaceRoot,
         timeout: 15000,
         windowsHide: true,
-        maxBuffer: 20 * 1024 * 1024,
+        maxBuffer: MAX_DIFF_FILE_BYTES,
       });
+      if (showRes.stdout.includes('\0')) {
+        throw new Error(`Cannot diff binary file '${posixRelPath}'.`);
+      }
       originalContent = showRes.stdout;
       originalExists = true;
-    } catch {
+    } catch (err: unknown) {
+      if (err instanceof Error && err.message.startsWith('Cannot diff binary file')) {
+        throw err;
+      }
       originalContent = '';
       originalExists = false;
     }
@@ -677,7 +702,23 @@ export class GitCheckpointService {
     let modifiedContent = '';
     let diskExists = false;
     try {
-      modifiedContent = await fs.readFile(safeAbsPath, 'utf-8');
+      const stat = await fs.stat(safeAbsPath);
+      if (!stat.isFile()) {
+        throw new Error(`Cannot diff non-regular file '${posixRelPath}'.`);
+      }
+      if (stat.size > MAX_DIFF_FILE_BYTES) {
+        throw new Error(
+          `File '${posixRelPath}' exceeds max diff size limit (${MAX_DIFF_FILE_BYTES} bytes).`,
+        );
+      }
+      const buf = await fs.readFile(safeAbsPath);
+      const checkLen = Math.min(buf.length, 8192);
+      for (let i = 0; i < checkLen; i += 1) {
+        if (buf[i] === 0) {
+          throw new Error(`Cannot diff binary file '${posixRelPath}'.`);
+        }
+      }
+      modifiedContent = buf.toString('utf-8');
       diskExists = true;
     } catch (err: unknown) {
       const code = (err as NodeJS.ErrnoException).code;
@@ -977,11 +1018,11 @@ export class GitCheckpointService {
 
       for (const untrackedFile of currentStatus.untracked) {
         if (!untrackedBeforeSet.has(untrackedFile)) {
-          const absPath = path.join(workspaceRoot, untrackedFile);
           try {
+            const absPath = resolveSafePath(untrackedFile, workspaceRoot);
             await fs.rm(absPath, { recursive: true, force: true });
           } catch {
-            // ignore cleanup error
+            // ignore cleanup error or unsafe path
           }
         }
       }
@@ -1640,16 +1681,29 @@ export class GitCheckpointService {
         Array.from(this.activeWorktrees.values()).map((w) => w.branch),
       );
 
+      const SAFE_WORKTREE_SEGMENT_RE = /^[A-Za-z0-9._-]+$/;
+      const worktreesBase = path.resolve(workspaceRoot, '.harni-worktrees');
+
       for (const branch of branches) {
         // If not in activeWorktrees, it is considered stale / orphaned!
         if (!activeBranchSet.has(branch)) {
-          const sessionId = branch.replace(/^harni\/task-/, '');
-          const worktreeDir = path.join(workspaceRoot, '.harni-worktrees', sessionId);
-          try {
-            await this.runGit(['worktree', 'remove', '--force', worktreeDir], workspaceRoot, 10000);
-            await fs.rm(worktreeDir, { recursive: true, force: true });
-          } catch {
-            // ignore
+          const sessionId = branch.replace(/^harni\/task-/, '').trim();
+          const isSafeSegment =
+            sessionId.length > 0 &&
+            sessionId !== '.' &&
+            sessionId !== '..' &&
+            SAFE_WORKTREE_SEGMENT_RE.test(sessionId);
+
+          if (isSafeSegment) {
+            try {
+              const worktreeDir = resolveSafePath(sessionId, worktreesBase);
+              if (path.resolve(worktreeDir) !== worktreesBase) {
+                await this.runGit(['worktree', 'remove', '--force', worktreeDir], workspaceRoot, 10000);
+                await fs.rm(worktreeDir, { recursive: true, force: true });
+              }
+            } catch {
+              // ignore
+            }
           }
 
           const delRes = await this.runGit(['branch', '-D', branch], workspaceRoot);

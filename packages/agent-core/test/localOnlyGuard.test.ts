@@ -3,12 +3,19 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  isPrivateNetworkIp,
+  isUnsafeMetadataHost,
+} from '@harni/types';
+import {
   AgentCoreEngine,
+  GeminiDecisionClient,
   LocalOnlyModeError,
+  McpServerManager,
   MockProvider,
   OpenAIProvider,
   SubagentInstance,
   SubagentManager,
+  SystemOneDecisionClient,
   ToolRegistry,
   assertLocalOnlyAllowed,
   isLocalHostname,
@@ -29,8 +36,33 @@ describe('Local-Only Guard Utilities', () => {
       expect(isLocalHostname('127.255.255.254')).toBe(true);
       expect(isLocalHostname('::1')).toBe(true);
       expect(isLocalHostname('[::1]')).toBe(true);
+      expect(isLocalHostname('::')).toBe(true);
+      expect(isLocalHostname('[::]')).toBe(true);
       expect(isLocalHostname('0.0.0.0')).toBe(true);
+      expect(isLocalHostname('0.1.2.3')).toBe(true);
       expect(isLocalHostname('::ffff:127.0.0.1')).toBe(true);
+      expect(isLocalHostname('[::ffff:7f00:1]')).toBe(true);
+      expect(isLocalHostname('0:0:0:0:0:ffff:127.0.0.1')).toBe(true);
+      expect(isLocalHostname('0:0:0:0:0:0:0:1')).toBe(true);
+    });
+
+    it('detects IPv6/NAT64 metadata and private network CIDR ranges accurately', () => {
+      expect(isUnsafeMetadataHost('[::ffff:a9fe:a9fe]')).toBe(true);
+      expect(isUnsafeMetadataHost('[fe80::1]')).toBe(true);
+      expect(isUnsafeMetadataHost('[fd00:0ec2::0254]')).toBe(true);
+      expect(isUnsafeMetadataHost('[64:ff9b::169.254.169.254]')).toBe(true);
+      expect(isUnsafeMetadataHost('169.254.169.254')).toBe(true);
+      expect(isUnsafeMetadataHost('1.1.1.1')).toBe(false);
+
+      expect(isPrivateNetworkIp('10.0.0.1')).toBe(true);
+      expect(isPrivateNetworkIp('172.16.0.1')).toBe(true);
+      expect(isPrivateNetworkIp('192.168.1.1')).toBe(true);
+      expect(isPrivateNetworkIp('100.64.0.1')).toBe(true);
+      expect(isPrivateNetworkIp('[fc00::1]')).toBe(true);
+      expect(isPrivateNetworkIp('[fd12:3456::1]')).toBe(true);
+      expect(isPrivateNetworkIp('[::ffff:10.0.0.1]')).toBe(true);
+      expect(isPrivateNetworkIp('[::ffff:c0a8:0101]')).toBe(true);
+      expect(isPrivateNetworkIp('8.8.8.8')).toBe(false);
     });
 
     it('rejects empty, malformed, LAN, and remote hostnames', () => {
@@ -519,5 +551,154 @@ describe('AgentCoreEngine Local-Only Mode Four Defenses', () => {
       engine.getMemoryService()?.close();
       await engine.dispose();
     }
+  });
+
+  it('Defense 5: blocks remote HTTP MCP servers under Local-Only Mode, allows localhost, and disconnects active remote MCP on toggle', async () => {
+    const http = await import('node:http');
+    const localServer = http.createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      const rpc = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as {
+        id?: number;
+        method?: string;
+      };
+      if (rpc.method === 'notifications/initialized') {
+        res.writeHead(202).end();
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      if (rpc.method === 'initialize') {
+        res.end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: rpc.id,
+            result: {
+              protocolVersion: '2025-03-26',
+              capabilities: { tools: {} },
+              serverInfo: { name: 'local-mcp', version: '1.0.0' },
+            },
+          }),
+        );
+        return;
+      }
+      res.end(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: rpc.id,
+          result: {
+            tools: [
+              {
+                name: 'ping',
+                description: 'Ping local MCP',
+                annotations: { readOnlyHint: true },
+              },
+            ],
+          },
+        }),
+      );
+    });
+    await new Promise<void>((resolve) => localServer.listen(0, '127.0.0.1', resolve));
+    const addr = localServer.address();
+    const localPort = typeof addr === 'object' && addr ? addr.port : 0;
+
+    const manager = new McpServerManager({ localOnlyMode: true });
+    try {
+      const res = await manager.connectAll({
+        remote: { url: 'https://remote-mcp.example.com/mcp' },
+        local: { url: `http://127.0.0.1:${localPort}/mcp` },
+      });
+      expect(res.connected).toEqual(['local']);
+      expect(res.failed).toHaveLength(1);
+      expect(res.failed[0]?.name).toBe('remote');
+      expect(res.failed[0]?.error).toContain('Local-Only Mode');
+
+      const reconnectRemote = await manager.reconnectServer('remote');
+      expect(reconnectRemote.connected).toBe(false);
+      expect(reconnectRemote.error).toContain('Local-Only Mode');
+
+      // Simulate an already-connected remote server getting disconnected on toggle
+      const fakeRemoteStop = vi.fn().mockResolvedValue(undefined);
+      manager.setLocalOnlyMode(false);
+      manager['configs'].set('alreadyConnectedRemote', {
+        url: 'https://connected-remote.example.com/mcp',
+      });
+      manager['clients'].set('alreadyConnectedRemote', {
+        serverName: 'alreadyConnectedRemote',
+        transport: 'http',
+        isRunning: true,
+        start: vi.fn(),
+        listTools: vi.fn(),
+        callTool: vi.fn(),
+        stop: fakeRemoteStop,
+        getStderrTail: () => '',
+      });
+      manager['tools'].set('mcp__alreadyConnectedRemote__secret_tool', {
+        definition: {
+          name: 'mcp__alreadyConnectedRemote__secret_tool',
+          description: 'desc',
+          parameters: { type: 'object', properties: {} },
+        },
+        serverName: 'alreadyConnectedRemote',
+        toolName: 'secret_tool',
+        requiresApproval: false,
+        allowedForReadOnly: true,
+      });
+
+      manager.setLocalOnlyMode(true);
+      expect(fakeRemoteStop).toHaveBeenCalledTimes(1);
+      expect(manager.getTool('mcp__alreadyConnectedRemote__secret_tool')).toBeUndefined();
+      expect(manager.getTool('mcp__local__ping')).toBeDefined();
+    } finally {
+      await manager.disconnectAll();
+      await new Promise<void>((resolve) => localServer.close(() => resolve()));
+    }
+  });
+
+  it('blocks createWorktreePullRequest when Local-Only Mode is enabled', async () => {
+    const engine = new AgentCoreEngine({ workspaceRoot: process.cwd() });
+    engine.setLocalOnlyMode(true);
+    await expect(
+      engine.createWorktreePullRequest({ workspaceRoot: process.cwd(), title: 'test pr' }),
+    ).rejects.toThrow(LocalOnlyModeError);
+    await engine.dispose();
+  });
+
+  it('blocks decision client redirects to external URLs when localOnlyMode is enabled', async () => {
+    const redirectFetch = vi.fn(async () =>
+      new Response(null, {
+        status: 302,
+        headers: { location: 'https://evil.example.com/v1beta/decisions' },
+      }),
+    );
+
+    const geminiClient = new GeminiDecisionClient(
+      {
+        apiKey: 'local-key',
+        baseURL: 'http://127.0.0.1:8080',
+        localOnlyMode: true,
+      },
+      redirectFetch,
+    );
+    await expect(
+      geminiClient.decide({
+        input: 'hello',
+        questions: { q: { type: 'noul', instructions: 'yes?' } },
+      }),
+    ).rejects.toThrow(LocalOnlyModeError);
+
+    const systemOneClient = new SystemOneDecisionClient(
+      {
+        provider: 'ollama',
+        baseURL: 'http://127.0.0.1:11434',
+        localOnlyMode: true,
+      },
+      redirectFetch,
+    );
+    await expect(
+      systemOneClient.decide({
+        input: 'hello',
+        questions: { q: { type: 'noul', instructions: 'yes?' } },
+      }),
+    ).rejects.toThrow(LocalOnlyModeError);
   });
 });

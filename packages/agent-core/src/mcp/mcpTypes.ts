@@ -71,6 +71,8 @@ export interface McpServerConfig {
   headers?: Record<string, string>;
   /** Optional OAuth configuration for remote HTTP MCP servers */
   oauth?: McpOAuthConfig;
+  /** Explicit list of tool names that are allowed for read-only subagents/modes even without `readOnlyHint` */
+  readOnlyAllowTools?: string[];
   /** Explicit list of tool names that are denied for read-only subagents */
   readOnlyDenyTools?: string[];
 }

@@ -150,6 +150,177 @@ export function resolveSafePath(filePath: string, workspaceRoot: string): string
   return resolved;
 }
 
+export interface ResolvedRealTargetInfo {
+  realRoot: string;
+  realTarget: string | null;
+  isOutsideWorkspace: boolean;
+  relativePosix: string;
+  symlinkLoop?: boolean;
+}
+
+function toPosixRelativePath(rel: string): string {
+  let posix = rel.replace(/\\/g, '/');
+  while (posix.startsWith('./')) {
+    posix = posix.slice(2);
+  }
+  return posix === '.' ? '' : posix;
+}
+
+function resolveRealPathRecursiveSync(
+  candidatePath: string,
+  visited: Set<string>,
+  depth: number,
+): { realPath: string | null; symlinkLoop?: boolean } {
+  if (depth > MAX_SYMLINK_DEPTH) {
+    return { realPath: null, symlinkLoop: true };
+  }
+
+  let cursor = path.resolve(candidatePath);
+  const suffixParts: string[] = [];
+
+  while (true) {
+    let lstat: fs.Stats;
+    try {
+      lstat = fs.lstatSync(cursor);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT') {
+        const parent = path.dirname(cursor);
+        if (parent === cursor) {
+          return { realPath: path.resolve(candidatePath) };
+        }
+        suffixParts.push(path.basename(cursor));
+        cursor = parent;
+        continue;
+      }
+      if (code === 'ELOOP') {
+        return { realPath: null, symlinkLoop: true };
+      }
+      return { realPath: null };
+    }
+
+    if (lstat.isSymbolicLink()) {
+      if (visited.has(cursor)) {
+        return { realPath: null, symlinkLoop: true };
+      }
+      visited.add(cursor);
+
+      try {
+        const realTarget = fs.realpathSync(cursor);
+        return {
+          realPath:
+            suffixParts.length > 0
+              ? path.resolve(realTarget, ...suffixParts.reverse())
+              : realTarget,
+        };
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code === 'ELOOP') {
+          return { realPath: null, symlinkLoop: true };
+        }
+        if (code !== 'ENOENT') {
+          return { realPath: null };
+        }
+        try {
+          const rawLinkTarget = fs.readlinkSync(cursor);
+          const parentDir = path.dirname(cursor);
+          const realParent = fs.existsSync(parentDir)
+            ? fs.realpathSync(parentDir)
+            : parentDir;
+          const nextBase = path.resolve(realParent, rawLinkTarget);
+          const resolvedLinkTarget =
+            suffixParts.length > 0
+              ? path.resolve(nextBase, ...suffixParts.reverse())
+              : nextBase;
+          return resolveRealPathRecursiveSync(
+            resolvedLinkTarget,
+            visited,
+            depth + 1,
+          );
+        } catch {
+          return { realPath: null };
+        }
+      }
+    }
+
+    try {
+      const realCursor = fs.realpathSync(cursor);
+      return {
+        realPath:
+          suffixParts.length > 0
+            ? path.resolve(realCursor, ...suffixParts.reverse())
+            : realCursor,
+      };
+    } catch {
+      return { realPath: null };
+    }
+  }
+}
+
+/**
+ * Synchronously resolves a target path relative to `workspaceRoot`, following
+ * ancestor symlinks and dangling symlinks (up to MAX_SYMLINK_DEPTH).
+ * Returns `null` when `workspaceRoot` does not exist on disk.
+ */
+export function resolveRealTargetPathSync(
+  targetPath: string,
+  workspaceRoot: string,
+): ResolvedRealTargetInfo | null {
+  const trimmed = targetPath.trim();
+  if (!trimmed || !workspaceRoot || !workspaceRoot.trim()) {
+    return null;
+  }
+
+  const resolvedRoot = path.resolve(workspaceRoot);
+  if (!fs.existsSync(resolvedRoot)) {
+    return null;
+  }
+
+  let realRoot: string;
+  try {
+    realRoot = fs.realpathSync(resolvedRoot);
+  } catch {
+    return null;
+  }
+
+  const slashNormalized = trimmed.replace(/\\/g, '/');
+  const resolvedTarget = path.isAbsolute(slashNormalized)
+    ? path.resolve(slashNormalized)
+    : path.resolve(resolvedRoot, slashNormalized);
+
+  const resolved = resolveRealPathRecursiveSync(
+    resolvedTarget,
+    new Set<string>(),
+    0,
+  );
+  if (!resolved.realPath) {
+    return {
+      realRoot,
+      realTarget: null,
+      isOutsideWorkspace: true,
+      relativePosix: slashNormalized,
+      ...(resolved.symlinkLoop ? { symlinkLoop: true } : {}),
+    };
+  }
+
+  const rel = path.relative(realRoot, resolved.realPath);
+  if (isRelativeOutside(rel)) {
+    return {
+      realRoot,
+      realTarget: resolved.realPath,
+      isOutsideWorkspace: true,
+      relativePosix: rel.replace(/\\/g, '/'),
+    };
+  }
+
+  return {
+    realRoot,
+    realTarget: resolved.realPath,
+    isOutsideWorkspace: false,
+    relativePosix: toPosixRelativePath(rel),
+  };
+}
+
 /**
  * Returns true if `candidatePath` safely resolves within `rootPath`.
  */

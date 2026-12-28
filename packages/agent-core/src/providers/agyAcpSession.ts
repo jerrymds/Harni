@@ -2,7 +2,14 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import type { AcpMcpServerSpec } from './harniAcpMcpBridge.js';
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
 
 export interface AcpClientInfo {
   name: string;
@@ -113,7 +120,7 @@ export interface AgyAcpSessionOptions {
 }
 
 type QueueItem =
-  | { kind: 'rpc'; msg: Record<string, any> }
+  | { kind: 'rpc'; msg: Record<string, unknown> }
   | { kind: 'noise'; line: string }
   | { kind: 'stderr'; line: string }
   | { kind: 'eof'; code: number | null; error?: Error };
@@ -613,9 +620,10 @@ export class AgyAcpSession {
       );
 
       this.acpSessionId =
-        typeof newSessionResult?.sessionId === 'string' ? newSessionResult.sessionId : null;
-      this.availableModels = Array.isArray(newSessionResult?.models?.availableModels)
-        ? newSessionResult.models.availableModels
+        typeof newSessionResult.sessionId === 'string' ? newSessionResult.sessionId : null;
+      const modelsObj = asRecord(newSessionResult.models);
+      this.availableModels = Array.isArray(modelsObj.availableModels)
+        ? modelsObj.availableModels
         : [];
 
       if (!this.acpSessionId) {
@@ -726,10 +734,13 @@ export class AgyAcpSession {
       const inProgressToolNames = new Map<string, string>();
 
       const handleUpdateNotification = (
-        msg: Record<string, any>,
+        msg: Record<string, unknown>,
       ): AgyAcpTurnEvent[] => {
-        const params = (msg.params || {}) as Record<string, any>;
-        const update = (params.update || params) as Record<string, any>;
+        const params = asRecord(msg.params);
+        const update =
+          params.update && typeof params.update === 'object' && !Array.isArray(params.update)
+            ? asRecord(params.update)
+            : params;
         const updateKind = String(update.sessionUpdate || update.kind || '');
 
         if (updateKind === 'agent_message_chunk') {
@@ -882,14 +893,11 @@ export class AgyAcpSession {
         // Server-to-client RPC request
         if (msg.id !== undefined && typeof msg.method === 'string') {
           if (msg.method === 'session/request_permission') {
-            const params = (msg.params || {}) as Record<string, any>;
+            const params = asRecord(msg.params);
             const rawOptions = Array.isArray(params.options)
               ? (params.options as AgyAcpPermissionOption[])
               : [];
-            const toolCall = (params.toolCall || params.tool_call || params.tool || {}) as Record<
-              string,
-              any
-            >;
+            const toolCall = asRecord(params.toolCall || params.tool_call || params.tool);
             const toolCallId = String(
               toolCall.toolCallId || toolCall.id || params.toolCallId || msg.id,
             );
@@ -978,9 +986,10 @@ export class AgyAcpSession {
         // Final response to session/prompt
         if (msg.id === promptReqId) {
           if (msg.error) {
+            const errObj = asRecord(msg.error);
             const errMsg =
-              typeof msg.error.message === 'string'
-                ? msg.error.message
+              typeof errObj.message === 'string'
+                ? errObj.message
                 : JSON.stringify(msg.error);
             throw formatAcpError(`Antigravity ACP Error: ${errMsg}`, this.stderrTail);
           }
@@ -998,7 +1007,12 @@ export class AgyAcpSession {
             }
           }
 
-          const usage = normalizeUsage(msg.result?.usage);
+          const resultObj = asRecord(msg.result);
+          const usage = normalizeUsage(
+            resultObj.usage && typeof resultObj.usage === 'object' && !Array.isArray(resultObj.usage)
+              ? (resultObj.usage as Record<string, unknown>)
+              : undefined,
+          );
           if (usage) {
             yield { type: 'usage', usage };
           }
@@ -1008,7 +1022,7 @@ export class AgyAcpSession {
           yield {
             type: 'result',
             text: accumulatedText,
-            stopReason: String(msg.result?.stopReason || 'end_turn'),
+            stopReason: String(resultObj.stopReason || 'end_turn'),
             incompleteTools: Array.from(inProgressTools.values()),
           };
           return;
@@ -1141,6 +1155,12 @@ export class AgyAcpSession {
     let stdoutBuffer = '';
     let stderrBuffer = '';
     let eofEmitted = false;
+    const stdoutDecoder = new StringDecoder('utf8');
+    const stderrDecoder = new StringDecoder('utf8');
+
+    proc.stdin?.on('error', () => {
+      // Ignore async EPIPE when child exits before stdin flush
+    });
 
     const emitEof = (code: number | null, error?: Error) => {
       this.exited = true;
@@ -1155,7 +1175,7 @@ export class AgyAcpSession {
       try {
         const parsed = JSON.parse(trimmed);
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          this.queue.push({ kind: 'rpc', msg: parsed as Record<string, any> });
+          this.queue.push({ kind: 'rpc', msg: parsed as Record<string, unknown> });
           return;
         }
       } catch {
@@ -1175,7 +1195,7 @@ export class AgyAcpSession {
     };
 
     proc.stdout?.on('data', (chunk: Buffer | string) => {
-      stdoutBuffer += chunk.toString();
+      stdoutBuffer += typeof chunk === 'string' ? chunk : stdoutDecoder.write(chunk);
       const lines = stdoutBuffer.split(/\r?\n/);
       stdoutBuffer = lines.pop() ?? '';
       for (const line of lines) {
@@ -1184,14 +1204,18 @@ export class AgyAcpSession {
     });
 
     proc.stdout?.on('end', () => {
-      if (stdoutBuffer.trim()) {
-        pushStdoutLine(stdoutBuffer);
+      stdoutBuffer += stdoutDecoder.end();
+      if (stdoutBuffer) {
+        const lines = stdoutBuffer.split(/\r?\n/);
         stdoutBuffer = '';
+        for (const line of lines) {
+          if (line.trim()) pushStdoutLine(line);
+        }
       }
     });
 
     proc.stderr?.on('data', (chunk: Buffer | string) => {
-      stderrBuffer += chunk.toString();
+      stderrBuffer += typeof chunk === 'string' ? chunk : stderrDecoder.write(chunk);
       const lines = stderrBuffer.split(/\r?\n/);
       stderrBuffer = lines.pop() ?? '';
       for (const line of lines) {
@@ -1200,9 +1224,13 @@ export class AgyAcpSession {
     });
 
     proc.stderr?.on('end', () => {
-      if (stderrBuffer.trim()) {
-        pushStderrLine(stderrBuffer);
+      stderrBuffer += stderrDecoder.end();
+      if (stderrBuffer) {
+        const lines = stderrBuffer.split(/\r?\n/);
         stderrBuffer = '';
+        for (const line of lines) {
+          if (line.trim()) pushStderrLine(line);
+        }
       }
     });
 
@@ -1231,7 +1259,7 @@ export class AgyAcpSession {
     params: Record<string, unknown>,
     timeoutMs: number,
     signal?: AbortSignal,
-  ): Promise<Record<string, any>> {
+  ): Promise<Record<string, unknown>> {
     const id = this.nextRpcId++;
     this.writeRpc({
       jsonrpc: '2.0',
@@ -1277,11 +1305,12 @@ export class AgyAcpSession {
       const msg = item.msg;
       if (msg.id === id) {
         if (msg.error) {
+          const errObj = asRecord(msg.error);
           const errMsg =
-            typeof msg.error.message === 'string' ? msg.error.message : JSON.stringify(msg.error);
+            typeof errObj.message === 'string' ? errObj.message : JSON.stringify(msg.error);
           throw formatAcpError(`Antigravity ACP '${method}' failed: ${errMsg}`, this.stderrTail);
         }
-        return (msg.result || {}) as Record<string, any>;
+        return asRecord(msg.result);
       }
     }
   }

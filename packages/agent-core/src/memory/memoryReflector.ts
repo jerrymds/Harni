@@ -9,6 +9,7 @@ import type {
   MemorySource,
 } from '@harni/types';
 import { ExperienceManager } from '../harness/experienceManager.js';
+import { redactSecrets } from '../utils/secretGuard.js';
 import type { MemoryService } from './memoryService.js';
 
 export type ReflectionLlmCaller = (prompt: string, systemPrompt: string) => Promise<string>;
@@ -732,46 +733,62 @@ export class MemoryReflector {
   }
 
   private buildExtractPrompt(input: ReflectionInput): string {
+    const safe = (text: string, maxLen: number): string =>
+      redactSecrets(text).text.slice(0, maxLen);
+
     const parts: string[] = [
-      `Task Description:\n${input.taskDescription.slice(0, 1500)}`,
+      `Task Description:\n${safe(input.taskDescription, 1500)}`,
     ];
 
     if (input.modifiedFiles.length > 0) {
       parts.push(`Modified Files:\n${input.modifiedFiles.slice(0, 30).join('\n')}`);
     }
     if (input.gitDiffStat?.trim()) {
-      parts.push(`Git Diff Stat:\n${input.gitDiffStat.slice(0, 1500)}`);
+      parts.push(`Git Diff Stat:\n${safe(input.gitDiffStat, 1500)}`);
     }
     if (input.gitDiffExcerpt?.trim()) {
-      parts.push(`Git Diff Excerpt:\n${input.gitDiffExcerpt.slice(0, 4000)}`);
+      parts.push(`Git Diff Excerpt:\n${safe(input.gitDiffExcerpt, 4000)}`);
     }
     if (input.successfulActions.length > 0) {
-      parts.push(`Successful Actions:\n${input.successfulActions.slice(0, 15).join('\n')}`);
+      parts.push(
+        `Successful Actions:\n${input.successfulActions
+          .slice(0, 15)
+          .map((a) => redactSecrets(a).text)
+          .join('\n')}`,
+      );
     }
     if (input.encounteredErrors.length > 0) {
-      parts.push(`Encountered Errors:\n${input.encounteredErrors.slice(0, 10).join('\n')}`);
+      parts.push(
+        `Encountered Errors:\n${input.encounteredErrors
+          .slice(0, 10)
+          .map((e) => redactSecrets(e).text)
+          .join('\n')}`,
+      );
     }
     if ((input.autoTestRetries ?? 0) > 0) {
       parts.push(`Auto-Test Retries: ${input.autoTestRetries}`);
     }
     if (input.approvalRejections.length > 0) {
       const lines = input.approvalRejections.map(
-        (r) => `- Tool: ${r.toolName} (${r.argumentsSummary}) -> Feedback: ${r.feedback}`,
+        (r) =>
+          `- Tool: ${r.toolName} (${redactSecrets(r.argumentsSummary).text}) -> Feedback: ${redactSecrets(r.feedback).text}`,
       );
       parts.push(`User Approval Rejections:\n${lines.join('\n')}`);
     }
     if (input.questionDecisions.length > 0) {
       const lines = input.questionDecisions.map((q) => {
-        const ans = [...q.answers, ...(q.customInput ? [q.customInput] : [])].join('; ');
-        return `- Q: ${q.question} -> A: ${ans}`;
+        const ans = [...q.answers, ...(q.customInput ? [q.customInput] : [])]
+          .map((item) => redactSecrets(item).text)
+          .join('; ');
+        return `- Q: ${redactSecrets(q.question).text} -> A: ${ans}`;
       });
       parts.push(`User Question Decisions:\n${lines.join('\n')}`);
     }
     if (input.conversationExcerpt?.trim()) {
-      parts.push(`Conversation Excerpt:\n${input.conversationExcerpt.slice(0, 3000)}`);
+      parts.push(`Conversation Excerpt:\n${safe(input.conversationExcerpt, 3000)}`);
     }
 
-    return parts.join('\n\n');
+    return redactSecrets(parts.join('\n\n')).text;
   }
 
   private buildComparePrompt(

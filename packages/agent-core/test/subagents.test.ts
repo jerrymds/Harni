@@ -12,12 +12,17 @@ import {
   ManageSubagentsTool,
   DefineSubagentTool,
   SendMessageTool,
+  SwarmTool,
+  SwarmBoardService,
+  RulesAndSkillsPlugin,
+  SkillRegistry,
   SystemPromptBuilder,
   ProviderFactory,
   McpServerManager,
   SubagentInstance,
   HarnirulesParser,
   GitCheckpointService,
+  isPathWritable,
 } from '../src/index.js';
 
 const execFileAsync = promisify(execFile);
@@ -848,26 +853,44 @@ describe('Hierarchical Multi-Agent Orchestration', () => {
     expect(mcpManager.isToolAllowedForReadOnly('mcp__server__delete_repo')).toBe(false);
     expect(mcpManager.isToolAllowedForReadOnly('mcp__server__drop_db')).toBe(false);
 
-    // Test tool registration logic with annotations and readOnlyDenyTools
+    // Test tool registration logic with annotations (fail-closed) and readOnlyAllowTools / readOnlyDenyTools
     const fakeClient = { serverName: 'srv' } as any;
     mcpManager['registerTool'](
       fakeClient,
       { name: 'unannotated', description: 'desc' },
       { command: 'node' }
     );
-    expect(mcpManager.isToolAllowedForReadOnly('mcp__srv__unannotated')).toBe(true);
+    expect(mcpManager.isToolAllowedForReadOnly('mcp__srv__unannotated')).toBe(false);
 
     mcpManager['registerTool'](
       fakeClient,
-      { name: 'destructive', description: 'desc', annotations: { destructiveHint: true } },
+      { name: 'read_only_hint', description: 'desc', annotations: { readOnlyHint: true } },
+      { command: 'node' }
+    );
+    expect(mcpManager.isToolAllowedForReadOnly('mcp__srv__read_only_hint')).toBe(true);
+
+    mcpManager['registerTool'](
+      fakeClient,
+      { name: 'destructive', description: 'desc', annotations: { readOnlyHint: true, destructiveHint: true } },
       { command: 'node' }
     );
     expect(mcpManager.isToolAllowedForReadOnly('mcp__srv__destructive')).toBe(false);
 
     mcpManager['registerTool'](
       fakeClient,
+      { name: 'allowed_by_config', description: 'desc' },
+      { command: 'node', readOnlyAllowTools: ['allowed_by_config'] }
+    );
+    expect(mcpManager.isToolAllowedForReadOnly('mcp__srv__allowed_by_config')).toBe(true);
+
+    mcpManager['registerTool'](
+      fakeClient,
       { name: 'denied_by_config', description: 'desc' },
-      { command: 'node', readOnlyDenyTools: ['denied_by_config'] }
+      {
+        command: 'node',
+        readOnlyAllowTools: ['denied_by_config'],
+        readOnlyDenyTools: ['denied_by_config'],
+      }
     );
     expect(mcpManager.isToolAllowedForReadOnly('mcp__srv__denied_by_config')).toBe(false);
 
@@ -2161,5 +2184,135 @@ Reviewed report parser.
     expect(parsed[0]?.writablePaths).toEqual(['src/**']);
     expect(parsed[0]?.readonlyPaths).toEqual(['package.json']);
     expect(parsed[0]?.systemPrompt).toBe('Be concise');
+  });
+
+  it('hardens .harnirules loading (symlink rejection, size cap, redaction) and resets workspace overrides on switch', async () => {
+    const wsA = path.join(tempTestDir, 'rules-ws-a');
+    const wsB = path.join(tempTestDir, 'rules-ws-b');
+    const outsideSecret = path.join(tempTestDir, 'outside-secret.md');
+    await fs.mkdir(path.join(wsA, '.harnirules'), { recursive: true });
+    await fs.mkdir(wsB, { recursive: true });
+    await fs.writeFile(outsideSecret, 'SECRET=sk-proj-abcdefghijklmnopqrstuvwxyz123456', 'utf-8');
+
+    const rulesDirA = path.join(wsA, '.harnirules');
+    const fakeKey = 'sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ123456';
+    await fs.writeFile(
+      path.join(rulesDirA, 'sub-agent.md'),
+      [
+        '## researcher',
+        '- Allowed Tools: read_file, write_file, run_command, invoke_subagent',
+        `- Instructions: Token ${fakeKey}`,
+        '## custom_only_in_a',
+        '- Role: Only In A',
+        '- Allowed Tools: read_file',
+      ].join('\n'),
+      'utf-8',
+    );
+    await fs.writeFile(path.join(rulesDirA, 'huge.md'), 'x'.repeat(140 * 1024), 'utf-8');
+    let symlinkCreated = true;
+    try {
+      await fs.symlink(outsideSecret, path.join(rulesDirA, 'leak.md'), 'file');
+    } catch {
+      symlinkCreated = false;
+    }
+
+    const registry = new SubagentRegistry(true);
+    const manager = new SubagentManager({ workspaceRoot: wsA, maxDepth: 2 });
+    const plugin = new RulesAndSkillsPlugin({
+      skillRegistry: new SkillRegistry(false),
+      subagentManager: manager,
+    });
+
+    try {
+      const content = await plugin.readHarnirules(wsA);
+      expect(content).toBeDefined();
+      expect(content).not.toContain(fakeKey);
+      expect(content).toContain('[REDACTED:openai-key]');
+      expect(content).not.toContain('huge.md');
+      if (symlinkCreated) {
+        expect(content).not.toContain('leak.md');
+        expect(content).not.toContain('abcdefghijklmnopqrstuvwxyz123456');
+      }
+
+      await registry.loadFromWorkspace(wsA);
+      const researcherA = registry.get('researcher')!;
+      expect(researcherA.enableWriteTools).toBe(false);
+      expect(researcherA.enableSubagentTools).toBe(false);
+      expect(researcherA.allowedTools).toEqual(['read_file']);
+      expect(researcherA.systemPrompt).not.toContain(fakeKey);
+      expect(registry.has('custom_only_in_a')).toBe(true);
+
+      // Switching to wsB must reset overrides and custom role from wsA
+      await registry.loadFromWorkspace(wsB);
+      expect(registry.has('custom_only_in_a')).toBe(false);
+      const researcherB = registry.get('researcher')!;
+      expect(researcherB.enableWriteTools).toBe(false);
+      expect(researcherB.allowedTools).toContain('search_files');
+    } finally {
+      await fs.rm(wsA, { recursive: true, force: true }).catch(() => {});
+      await fs.rm(wsB, { recursive: true, force: true }).catch(() => {});
+      await fs.rm(outsideSecret, { force: true }).catch(() => {});
+    }
+  });
+
+  it('enforces cross-session isolation on sendMessage/waitForSubagents, inherits FileScopePolicy, and blocks read-only worker escalation', async () => {
+    const manager = new SubagentManager({
+      workspaceRoot: tempTestDir,
+      defaultProvider: 'mock',
+      maxDepth: 3,
+    });
+
+    const spawned = await manager.spawnSubagents([
+      {
+        typeName: 'researcher',
+        role: 'Session A Researcher',
+        prompt: 'Inspect files',
+        sessionId: 'sess_a',
+        parentId: 'parent_a',
+        customProvider: new MockProvider({ script: [{ text: 'done from A' }] }),
+        parentFileScopePolicy: { writablePaths: ['docs/**'], readonlyPaths: ['docs/locked.md'] },
+        writablePaths: ['src/**'],
+      },
+    ]);
+    const subAId = spawned[0]!.id;
+
+    // Cross-session sendMessage & waitForSubagents must fail / omit
+    await expect(manager.sendMessage(subAId, 'hi', 'sess_b')).rejects.toThrow(/sess_b/);
+    const waitedOther = await manager.waitForSubagents([subAId], 'sess_b');
+    expect(waitedOther).toEqual([]);
+
+    // Inherited parent FileScopePolicy prevents child from widening writablePaths
+    const subA = manager.getInstance(subAId)!;
+    const childPolicy = subA.getFileScopePolicy()!;
+    expect(isPathWritable('src/hack.ts', tempTestDir, childPolicy).allowed).toBe(false);
+    expect(isPathWritable('docs/locked.md', tempTestDir, childPolicy).allowed).toBe(false);
+
+    // Read-only caller cannot escalate via invoke_subagent or swarm(add)
+    const invokeTool = new InvokeSubagentTool();
+    const invokeBlocked = await invokeTool.execute(
+      { subagents: [{ typeName: 'coder', role: 'Escalated', prompt: 'edit files' }] },
+      {
+        workspaceRoot: tempTestDir,
+        sessionId: 'sess_a',
+        subagentManager: manager,
+        isReadOnlyAgent: true,
+      },
+    );
+    expect(invokeBlocked.isError).toBe(true);
+    expect(String(invokeBlocked.output)).toMatch(/read-only/i);
+
+    const swarmTool = new SwarmTool();
+    const swarmBlocked = await swarmTool.execute(
+      { action: 'add', name: 'helper', brief: 'edit files', typeName: 'self' },
+      {
+        workspaceRoot: tempTestDir,
+        sessionId: 'sess_a',
+        subagentManager: manager,
+        swarmBoardService: new SwarmBoardService(),
+        isReadOnlyAgent: true,
+      },
+    );
+    expect(swarmBlocked.isError).toBe(true);
+    expect(String(swarmBlocked.output)).toMatch(/read-only/i);
   });
 });

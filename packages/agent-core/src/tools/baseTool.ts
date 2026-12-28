@@ -36,6 +36,9 @@ export interface ToolExecutionContext {
   openaiOAuth?: boolean;
   openaiAccountId?: string;
   localOnlyMode?: boolean;
+  osSandboxConfig?: import('@harni/types').OsSandboxConfig;
+  fileScopePolicy?: import('@harni/types').FileScopePolicy;
+  isReadOnlyAgent?: boolean;
   askQuestion?: (params: {
     question: string;
     options?: string[];

@@ -4,6 +4,10 @@ import {
   type ProviderOptions,
   type StreamChunk,
 } from './baseProvider.js';
+import {
+  assertSafeProviderRequestUrl,
+  fetchWithSafeRedirects,
+} from '../utils/safeFetch.js';
 import type { ChatMessage, LLMProviderType, ToolDefinition } from '@harni/types';
 
 /** First system block Anthropic requires for Claude Code OAuth tokens. */
@@ -170,12 +174,30 @@ export class AnthropicProvider extends BaseLLMProvider {
       headers['x-api-key'] = apiKey;
     }
 
-    const response = await fetch(`${this.baseURL}/messages`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(payload),
-      signal,
+    const endpoint = `${this.baseURL}/messages`;
+    assertSafeProviderRequestUrl(endpoint, {
+      localOnlyMode: this.localOnlyMode,
+      provider: this.providerType,
+      purpose: 'LLM completion',
     });
+
+    const response = await fetchWithSafeRedirects(
+      endpoint,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+        signal,
+      },
+      {
+        validateUrl: (targetUrl) =>
+          assertSafeProviderRequestUrl(targetUrl, {
+            localOnlyMode: this.localOnlyMode,
+            provider: this.providerType,
+            purpose: 'LLM completion redirect',
+          }),
+      },
+    );
 
     if (!response.ok) {
       const errorText = await response.text();
@@ -203,73 +225,137 @@ export class AnthropicProvider extends BaseLLMProvider {
     let currentBlockIndex = 0;
 
     let buffer = '';
+    let streamDone = false;
 
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() || '';
-
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed.startsWith('data: ')) continue;
-        const dataStr = trimmed.slice(6);
-        if (dataStr === '[DONE]') break;
-
-        let event: any;
-        try {
-          event = JSON.parse(dataStr);
-        } catch {
-          // ignore parse errors in SSE line
-          continue;
+    try {
+      while (!streamDone) {
+        const { done, value } = await reader.read();
+        if (done) {
+          streamDone = true;
+          break;
         }
 
-        if (event.type === 'message_start') {
-          const msgUsage = event.message?.usage;
-          if (msgUsage) {
-            promptTokens =
-              (msgUsage.input_tokens ?? 0) +
-              (msgUsage.cache_creation_input_tokens ?? 0) +
-              (msgUsage.cache_read_input_tokens ?? 0);
-            if (typeof msgUsage.output_tokens === 'number') {
-              completionTokens = msgUsage.output_tokens;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() || '';
+
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith('data: ')) continue;
+          const dataStr = trimmed.slice(6);
+          if (dataStr === '[DONE]') {
+            streamDone = true;
+            break;
+          }
+
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(dataStr);
+          } catch {
+            // ignore parse errors in SSE line
+            continue;
+          }
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            continue;
+          }
+          const event = parsed as {
+            type?: unknown;
+            index?: unknown;
+            message?: {
+              usage?: {
+                input_tokens?: unknown;
+                cache_creation_input_tokens?: unknown;
+                cache_read_input_tokens?: unknown;
+                output_tokens?: unknown;
+              };
+              content?: unknown;
+            };
+            usage?: { output_tokens?: unknown };
+            error?: { message?: unknown } | unknown;
+            content_block?: { type?: unknown; id?: unknown; name?: unknown };
+            delta?: { type?: unknown; text?: unknown; thinking?: unknown; partial_json?: unknown };
+          };
+
+          if (event.type === 'message_start') {
+            const msgUsage = event.message?.usage;
+            if (msgUsage) {
+              const inputTokens = typeof msgUsage.input_tokens === 'number' ? msgUsage.input_tokens : 0;
+              const cacheCreation =
+                typeof msgUsage.cache_creation_input_tokens === 'number'
+                  ? msgUsage.cache_creation_input_tokens
+                  : 0;
+              const cacheRead =
+                typeof msgUsage.cache_read_input_tokens === 'number'
+                  ? msgUsage.cache_read_input_tokens
+                  : 0;
+              promptTokens = inputTokens + cacheCreation + cacheRead;
+              if (typeof msgUsage.output_tokens === 'number') {
+                completionTokens = msgUsage.output_tokens;
+              }
             }
-          }
-        } else if (event.type === 'message_delta') {
-          if (typeof event.usage?.output_tokens === 'number') {
-            completionTokens = event.usage.output_tokens;
-          }
-        } else if (event.type === 'error') {
-          const errMsg = event.error?.message || event.message || JSON.stringify(event.error ?? event);
-          throw new Error(`Anthropic API Stream Error: ${errMsg}`);
-        } else if (event.type === 'content_block_start') {
-          currentBlockIndex = event.index;
-          currentBlockType = event.content_block?.type;
-          if (currentBlockType === 'tool_use') {
-            toolCallsMap.set(currentBlockIndex, {
-              id: event.content_block.id,
-              name: event.content_block.name,
-              argsString: '',
-            });
-          }
-        } else if (event.type === 'content_block_delta') {
-          if (event.delta?.type === 'text_delta') {
-            const text = event.delta.text;
-            fullText += text;
-            onChunk({ type: 'token', content: text });
-          } else if (event.delta?.type === 'thinking_delta') {
-            const thought = event.delta.thinking;
-            fullThinking += thought;
-            onChunk({ type: 'thinking', thought });
-          } else if (event.delta?.type === 'input_json_delta') {
-            const existing = toolCallsMap.get(currentBlockIndex);
-            if (existing) {
-              existing.argsString += event.delta.partial_json;
+          } else if (event.type === 'message_delta') {
+            if (typeof event.usage?.output_tokens === 'number') {
+              completionTokens = event.usage.output_tokens;
+            }
+          } else if (event.type === 'error') {
+            const errObj =
+              event.error && typeof event.error === 'object'
+                ? (event.error as { message?: unknown })
+                : undefined;
+            const errMsg =
+              (typeof errObj?.message === 'string' && errObj.message) ||
+              (typeof event.message === 'string' && event.message) ||
+              JSON.stringify(event.error ?? event);
+            throw new Error(`Anthropic API Stream Error: ${errMsg}`);
+          } else if (event.type === 'content_block_start') {
+            if (typeof event.index === 'number') {
+              currentBlockIndex = event.index;
+            }
+            currentBlockType =
+              typeof event.content_block?.type === 'string' ? event.content_block.type : null;
+            if (
+              currentBlockType === 'tool_use' &&
+              typeof event.content_block?.id === 'string' &&
+              typeof event.content_block?.name === 'string'
+            ) {
+              toolCallsMap.set(currentBlockIndex, {
+                id: event.content_block.id,
+                name: event.content_block.name,
+                argsString: '',
+              });
+            }
+          } else if (event.type === 'content_block_delta') {
+            if (event.delta?.type === 'text_delta' && typeof event.delta.text === 'string') {
+              const text = event.delta.text;
+              fullText += text;
+              onChunk({ type: 'token', content: text });
+            } else if (
+              event.delta?.type === 'thinking_delta' &&
+              typeof event.delta.thinking === 'string'
+            ) {
+              const thought = event.delta.thinking;
+              fullThinking += thought;
+              onChunk({ type: 'thinking', thought });
+            } else if (
+              event.delta?.type === 'input_json_delta' &&
+              typeof event.delta.partial_json === 'string'
+            ) {
+              const existing = toolCallsMap.get(currentBlockIndex);
+              if (existing) {
+                existing.argsString += event.delta.partial_json;
+              }
             }
           }
         }
+      }
+    } finally {
+      if (!streamDone) {
+        await reader.cancel().catch(() => {});
+      }
+      try {
+        reader.releaseLock();
+      } catch {
+        // ignore release error
       }
     }
 

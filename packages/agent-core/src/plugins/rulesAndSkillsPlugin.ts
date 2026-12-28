@@ -9,6 +9,12 @@ import {
 } from '@harni/types';
 import type { SkillRegistry } from '../skills/skillRegistry.js';
 import type { SubagentManager } from '../subagents/subagentManager.js';
+import { resolveSafePath } from '../utils/pathSecurity.js';
+import { redactSecrets } from '../utils/secretGuard.js';
+
+const MAX_HARNIRULES_FILE_BYTES = 128 * 1024;
+const MAX_HARNIRULES_TOTAL_BYTES = 512 * 1024;
+const MAX_HARNIRULES_CACHE_ENTRIES = 64;
 
 export interface RulesAndSkillsPluginOptions {
   skillRegistry: SkillRegistry;
@@ -18,6 +24,7 @@ export interface RulesAndSkillsPluginOptions {
 
 interface FileCacheEntry {
   mtimeMs: number;
+  size: number;
   content: string;
 }
 
@@ -45,54 +52,96 @@ export class RulesAndSkillsPlugin implements WorkflowPlugin {
     }
   }
 
+  private setCacheEntry(key: string, entry: FileCacheEntry): void {
+    if (this.harnirulesCache.has(key)) {
+      this.harnirulesCache.delete(key);
+    }
+    this.harnirulesCache.set(key, entry);
+    while (this.harnirulesCache.size > MAX_HARNIRULES_CACHE_ENTRIES) {
+      const oldestKey = this.harnirulesCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.harnirulesCache.delete(oldestKey);
+    }
+  }
+
+  public getHarnirulesCacheSize(): number {
+    return this.harnirulesCache.size;
+  }
+
   public async readHarnirules(workspaceRoot: string): Promise<string | undefined> {
     try {
-      const rulesTarget = path.join(workspaceRoot, '.harnirules');
-      const stats = await fs.stat(rulesTarget);
+      const rulesTarget = resolveSafePath('.harnirules', workspaceRoot);
+      const stats = await fs.lstat(rulesTarget);
+      if (stats.isSymbolicLink()) {
+        return undefined;
+      }
 
       if (stats.isDirectory()) {
-        const files = await fs.readdir(rulesTarget);
-        const mdFiles = files.filter((f) => f.endsWith('.md')).sort();
+        const dirents = await fs.readdir(rulesTarget, { withFileTypes: true });
+        const mdFiles = dirents
+          .filter((d) => d.name.endsWith('.md') && !d.isSymbolicLink() && d.isFile())
+          .map((d) => d.name)
+          .sort();
         const contents: string[] = [];
+        let totalBytes = 0;
 
         for (const mdFile of mdFiles) {
           try {
-            const filePath = path.join(rulesTarget, mdFile);
-            const fileStat = await fs.stat(filePath);
-            const cached = this.harnirulesCache.get(filePath);
+            const filePath = resolveSafePath(path.join('.harnirules', mdFile), workspaceRoot);
+            const fileStat = await fs.lstat(filePath);
+            if (fileStat.isSymbolicLink() || !fileStat.isFile()) {
+              continue;
+            }
+            if (fileStat.size > MAX_HARNIRULES_FILE_BYTES) {
+              continue;
+            }
+            if (totalBytes + fileStat.size > MAX_HARNIRULES_TOTAL_BYTES) {
+              break;
+            }
 
+            const cached = this.harnirulesCache.get(filePath);
             let fileContent: string;
-            if (cached && cached.mtimeMs === fileStat.mtimeMs) {
+            if (cached && cached.mtimeMs === fileStat.mtimeMs && cached.size === fileStat.size) {
               fileContent = cached.content;
+              this.setCacheEntry(filePath, cached);
             } else {
-              fileContent = await fs.readFile(filePath, 'utf-8');
-              this.harnirulesCache.set(filePath, {
+              const rawContent = await fs.readFile(filePath, 'utf-8');
+              fileContent = redactSecrets(rawContent).text;
+              this.setCacheEntry(filePath, {
                 mtimeMs: fileStat.mtimeMs,
+                size: fileStat.size,
                 content: fileContent,
               });
             }
 
+            totalBytes += fileStat.size;
             if (fileContent.trim()) {
               contents.push(`=== .harnirules/${mdFile} ===\n${fileContent.trim()}`);
             }
           } catch {
-            // Ignore unreadable file
+            // Ignore unreadable or unsafe file
           }
         }
 
         if (contents.length > 0) {
           return contents.join('\n\n');
         }
-      } else {
+      } else if (stats.isFile()) {
+        if (stats.size > MAX_HARNIRULES_FILE_BYTES) {
+          return undefined;
+        }
         const cached = this.harnirulesCache.get(rulesTarget);
         let rulesText: string;
 
-        if (cached && cached.mtimeMs === stats.mtimeMs) {
+        if (cached && cached.mtimeMs === stats.mtimeMs && cached.size === stats.size) {
           rulesText = cached.content;
+          this.setCacheEntry(rulesTarget, cached);
         } else {
-          rulesText = await fs.readFile(rulesTarget, 'utf-8');
-          this.harnirulesCache.set(rulesTarget, {
+          const rawText = await fs.readFile(rulesTarget, 'utf-8');
+          rulesText = redactSecrets(rawText).text;
+          this.setCacheEntry(rulesTarget, {
             mtimeMs: stats.mtimeMs,
+            size: stats.size,
             content: rulesText,
           });
         }
@@ -102,7 +151,7 @@ export class RulesAndSkillsPlugin implements WorkflowPlugin {
         }
       }
     } catch {
-      // Safe to ignore if .harnirules does not exist
+      // Safe to ignore if .harnirules does not exist or escapes workspace
     }
 
     return undefined;

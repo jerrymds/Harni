@@ -1,7 +1,7 @@
 import * as crypto from 'node:crypto';
 import * as path from 'node:path';
 import { stripTrailingChars } from '@harni/types';
-import { redactPemPrivateKeyBlocks } from '../utils/secretGuard.js';
+import { redactSecrets } from '../utils/secretGuard.js';
 
 const ENGLISH_STOPWORDS = new Set([
   'the',
@@ -123,13 +123,14 @@ export function buildFtsMatchQuery(rawQuery: string): string | null {
 export function redactSensitiveContent(value: string): string {
   if (!value) return value;
 
-  return redactPemPrivateKeyBlocks(value, () => '[REDACTED]')
+  return redactSecrets(value)
+    .text.replace(/\[REDACTED:[a-z0-9-]+\]/gi, '[REDACTED]')
     .replace(/\bsk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{16,}\b/g, '[REDACTED]')
     .replace(/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g, '[REDACTED]')
     .replace(/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, '[REDACTED]')
     .replace(/\bAIza[0-9A-Za-z_-]{30,}\b/g, '[REDACTED]')
     .replace(/\bAKIA[0-9A-Z]{16}\b/g, '[REDACTED]')
-    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{16,}\b/gi, 'Bearer [REDACTED]');
+    .replace(/\bBearer\s+(?!\[REDACTED\])[A-Za-z0-9._~+/=-]{16,}\b/gi, 'Bearer [REDACTED]');
 }
 
 /**

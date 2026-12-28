@@ -6,10 +6,12 @@ import {
   buildDecisionStatsSnapshot,
   createEmptyDecisionStatsAggregate,
   doesDecisionProviderRequireApiKey,
+  estimateTokenCostUsd,
   getDecisionProviderPreset,
   isDecisionAuthMode,
   isDecisionProviderType,
   resolveDefaultDecisionAuthMode,
+  roundUsd,
   type DecisionAuthMode,
   type DecisionCallEvent,
   type DecisionCallEventInput,
@@ -22,6 +24,7 @@ import {
   type DecisionStatsPersistenceAdapter,
   type DecisionStatsSnapshot,
   type DecisionTestResult,
+  type DecisionUsage,
   type MemoryItem,
   type SubagentTaskIntent,
 } from '@harni/types';
@@ -36,17 +39,6 @@ import {
 } from './geminiDecisionClient.js';
 import { SystemOneDecisionClient } from './systemOneDecisionClient.js';
 
-export interface SubagentIntentDecision {
-  intent: SubagentTaskIntent;
-  confidence: number;
-  latencyMs: number;
-}
-
-export interface MemoryRerankOptions {
-  topK?: number;
-  minRelevance?: number;
-}
-
 export interface DecisionClientFactoryConfig {
   provider: DecisionProviderType;
   apiKey?: string;
@@ -54,6 +46,26 @@ export interface DecisionClientFactoryConfig {
   model?: string;
   timeoutMs?: number;
   authMode?: DecisionAuthMode;
+  localOnlyMode?: boolean;
+}
+
+export interface DecisionCallContext {
+  sessionId?: string;
+  taskId?: string;
+}
+
+export interface SubagentIntentDecision {
+  intent: SubagentTaskIntent;
+  confidence: number;
+  latencyMs: number;
+  usage?: DecisionUsage;
+}
+
+export interface MemoryRerankOptions {
+  topK?: number;
+  minRelevance?: number;
+  sessionId?: string;
+  taskId?: string;
 }
 
 export type DecisionClientFactory = (
@@ -91,6 +103,12 @@ function isSubagentTaskIntent(value: string): value is SubagentTaskIntent {
   return VALID_SUBAGENT_INTENTS.has(value);
 }
 
+function confidenceValue(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.max(0, Math.min(1, value))
+    : undefined;
+}
+
 function createDefaultDecisionClient(
   config: DecisionClientFactoryConfig,
 ): IDecisionClient {
@@ -100,6 +118,7 @@ function createDefaultDecisionClient(
       baseURL: config.baseURL,
       model: config.model,
       timeoutMs: config.timeoutMs,
+      localOnlyMode: config.localOnlyMode,
     });
   }
   return new SystemOneDecisionClient({
@@ -109,6 +128,7 @@ function createDefaultDecisionClient(
     model: config.model,
     timeoutMs: config.timeoutMs,
     authMode: config.authMode,
+    localOnlyMode: config.localOnlyMode,
   });
 }
 
@@ -196,8 +216,10 @@ function normalizeDecisionModelConfig(
 export class DecisionService {
   private config: DecisionModelConfig;
   private blockedByLocalOnly: boolean;
+  private localOnlyMode: boolean;
   private readonly clientFactory: DecisionClientFactory;
   private statsPersistenceAdapter?: DecisionStatsPersistenceAdapter;
+  private onCallRecorded?: (event: DecisionCallEventInput) => void;
   private readonly maxRecentEvents = DEFAULT_DECISION_RECENT_EVENTS_LIMIT;
   private inMemoryBuckets = new Map<string, DecisionModelStatsBucket>();
   private inMemoryEvents: DecisionCallEvent[] = [];
@@ -210,16 +232,83 @@ export class DecisionService {
   ) {
     this.config = normalizeDecisionModelConfig(config);
     this.blockedByLocalOnly = Boolean(blockedByLocalOnly);
+    this.localOnlyMode = Boolean(blockedByLocalOnly);
     this.clientFactory = clientFactory ?? createDefaultDecisionClient;
+  }
+
+  public setLocalOnlyMode(enabled: boolean): void {
+    this.localOnlyMode = Boolean(enabled);
   }
 
   public setStatsPersistenceAdapter(adapter?: DecisionStatsPersistenceAdapter): void {
     this.statsPersistenceAdapter = adapter;
   }
 
+  public setOnCallRecorded(
+    listener?: (event: DecisionCallEventInput) => void,
+  ): void {
+    this.onCallRecorded = listener;
+  }
+
+  private extractUsageTelemetry(
+    provider: DecisionProviderType,
+    model: string,
+    baseURL: string | undefined,
+    usage?: DecisionUsage,
+  ): {
+    inputTokens: number;
+    outputTokens: number;
+    totalTokens: number;
+    estimatedCostUsd: number;
+    usageReported: boolean;
+  } {
+    const inputTokens =
+      usage && Number.isFinite(usage.totalInputTokens) && usage.totalInputTokens > 0
+        ? Math.round(usage.totalInputTokens)
+        : 0;
+    const outputTokens =
+      usage && Number.isFinite(usage.totalOutputTokens) && usage.totalOutputTokens > 0
+        ? Math.round(usage.totalOutputTokens)
+        : 0;
+    const rawTotal =
+      usage && Number.isFinite(usage.totalTokens) && usage.totalTokens > 0
+        ? Math.round(usage.totalTokens)
+        : 0;
+    const totalTokens = rawTotal > 0 ? rawTotal : inputTokens + outputTokens;
+    const usageReported = Boolean(
+      usage &&
+        (inputTokens > 0 ||
+          outputTokens > 0 ||
+          totalTokens > 0 ||
+          (typeof usage.costUsd === 'number' && Number.isFinite(usage.costUsd))),
+    );
+    const estimate = estimateTokenCostUsd({
+      provider,
+      model,
+      baseURL,
+      inputTokens,
+      outputTokens,
+      reportedCostUsd: usage?.costUsd,
+      layer: 'decision',
+    });
+
+    return {
+      inputTokens,
+      outputTokens,
+      totalTokens,
+      estimatedCostUsd: estimate.costUsd,
+      usageReported,
+    };
+  }
+
   private recordInMemory(event: DecisionCallEventInput): void {
     const timestamp = event.timestamp ?? Date.now();
     const latencyMs = Math.max(0, Math.round(event.latencyMs));
+    const inputTokens = Math.max(0, Math.round(event.inputTokens ?? 0));
+    const outputTokens = Math.max(0, Math.round(event.outputTokens ?? 0));
+    const totalTokens = Math.max(0, Math.round(event.totalTokens ?? inputTokens + outputTokens));
+    const estimatedCostUsd = roundUsd(event.estimatedCostUsd ?? 0);
+    const usageReported = Boolean(event.usageReported);
     const bucketKey = `${event.feature}:${event.provider}:${event.model}`;
     let bucket = this.inMemoryBuckets.get(bucketKey);
     if (!bucket) {
@@ -251,6 +340,13 @@ export class DecisionService {
       }
     }
     bucket.totalLatencyMs += latencyMs;
+    bucket.totalInputTokens = (bucket.totalInputTokens ?? 0) + inputTokens;
+    bucket.totalOutputTokens = (bucket.totalOutputTokens ?? 0) + outputTokens;
+    bucket.totalTokens = (bucket.totalTokens ?? 0) + totalTokens;
+    bucket.estimatedCostUsd = roundUsd((bucket.estimatedCostUsd ?? 0) + estimatedCostUsd);
+    if (usageReported) {
+      bucket.usageReportedCalls = (bucket.usageReportedCalls ?? 0) + 1;
+    }
     if (bucket.lastEventAt === undefined || timestamp > bucket.lastEventAt) {
       bucket.lastEventAt = timestamp;
     }
@@ -262,10 +358,19 @@ export class DecisionService {
       model: event.model,
       outcome: event.outcome,
       latencyMs,
-      ...(event.confidence !== undefined ? { confidence: event.confidence } : {}),
+      ...(confidenceValue(event.confidence) !== undefined
+        ? { confidence: confidenceValue(event.confidence) }
+        : {}),
       ...(event.errorType !== undefined ? { errorType: event.errorType } : {}),
       ...(event.errorMessage !== undefined ? { errorMessage: event.errorMessage } : {}),
       ...(event.detail !== undefined ? { detail: event.detail } : {}),
+      ...(event.sessionId !== undefined ? { sessionId: event.sessionId } : {}),
+      ...(event.taskId !== undefined ? { taskId: event.taskId } : {}),
+      ...(inputTokens > 0 || usageReported ? { inputTokens } : {}),
+      ...(outputTokens > 0 || usageReported ? { outputTokens } : {}),
+      ...(totalTokens > 0 || usageReported ? { totalTokens } : {}),
+      ...(estimatedCostUsd > 0 || usageReported ? { estimatedCostUsd } : {}),
+      ...(usageReported ? { usageReported: true } : {}),
       timestamp,
     };
 
@@ -284,10 +389,7 @@ export class DecisionService {
       typeof event.latencyMs === 'number' && Number.isFinite(event.latencyMs)
         ? Math.max(0, Math.round(event.latencyMs))
         : 0;
-    const confidence =
-      typeof event.confidence === 'number' && Number.isFinite(event.confidence)
-        ? Math.max(0, Math.min(1, event.confidence))
-        : undefined;
+    const confidence = confidenceValue(event.confidence);
     const model = event.model?.trim() || 'unknown';
     const errorMessage =
       typeof event.errorMessage === 'string' && event.errorMessage.trim()
@@ -297,6 +399,52 @@ export class DecisionService {
       typeof event.detail === 'string' && event.detail.trim()
         ? sanitizeDecisionText(event.detail)
         : undefined;
+    const sessionId =
+      typeof event.sessionId === 'string' && event.sessionId.trim()
+        ? event.sessionId.trim()
+        : undefined;
+    const taskId =
+      typeof event.taskId === 'string' && event.taskId.trim()
+        ? event.taskId.trim()
+        : undefined;
+    const inputTokens =
+      typeof event.inputTokens === 'number' &&
+      Number.isFinite(event.inputTokens) &&
+      event.inputTokens > 0
+        ? Math.round(event.inputTokens)
+        : 0;
+    const outputTokens =
+      typeof event.outputTokens === 'number' &&
+      Number.isFinite(event.outputTokens) &&
+      event.outputTokens > 0
+        ? Math.round(event.outputTokens)
+        : 0;
+    const rawTotal =
+      typeof event.totalTokens === 'number' &&
+      Number.isFinite(event.totalTokens) &&
+      event.totalTokens > 0
+        ? Math.round(event.totalTokens)
+        : 0;
+    const totalTokens = rawTotal > 0 ? rawTotal : inputTokens + outputTokens;
+    const usageReported = Boolean(event.usageReported);
+    const estimatedCostUsd =
+      typeof event.estimatedCostUsd === 'number' &&
+      Number.isFinite(event.estimatedCostUsd) &&
+      event.estimatedCostUsd >= 0
+        ? roundUsd(event.estimatedCostUsd)
+        : inputTokens > 0 || outputTokens > 0 || totalTokens > 0
+          ? estimateTokenCostUsd({
+              provider: event.provider,
+              model,
+              baseURL:
+                event.provider === this.config.provider
+                  ? this.config.baseURL
+                  : undefined,
+              inputTokens,
+              outputTokens,
+              layer: 'decision',
+            }).costUsd
+          : 0;
 
     const sanitized: DecisionCallEventInput = {
       feature: event.feature,
@@ -308,19 +456,34 @@ export class DecisionService {
       ...(event.errorType !== undefined ? { errorType: event.errorType } : {}),
       ...(errorMessage !== undefined ? { errorMessage } : {}),
       ...(detail !== undefined ? { detail } : {}),
+      ...(sessionId !== undefined ? { sessionId } : {}),
+      ...(taskId !== undefined ? { taskId } : {}),
+      inputTokens,
+      outputTokens,
+      totalTokens,
+      estimatedCostUsd,
+      usageReported,
       timestamp,
     };
 
     if (this.statsPersistenceAdapter) {
       try {
         this.statsPersistenceAdapter.recordDecisionCall(sanitized, this.maxRecentEvents);
-        return;
       } catch (err) {
         console.warn('[DecisionService] Failed to persist decision call stats:', err);
+        this.recordInMemory(sanitized);
       }
+    } else {
+      this.recordInMemory(sanitized);
     }
 
-    this.recordInMemory(sanitized);
+    if (this.onCallRecorded) {
+      try {
+        this.onCallRecorded(sanitized);
+      } catch (err) {
+        console.warn('[DecisionService] onCallRecorded listener threw:', err);
+      }
+    }
   }
 
   public getStats(options?: { recentLimit?: number }): DecisionStatsSnapshot {
@@ -362,9 +525,15 @@ export class DecisionService {
   public updateConfig(
     config: DecisionModelConfig,
     blockedByLocalOnly = false,
+    localOnlyMode?: boolean,
   ): void {
     this.config = normalizeDecisionModelConfig(config);
     this.blockedByLocalOnly = Boolean(blockedByLocalOnly);
+    if (localOnlyMode !== undefined) {
+      this.localOnlyMode = Boolean(localOnlyMode);
+    } else if (blockedByLocalOnly) {
+      this.localOnlyMode = true;
+    }
   }
 
   public isAvailable(): boolean {
@@ -478,6 +647,7 @@ export class DecisionService {
       model,
       timeoutMs: override?.timeoutMs ?? this.config.timeoutMs,
       authMode,
+      localOnlyMode: this.localOnlyMode,
     });
   }
 
@@ -485,6 +655,7 @@ export class DecisionService {
     taskPrompt: string,
     role?: string,
     signal?: AbortSignal,
+    context?: DecisionCallContext,
   ): Promise<SubagentIntentDecision | null> {
     if (!this.isFeatureEnabled('subagentIntent')) {
       return null;
@@ -510,6 +681,11 @@ export class DecisionService {
 
     const provider = this.config.provider;
     const model = this.config.model;
+    const baseURL = this.config.baseURL;
+    const contextMeta = {
+      ...(context?.sessionId ? { sessionId: context.sessionId } : {}),
+      ...(context?.taskId ? { taskId: context.taskId } : {}),
+    };
     const startTime = Date.now();
     try {
       const client = this.createClient();
@@ -527,6 +703,12 @@ export class DecisionService {
         },
         signal,
       );
+      const usageMeta = this.extractUsageTelemetry(
+        provider,
+        model,
+        baseURL,
+        response.usage,
+      );
 
       const answer = response.answers.intent;
       if (!answer || answer.type !== 'choice') {
@@ -538,6 +720,8 @@ export class DecisionService {
           latencyMs: response.latencyMs,
           errorType: 'invalid_response',
           errorMessage: 'Missing or invalid choice answer for intent.',
+          ...contextMeta,
+          ...usageMeta,
         });
         return null;
       }
@@ -550,6 +734,8 @@ export class DecisionService {
           latencyMs: response.latencyMs,
           errorType: 'invalid_response',
           errorMessage: `Unrecognized subagent intent "${answer.choice}".`,
+          ...contextMeta,
+          ...usageMeta,
         });
         return null;
       }
@@ -562,6 +748,8 @@ export class DecisionService {
           latencyMs: response.latencyMs,
           confidence: answer.confidence,
           detail: `intent=${answer.choice} (${answer.confidence.toFixed(2)} < ${this.config.minConfidence.toFixed(2)})`,
+          ...contextMeta,
+          ...usageMeta,
         });
         return null;
       }
@@ -574,12 +762,15 @@ export class DecisionService {
         latencyMs: response.latencyMs,
         confidence: answer.confidence,
         detail: `intent=${answer.choice}`,
+        ...contextMeta,
+        ...usageMeta,
       });
 
       return {
         intent: answer.choice,
         confidence: answer.confidence,
         latencyMs: response.latencyMs,
+        ...(response.usage ? { usage: response.usage } : {}),
       };
     } catch (err: unknown) {
       this.recordCallEvent({
@@ -590,6 +781,7 @@ export class DecisionService {
         latencyMs: Math.max(0, Date.now() - startTime),
         errorType: classifyDecisionError(err, signal),
         errorMessage: sanitizeDecisionErrorSummary(err),
+        ...contextMeta,
       });
       return null;
     }
@@ -658,10 +850,21 @@ export class DecisionService {
 
     const provider = this.config.provider;
     const model = this.config.model;
+    const baseURL = this.config.baseURL;
+    const contextMeta = {
+      ...(options?.sessionId ? { sessionId: options.sessionId } : {}),
+      ...(options?.taskId ? { taskId: options.taskId } : {}),
+    };
     const startTime = Date.now();
     try {
       const client = this.createClient();
       const response = await client.decide({ input, questions }, signal);
+      const usageMeta = this.extractUsageTelemetry(
+        provider,
+        model,
+        baseURL,
+        response.usage,
+      );
 
       let validAnswerCount = 0;
       const scored: Array<{ item: MemoryItem; index: number; prob: number }> =
@@ -692,6 +895,8 @@ export class DecisionService {
           latencyMs: response.latencyMs,
           errorType: 'invalid_response',
           errorMessage: 'No valid noul relevance answers returned for memory reranking.',
+          ...contextMeta,
+          ...usageMeta,
         });
         return null;
       }
@@ -711,6 +916,8 @@ export class DecisionService {
         outcome: 'success',
         latencyMs: response.latencyMs,
         detail: `kept ${result.length}/${cappedCandidates.length} candidates`,
+        ...contextMeta,
+        ...usageMeta,
       });
       return result;
     } catch (err: unknown) {
@@ -722,6 +929,7 @@ export class DecisionService {
         latencyMs: Math.max(0, Date.now() - startTime),
         errorType: classifyDecisionError(err, signal),
         errorMessage: sanitizeDecisionErrorSummary(err),
+        ...contextMeta,
       });
       return null;
     }
@@ -857,6 +1065,12 @@ export class DecisionService {
         },
         signal,
       );
+      const usageMeta = this.extractUsageTelemetry(
+        provider,
+        model,
+        baseURL,
+        response.usage,
+      );
 
       if (response.answers.probe?.type !== 'noul') {
         const errorMessage = 'Decision model returned an unexpected probe answer.';
@@ -868,6 +1082,7 @@ export class DecisionService {
           latencyMs: response.latencyMs,
           errorType: 'invalid_response',
           errorMessage,
+          ...usageMeta,
         });
         return {
           ok: false,
@@ -885,6 +1100,7 @@ export class DecisionService {
         latencyMs: response.latencyMs,
         confidence: response.answers.probe.confidence,
         detail: 'probe ok',
+        ...usageMeta,
       });
 
       return {

@@ -6,6 +6,8 @@ import {
   type ToolCallMiddlewareContext,
   type ToolDefinition,
   type ToolResult,
+  type UserPromptSubmitContext,
+  type UserPromptSubmitResult,
   type WorkflowPlugin,
   type WorkflowPluginContext,
   type WorkflowPluginMetadata,
@@ -81,6 +83,46 @@ export class WorkflowPluginManager {
     }
   }
 
+  public async runUserPromptSubmit(
+    ctx: WorkflowPluginContext,
+    promptCtx: UserPromptSubmitContext,
+  ): Promise<UserPromptSubmitResult> {
+    let currentPrompt = promptCtx.prompt;
+    const additionalContext: string[] = [];
+    const systemMessages: string[] = [];
+
+    for (const plugin of this.getActivePlugins(ctx.isSubagent)) {
+      if (!plugin.onUserPromptSubmit) continue;
+      const decision = await plugin.onUserPromptSubmit(ctx, {
+        ...promptCtx,
+        prompt: currentPrompt,
+      });
+      if (decision.systemMessages && decision.systemMessages.length > 0) {
+        systemMessages.push(...decision.systemMessages);
+      }
+      if (decision.action === 'block') {
+        return {
+          action: 'block',
+          reason: decision.reason,
+          ...(systemMessages.length > 0 ? { systemMessages } : {}),
+        };
+      }
+      if (decision.prompt !== undefined) {
+        currentPrompt = decision.prompt;
+      }
+      if (decision.additionalContext && decision.additionalContext.length > 0) {
+        additionalContext.push(...decision.additionalContext);
+      }
+    }
+
+    return {
+      action: 'allow',
+      prompt: currentPrompt,
+      ...(additionalContext.length > 0 ? { additionalContext } : {}),
+      ...(systemMessages.length > 0 ? { systemMessages } : {}),
+    };
+  }
+
   public async runResolveTools(
     ctx: WorkflowPluginContext,
     tools: ToolDefinition[],
@@ -114,9 +156,13 @@ export class WorkflowPluginManager {
     toolCtx: ToolCallMiddlewareContext,
     coreExecutor: () => Promise<ToolResult>,
   ): Promise<ToolResult> {
-    const middlewarePlugins = this.getActivePlugins(ctx.isSubagent).filter(
-      (p) => typeof p.onToolCall === 'function',
-    );
+    const middlewarePlugins = this.getActivePlugins(ctx.isSubagent)
+      .filter((p) => typeof p.onToolCall === 'function')
+      .sort(
+        (a, b) =>
+          (a.toolCallPriority ?? a.priority ?? PluginPriority.CONTEXT) -
+          (b.toolCallPriority ?? b.priority ?? PluginPriority.CONTEXT),
+      );
 
     let index = -1;
 

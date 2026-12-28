@@ -5,6 +5,12 @@ import type { GitCheckpointService } from '../git/gitCheckpointService.js';
 import { resolveSafePath } from '../utils/pathSecurity.js';
 import type { MemoryService } from './memoryService.js';
 
+const VALID_GIT_COMMIT_PATTERN = /^[0-9a-f]{4,64}$/i;
+
+function isValidGitCommitHash(commit?: string): commit is string {
+  return Boolean(commit && VALID_GIT_COMMIT_PATTERN.test(commit));
+}
+
 function normalizeNumstatFilePath(rawPath: string): string {
   let cleaned = rawPath.trim().replace(/^"(.*)"$/, '$1').replace(/\\/g, '/');
   if (cleaned.includes('=>')) {
@@ -106,7 +112,7 @@ export class MemoryStalenessChecker {
       if (
         isRepo &&
         this.gitCheckpointService &&
-        memory.gitCommit &&
+        isValidGitCommitHash(memory.gitCommit) &&
         existingFiles.length > 0
       ) {
         let commitFiles = filesByCommit.get(memory.gitCommit);
@@ -124,7 +130,7 @@ export class MemoryStalenessChecker {
     if (isRepo && this.gitCheckpointService) {
       for (const [commit, fileSet] of filesByCommit.entries()) {
         const diffRes = await this.gitCheckpointService.runGit(
-          ['diff', '--numstat', commit, '--', ...Array.from(fileSet)],
+          ['-c', 'core.quotepath=false', 'diff', '--numstat', commit, '--', ...Array.from(fileSet)],
           workspaceRoot,
           5000,
         );
@@ -140,7 +146,7 @@ export class MemoryStalenessChecker {
       if (
         isRepo &&
         this.gitCheckpointService &&
-        memory.gitCommit &&
+        isValidGitCommitHash(memory.gitCommit) &&
         existingFiles.length > 0
       ) {
         const diffResult = diffByCommit.get(memory.gitCommit);

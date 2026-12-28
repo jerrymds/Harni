@@ -1,8 +1,34 @@
+import * as os from 'node:os';
 import * as path from 'node:path';
 import * as fs from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import ts from 'typescript';
 import type { FileDiagnostic, FileDiagnosticsResult } from '@harni/types';
+import { stripSensitiveChildEnv } from '../sandbox/osSandbox.js';
+import { isPathWithinRoot } from '../utils/pathSecurity.js';
+
+function getParseDiagnostics(sourceFile: ts.SourceFile): ts.DiagnosticWithLocation[] {
+  if (!('parseDiagnostics' in sourceFile)) {
+    return [];
+  }
+  const candidate = (sourceFile as { parseDiagnostics?: unknown }).parseDiagnostics;
+  if (!Array.isArray(candidate)) {
+    return [];
+  }
+  return candidate.filter((item): item is ts.DiagnosticWithLocation => {
+    if (!item || typeof item !== 'object') return false;
+    const rec = item as { code?: unknown; messageText?: unknown };
+    return typeof rec.code === 'number' && rec.messageText !== undefined;
+  });
+}
+
+function isSameDirPath(a: string, b: string): boolean {
+  const normA = path.resolve(a);
+  const normB = path.resolve(b);
+  return process.platform === 'win32'
+    ? normA.toLowerCase() === normB.toLowerCase()
+    : normA === normB;
+}
 
 export interface DiagnoseFileOptions {
   filePath: string;
@@ -37,9 +63,7 @@ export class SyntaxLinterService {
       );
 
       const diagnostics: FileDiagnostic[] = [];
-      const parseDiags =
-        (sourceFile as unknown as { parseDiagnostics?: ts.DiagnosticWithLocation[] })
-          .parseDiagnostics || [];
+      const parseDiags = getParseDiagnostics(sourceFile);
 
       for (const diag of parseDiags) {
         const startPos = diag.start ?? 0;
@@ -87,12 +111,10 @@ export class SyntaxLinterService {
 
       // 1. Use ts.parseJsonText for accurate line and column diagnostics
       try {
-        const jsonSf = ts.parseJsonText(filePath, content) as unknown as {
-          parseDiagnostics?: ts.DiagnosticWithLocation[];
-          getLineAndCharacterOfPosition: (pos: number) => ts.LineAndCharacter;
-        };
-        if (jsonSf.parseDiagnostics && jsonSf.parseDiagnostics.length > 0) {
-          const d = jsonSf.parseDiagnostics[0]!;
+        const jsonSf = ts.parseJsonText(filePath, content);
+        const parseDiags = getParseDiagnostics(jsonSf);
+        if (parseDiags.length > 0) {
+          const d = parseDiags[0]!;
           const pos = jsonSf.getLineAndCharacterOfPosition(d.start ?? 0);
           return [
             {
@@ -153,13 +175,23 @@ export class SyntaxLinterService {
 
   private static async resolveEslintBinPath(workspaceRoot: string): Promise<string | null> {
     const resolvedRoot = path.resolve(workspaceRoot);
+    const homeDir = path.resolve(os.homedir());
+    const tmpDir = path.resolve(os.tmpdir());
     let currentDir = resolvedRoot;
 
     for (let depth = 0; depth < 3; depth++) {
+      if (
+        depth > 0 &&
+        (isSameDirPath(currentDir, homeDir) ||
+          isSameDirPath(currentDir, tmpDir) ||
+          path.dirname(currentDir) === currentDir)
+      ) {
+        break;
+      }
       const candidate = path.join(currentDir, 'node_modules', 'eslint', 'bin', 'eslint.js');
       try {
         const stat = await fs.stat(candidate);
-        if (stat.isFile()) {
+        if (stat.isFile() && isPathWithinRoot(candidate, currentDir)) {
           return candidate;
         }
       } catch {
@@ -245,7 +277,7 @@ export class SyntaxLinterService {
         {
           cwd: workspaceRoot,
           timeout: timeoutMs,
-          env: { ...process.env, CI: 'true', FORCE_COLOR: '0' },
+          env: { ...stripSensitiveChildEnv(process.env), CI: 'true', FORCE_COLOR: '0' },
           maxBuffer: 5 * 1024 * 1024,
           windowsHide: true,
         },

@@ -153,6 +153,14 @@ export class HarniAcpMcpBridge {
           reject(new Error('HarniAcpMcpBridge closed during startup'));
           return;
         }
+        server.on('error', (err) => {
+          console.warn(`[HarniAcpMcpBridge] HTTP server error: ${err.message}`);
+        });
+        server.on('clientError', (_err, socket) => {
+          if (!socket.destroyed) {
+            socket.destroy();
+          }
+        });
         const addr = server.address() as AddressInfo | null;
         if (!addr || typeof addr.port !== 'number') {
           this.startPromise = null;
@@ -459,10 +467,18 @@ export class HarniAcpMcpBridge {
         result: mcpResult,
       };
       if (wantsSse) {
-        res.write(`event: message\ndata: ${JSON.stringify(rpcResponse)}\n\n`);
-        res.end();
+        try {
+          res.write(`event: message\ndata: ${JSON.stringify(rpcResponse)}\n\n`);
+          res.end();
+        } catch {
+          // Client disconnected before final SSE response flush
+        }
       } else {
-        sendJsonResponse(res, 200, rpcResponse);
+        try {
+          sendJsonResponse(res, 200, rpcResponse);
+        } catch {
+          // Client disconnected before JSON response flush
+        }
       }
     };
 
@@ -508,19 +524,29 @@ export class HarniAcpMcpBridge {
 
       heartbeatTimer = setInterval(() => {
         if (res.writableEnded || res.destroyed) return;
-        if (progressToken !== undefined) {
-          progressStep++;
-          const notif = {
-            jsonrpc: '2.0',
-            method: 'notifications/progress',
-            params: {
-              progressToken,
-              progress: progressStep,
-            },
-          };
-          res.write(`event: message\ndata: ${JSON.stringify(notif)}\n\n`);
-        } else {
-          res.write(': keepalive\n\n');
+        try {
+          if (progressToken !== undefined) {
+            progressStep++;
+            const notif = {
+              jsonrpc: '2.0',
+              method: 'notifications/progress',
+              params: {
+                progressToken,
+                progress: progressStep,
+              },
+            };
+            res.write(`event: message\ndata: ${JSON.stringify(notif)}\n\n`);
+          } else {
+            res.write(': keepalive\n\n');
+          }
+        } catch {
+          if (heartbeatTimer) {
+            clearInterval(heartbeatTimer);
+            heartbeatTimer = undefined;
+          }
+          if (!res.destroyed) {
+            res.destroy();
+          }
         }
       }, this.heartbeatIntervalMs);
       if (typeof heartbeatTimer.unref === 'function') {

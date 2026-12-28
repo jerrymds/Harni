@@ -4,7 +4,10 @@ import type {
   TailorSubagentOptions,
   HarnessExperience,
 } from '@harni/types';
-import type { DecisionService } from '../decision/decisionService.js';
+import type {
+  DecisionCallContext,
+  DecisionService,
+} from '../decision/decisionService.js';
 import { formatExperiencesForPrompt } from './experienceFormat.js';
 
 interface IntentPattern {
@@ -580,6 +583,7 @@ export class DynamicSubagentHarness {
     taskPrompt: string,
     role?: string,
     decisionService?: DecisionService,
+    context?: DecisionCallContext,
   ): Promise<{
     intent: SubagentTaskIntent;
     confidence: number;
@@ -589,6 +593,8 @@ export class DynamicSubagentHarness {
       const decision = await decisionService.classifySubagentIntent(
         taskPrompt,
         role,
+        undefined,
+        context,
       );
       if (decision) {
         return {
@@ -637,7 +643,11 @@ export class DynamicSubagentHarness {
    * falling back transparently to heuristic classification.
    */
   public static async tailorAsync(
-    options: TailorSubagentOptions & { decisionService?: DecisionService },
+    options: TailorSubagentOptions & {
+      decisionService?: DecisionService;
+      sessionId?: string;
+      taskId?: string;
+    },
   ): Promise<TailoredSubagentConfig> {
     const role =
       options.role ||
@@ -650,6 +660,9 @@ export class DynamicSubagentHarness {
         options.taskPrompt,
         role,
         options.decisionService,
+        options.sessionId || options.taskId
+          ? { sessionId: options.sessionId, taskId: options.taskId }
+          : undefined,
       );
 
     return DynamicSubagentHarness.buildTailoredConfig(

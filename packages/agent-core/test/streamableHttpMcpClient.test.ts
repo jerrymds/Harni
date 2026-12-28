@@ -633,4 +633,51 @@ describe('StreamableHttpMcpClient & OAuth integration', () => {
     cleanups.push(() => engine.dispose());
     expect(engine.getMcpManager()).toBeDefined();
   });
+
+  it('aborts SSE streams exceeding buffer/event byte caps and blocks remote URLs/redirects in Local-Only Mode', async () => {
+    const oversizedClient = new StreamableHttpMcpClient('big-sse', {
+      url: 'http://127.0.0.1:9999/mcp',
+    });
+    const oversizedStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(17 * 1024 * 1024).fill(65));
+        controller.close();
+      },
+    });
+    const oversizedRes = new Response(oversizedStream, {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream' },
+    });
+    await expect(
+      oversizedClient['readSseResponse'](oversizedRes, 1),
+    ).rejects.toThrow(/exceeded/i);
+
+    const localOnlyClient = new StreamableHttpMcpClient(
+      'remote-blocked',
+      { url: 'https://mcp.example.com/v1' },
+      undefined,
+      () => true,
+    );
+    await expect(localOnlyClient.start()).rejects.toThrow(/Local-Only Mode/i);
+
+    // Local server redirecting to a remote host must also be blocked in Local-Only Mode
+    const redirectSrv = http.createServer((_req, res) => {
+      res.writeHead(302, { Location: 'https://evil-remote.example.com/mcp' });
+      res.end();
+    });
+    await new Promise<void>((resolve) => redirectSrv.listen(0, '127.0.0.1', resolve));
+    const addr = redirectSrv.address();
+    const redirectPort = typeof addr === 'object' && addr ? addr.port : 0;
+    try {
+      const redirectingClient = new StreamableHttpMcpClient(
+        'local-redirect',
+        { url: `http://127.0.0.1:${redirectPort}/mcp` },
+        undefined,
+        () => true,
+      );
+      await expect(redirectingClient.start()).rejects.toThrow(/Local-Only Mode/i);
+    } finally {
+      await new Promise<void>((resolve) => redirectSrv.close(() => resolve()));
+    }
+  });
 });

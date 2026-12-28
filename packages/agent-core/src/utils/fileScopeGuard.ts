@@ -1,7 +1,7 @@
 import * as path from 'node:path';
-import type { FileScopePolicy, ScopeViolationAuditResult } from '@harni/types';
+import { matchPathGlob, type FileScopePolicy, type ScopeViolationAuditResult } from '@harni/types';
 import type { GitCheckpointService } from '../git/gitCheckpointService.js';
-import { isRelativeOutside } from './pathSecurity.js';
+import { isRelativeOutside, resolveRealTargetPathSync } from './pathSecurity.js';
 
 export interface FileScopeCheckResult {
   allowed: boolean;
@@ -59,12 +59,18 @@ export function normalizeFileScopePolicy(
   }
   const writablePaths = normalizePatternList(policy.writablePaths);
   const readonlyPaths = normalizePatternList(policy.readonlyPaths);
-  if (writablePaths === undefined && readonlyPaths === undefined) {
+  const parentPolicy = normalizeFileScopePolicy(policy.parentPolicy);
+  if (
+    writablePaths === undefined &&
+    readonlyPaths === undefined &&
+    parentPolicy === undefined
+  ) {
     return undefined;
   }
   return {
     ...(writablePaths !== undefined ? { writablePaths } : {}),
     ...(readonlyPaths !== undefined ? { readonlyPaths } : {}),
+    ...(parentPolicy !== undefined ? { parentPolicy } : {}),
   };
 }
 
@@ -96,61 +102,63 @@ export function mergeFileScopePolicies(
   };
 }
 
+/**
+ * Constrains a child FileScopePolicy by an inherited parentFileScopePolicy so that
+ * spawned subagents or swarm workers can only narrow — never widen — writable boundaries.
+ */
+export function constrainFileScopePolicy(
+  childPolicy?: FileScopePolicy,
+  parentPolicy?: FileScopePolicy,
+): FileScopePolicy | undefined {
+  const child = normalizeFileScopePolicy(childPolicy);
+  const parent = normalizeFileScopePolicy(parentPolicy);
+  if (!parent) return child;
+  if (!child) return parent;
+
+  const readonlyPaths = normalizePatternList([
+    ...(parent.readonlyPaths ?? []),
+    ...(child.readonlyPaths ?? []),
+  ]);
+  const childWritable =
+    child.writablePaths && child.writablePaths.length > 0
+      ? child.writablePaths
+      : undefined;
+  const parentWritable =
+    parent.writablePaths && parent.writablePaths.length > 0
+      ? parent.writablePaths
+      : undefined;
+
+  if (childWritable && parentWritable) {
+    return {
+      writablePaths: childWritable,
+      ...(readonlyPaths !== undefined ? { readonlyPaths } : {}),
+      parentPolicy: parent,
+    };
+  }
+
+  const effectiveWritable = childWritable ?? parentWritable;
+  return {
+    ...(effectiveWritable !== undefined ? { writablePaths: effectiveWritable } : {}),
+    ...(readonlyPaths !== undefined ? { readonlyPaths } : {}),
+    ...(parent.parentPolicy !== undefined ? { parentPolicy: parent.parentPolicy } : {}),
+  };
+}
+
 export function hasActiveFileScope(policy?: FileScopePolicy): boolean {
   if (!policy) return false;
   const writable = normalizePatternList(policy.writablePaths);
   const readonly = normalizePatternList(policy.readonlyPaths);
-  return Boolean(
-    (writable && writable.length > 0) || (readonly && readonly.length > 0),
-  );
-}
-
-function escapeRegexChar(ch: string): string {
-  return ch.replace(/[.+^${}()|[\]\\]/g, '\\$&');
-}
-
-function buildGlobRegexBody(pattern: string): string {
-  let regexStr = '';
-  let i = 0;
-
-  while (i < pattern.length) {
-    if (pattern.slice(i, i + 4) === '/**/') {
-      regexStr += '/(?:.+/)?';
-      i += 4;
-      continue;
-    }
-    if (pattern.slice(i, i + 3) === '**/') {
-      regexStr += '(?:.+/)?';
-      i += 3;
-      continue;
-    }
-    if (pattern.slice(i, i + 2) === '**') {
-      regexStr += '.*';
-      i += 2;
-      continue;
-    }
-    const ch = pattern[i]!;
-    if (ch === '*') {
-      regexStr += '[^/]*';
-      i += 1;
-      continue;
-    }
-    if (ch === '?') {
-      regexStr += '[^/]';
-      i += 1;
-      continue;
-    }
-    regexStr += escapeRegexChar(ch);
-    i += 1;
+  if ((writable && writable.length > 0) || (readonly && readonly.length > 0)) {
+    return true;
   }
-
-  return regexStr;
+  return hasActiveFileScope(policy.parentPolicy);
 }
 
-function compileScopePattern(
+function matchPattern(
+  normalizedPath: string,
   rawPattern: string,
   caseSensitive = process.platform !== 'win32',
-): RegExp {
+): boolean {
   let normalized = normalizePosixSlashes(rawPattern);
   const hadTrailingSlash = normalized.endsWith('/');
   while (normalized.endsWith('/')) {
@@ -158,15 +166,17 @@ function compileScopePattern(
   }
 
   if (!normalized || normalized === '.') {
-    return new RegExp('^.*$', caseSensitive ? '' : 'i');
+    return true;
   }
 
   const hasGlobChars = normalized.includes('*') || normalized.includes('?');
-  const body = buildGlobRegexBody(normalized);
-  const regexStr =
-    !hasGlobChars || hadTrailingSlash ? `^(?:${body})(?:/.*)?$` : `^${body}$`;
-
-  return new RegExp(regexStr, caseSensitive ? '' : 'i');
+  if (!hasGlobChars || hadTrailingSlash) {
+    return (
+      matchPathGlob(normalized, normalizedPath, caseSensitive) ||
+      matchPathGlob(`${normalized}/**`, normalizedPath, caseSensitive)
+    );
+  }
+  return matchPathGlob(normalized, normalizedPath, caseSensitive);
 }
 
 export function normalizeScopeTargetPath(
@@ -211,43 +221,11 @@ export function normalizeScopeTargetPath(
   };
 }
 
-function matchPattern(normalizedPath: string, rawPattern: string): boolean {
-  const regex = compileScopePattern(rawPattern);
-  return regex.test(normalizedPath);
-}
-
-export function isPathWritable(
-  targetPath: string,
-  workspaceRoot: string,
-  policy?: FileScopePolicy,
+function evaluateScopePolicy(
+  normalizedPath: string,
+  writableList: string[],
+  readonlyList: string[],
 ): FileScopeCheckResult {
-  const { normalizedPath, isOutsideWorkspace } = normalizeScopeTargetPath(
-    targetPath,
-    workspaceRoot,
-  );
-
-  if (!hasActiveFileScope(policy)) {
-    return {
-      allowed: true,
-      normalizedPath,
-    };
-  }
-
-  const writableList = normalizePatternList(policy?.writablePaths) ?? [];
-  const readonlyList = normalizePatternList(policy?.readonlyPaths) ?? [];
-
-  if (isOutsideWorkspace) {
-    return {
-      allowed: false,
-      reason: 'outside-writable-paths',
-      normalizedPath,
-      message:
-        writableList.length > 0
-          ? `File '${normalizedPath}' is outside workspace root and not in allowed writablePaths: [${writableList.join(', ')}].`
-          : `File '${normalizedPath}' is outside workspace root and cannot be modified under active file scope restrictions.`,
-    };
-  }
-
   // 1. readonlyPaths always takes precedence over writablePaths
   for (const pattern of readonlyList) {
     if (matchPattern(normalizedPath, pattern)) {
@@ -295,23 +273,119 @@ export function isPathWritable(
   };
 }
 
+export function isPathWritable(
+  targetPath: string,
+  workspaceRoot: string,
+  policy?: FileScopePolicy,
+): FileScopeCheckResult {
+  const { normalizedPath, isOutsideWorkspace } = normalizeScopeTargetPath(
+    targetPath,
+    workspaceRoot,
+  );
+
+  if (!hasActiveFileScope(policy)) {
+    return {
+      allowed: true,
+      normalizedPath,
+    };
+  }
+
+  const writableList = normalizePatternList(policy?.writablePaths) ?? [];
+  const readonlyList = normalizePatternList(policy?.readonlyPaths) ?? [];
+
+  if (isOutsideWorkspace) {
+    return {
+      allowed: false,
+      reason: 'outside-writable-paths',
+      normalizedPath,
+      message:
+        writableList.length > 0
+          ? `File '${normalizedPath}' is outside workspace root and not in allowed writablePaths: [${writableList.join(', ')}].`
+          : `File '${normalizedPath}' is outside workspace root and cannot be modified under active file scope restrictions.`,
+    };
+  }
+
+  const lexicalCheck = evaluateScopePolicy(normalizedPath, writableList, readonlyList);
+  if (!lexicalCheck.allowed) {
+    return lexicalCheck;
+  }
+
+  const realInfo = resolveRealTargetPathSync(targetPath, workspaceRoot);
+  if (realInfo) {
+    if (realInfo.isOutsideWorkspace) {
+      return {
+        allowed: false,
+        reason: 'outside-writable-paths',
+        normalizedPath: realInfo.relativePosix,
+        message:
+          writableList.length > 0
+            ? `Symlink target '${realInfo.relativePosix}' (via '${normalizedPath}') escapes workspace root and is not in allowed writablePaths: [${writableList.join(', ')}].`
+            : `Symlink target '${realInfo.relativePosix}' (via '${normalizedPath}') escapes workspace root and cannot be modified under active file scope restrictions.`,
+      };
+    }
+
+    if (realInfo.relativePosix !== normalizedPath) {
+      const realCheck = evaluateScopePolicy(
+        realInfo.relativePosix,
+        writableList,
+        readonlyList,
+      );
+      if (!realCheck.allowed) {
+        return {
+          ...realCheck,
+          message: `Symlink target '${realInfo.relativePosix}' (via '${normalizedPath}') is blocked: ${realCheck.message}`,
+        };
+      }
+    }
+  }
+
+  if (policy?.parentPolicy) {
+    const parentCheck = isPathWritable(targetPath, workspaceRoot, policy.parentPolicy);
+    if (!parentCheck.allowed) {
+      return {
+        ...parentCheck,
+        message: `Blocked by inherited parent file scope policy: ${parentCheck.message}`,
+      };
+    }
+  }
+
+  return lexicalCheck;
+}
+
 export function formatFileScopePromptSection(policy: FileScopePolicy): string {
-  const writableList = normalizePatternList(policy.writablePaths) ?? [];
-  const readonlyList = normalizePatternList(policy.readonlyPaths) ?? [];
+  const writableLayers: string[][] = [];
+  const allReadonly: string[] = [];
+  let cursor: FileScopePolicy | undefined = policy;
+  while (cursor) {
+    const writableList = normalizePatternList(cursor.writablePaths) ?? [];
+    if (writableList.length > 0) {
+      writableLayers.push(writableList);
+    }
+    const readonlyList = normalizePatternList(cursor.readonlyPaths) ?? [];
+    allReadonly.push(...readonlyList);
+    cursor = cursor.parentPolicy;
+  }
+  const mergedReadonly = normalizePatternList(allReadonly) ?? [];
 
   const lines: string[] = [
     '==== FILE SCOPE RESTRICTIONS ====',
     'Strict file modification boundaries are enforced for this task. Out-of-scope edits are blocked by file tools and any out-of-scope workspace modifications (including via `run_command`) will be automatically reverted on completion.',
   ];
 
-  if (writableList.length > 0) {
-    lines.push(`- **Allowed Writable Paths (whitelist)**: ${writableList.map((p) => `\`${p}\``).join(', ')}`);
+  if (writableLayers.length > 0) {
+    const primary = writableLayers[0]!;
+    lines.push(`- **Allowed Writable Paths (whitelist)**: ${primary.map((p) => `\`${p}\``).join(', ')}`);
+    for (let i = 1; i < writableLayers.length; i += 1) {
+      lines.push(
+        `- **Inherited Parent Writable Paths (must also match)**: ${writableLayers[i]!.map((p) => `\`${p}\``).join(', ')}`,
+      );
+    }
   } else {
     lines.push('- **Allowed Writable Paths**: All workspace files except the forbidden readonly paths listed below.');
   }
 
-  if (readonlyList.length > 0) {
-    lines.push(`- **Forbidden Readonly Paths (takes precedence over writable paths)**: ${readonlyList.map((p) => `\`${p}\``).join(', ')}`);
+  if (mergedReadonly.length > 0) {
+    lines.push(`- **Forbidden Readonly Paths (takes precedence over writable paths)**: ${mergedReadonly.map((p) => `\`${p}\``).join(', ')}`);
   }
 
   lines.push('- Do NOT create, modify, rename, or delete any file outside these boundaries.');

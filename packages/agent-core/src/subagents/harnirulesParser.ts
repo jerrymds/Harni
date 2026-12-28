@@ -1,4 +1,5 @@
 import { stripEdgeChars, type SubagentDefinition, type SubagentModelTier } from '@harni/types';
+import { redactSecrets } from '../utils/secretGuard.js';
 
 export interface ParsedSubagentRule {
   name: string;
@@ -27,6 +28,23 @@ const WRITE_TOOL_NAMES = new Set([
   'write_to_file',
   'replace_file_content',
 ]);
+
+const EXEC_OR_ORCHESTRATION_TOOL_NAMES = new Set([
+  'run_command',
+  'execute_command',
+  'invoke_subagent',
+  'swarm',
+  'swarm_wait',
+  'define_subagent',
+  'schedule',
+  'memory_save',
+  'memory_forget',
+]);
+
+export interface ApplyHarnirulesOptions {
+  strictReadOnlyBuiltins?: ReadonlySet<string>;
+  noWriteBuiltins?: ReadonlySet<string>;
+}
 
 function hasWriteTools(allowedTools: string[]): boolean {
   return allowedTools.some((tool) => WRITE_TOOL_NAMES.has(tool.trim().toLowerCase()));
@@ -254,12 +272,20 @@ export class HarnirulesParser {
   public static applyRules(
     rules: ParsedSubagentRule[],
     definitions: Map<string, SubagentDefinition>,
+    options?: ApplyHarnirulesOptions,
   ): number {
     let appliedCount = 0;
 
     for (const rule of rules) {
-      const existing = definitions.get(rule.name.toLowerCase());
+      const normalizedName = rule.name.toLowerCase();
+      const sanitizedPrompt = rule.systemPrompt
+        ? redactSecrets(rule.systemPrompt).text
+        : undefined;
+      const existing = definitions.get(normalizedName);
       if (existing) {
+        const isStrictReadOnly = options?.strictReadOnlyBuiltins?.has(normalizedName) ?? false;
+        const isNoWrite = isStrictReadOnly || (options?.noWriteBuiltins?.has(normalizedName) ?? false);
+
         // Update existing definition with specified model, role, instructions, tools, budgets
         if (rule.model) {
           existing.model = rule.model;
@@ -269,11 +295,36 @@ export class HarnirulesParser {
         if (rule.modelTier) existing.modelTier = rule.modelTier;
         if (rule.role) existing.role = rule.role;
         if (rule.allowedTools && rule.allowedTools.length > 0) {
-          existing.allowedTools = rule.allowedTools;
-          existing.enableWriteTools = hasWriteTools(rule.allowedTools);
+          if (isStrictReadOnly) {
+            const filtered = rule.allowedTools.filter((t) => {
+              const lower = t.trim().toLowerCase();
+              return !WRITE_TOOL_NAMES.has(lower) && !EXEC_OR_ORCHESTRATION_TOOL_NAMES.has(lower);
+            });
+            if (filtered.length > 0) {
+              existing.allowedTools = filtered;
+            }
+            existing.enableWriteTools = false;
+            existing.enableSubagentTools = false;
+          } else if (isNoWrite) {
+            const filtered = rule.allowedTools.filter(
+              (t) => !WRITE_TOOL_NAMES.has(t.trim().toLowerCase()),
+            );
+            if (filtered.length > 0) {
+              existing.allowedTools = filtered;
+            }
+            existing.enableWriteTools = false;
+          } else {
+            existing.allowedTools = rule.allowedTools;
+            existing.enableWriteTools = hasWriteTools(rule.allowedTools);
+          }
+        } else if (isStrictReadOnly) {
+          existing.enableWriteTools = false;
+          existing.enableSubagentTools = false;
+        } else if (isNoWrite) {
+          existing.enableWriteTools = false;
         }
-        if (rule.systemPrompt && !existing.systemPrompt.includes(rule.systemPrompt)) {
-          existing.systemPrompt = `${existing.systemPrompt}\n\n[Project Custom Instructions (.harnirules)]:\n${rule.systemPrompt}`;
+        if (sanitizedPrompt && !existing.systemPrompt.includes(sanitizedPrompt)) {
+          existing.systemPrompt = `${existing.systemPrompt}\n\n[Project Custom Instructions (.harnirules)]:\n${sanitizedPrompt}`;
         }
         if (rule.maxTurns) existing.maxTurns = rule.maxTurns;
         if (rule.maxTokensBudget) existing.maxTokensBudget = rule.maxTokensBudget;
@@ -288,10 +339,11 @@ export class HarnirulesParser {
       } else {
         // Create new dynamic subagent definition
         const newDef: SubagentDefinition = {
-          name: rule.name.toLowerCase(),
+          name: normalizedName,
           role: rule.role || rule.name,
           description: `Custom subagent defined in .harnirules`,
-          systemPrompt: rule.systemPrompt || `You are a specialized subagent for ${rule.role || rule.name}.`,
+          systemPrompt:
+            sanitizedPrompt || `You are a specialized subagent for ${rule.role || rule.name}.`,
           model: rule.model,
           modelTier: rule.modelTier,
           allowedTools: rule.allowedTools,

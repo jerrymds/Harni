@@ -670,5 +670,40 @@ describe('P0-3 File Scope Guard (writablePaths / readonlyPaths + auto-revert)', 
 
       await engine.dispose();
     });
+
+    it('blocks symlink targets inside writablePaths that point to readonlyPaths or outside workspace', async () => {
+      const wsRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'harni-scope-symlink-ws-'));
+      const outsideDir = await fs.mkdtemp(path.join(os.tmpdir(), 'harni-scope-symlink-ext-'));
+      try {
+        await fs.mkdir(path.join(wsRoot, 'src'), { recursive: true });
+        await fs.mkdir(path.join(wsRoot, 'protected'), { recursive: true });
+        await fs.writeFile(path.join(wsRoot, 'protected', 'secret.ts'), 'export const s = 1;\n', 'utf-8');
+        await fs.writeFile(path.join(outsideDir, 'ext.ts'), 'export const e = 1;\n', 'utf-8');
+
+        const linkToProtected = path.join(wsRoot, 'src', 'link_protected');
+        const linkToOutside = path.join(wsRoot, 'src', 'link_outside');
+        const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+        await fs.symlink(path.join(wsRoot, 'protected'), linkToProtected, linkType);
+        await fs.symlink(outsideDir, linkToOutside, linkType);
+
+        const policy = {
+          writablePaths: ['src/**'],
+          readonlyPaths: ['protected/**'],
+        };
+
+        const protectedRes = isPathWritable('src/link_protected/secret.ts', wsRoot, policy);
+        expect(protectedRes.allowed).toBe(false);
+        expect(protectedRes.reason).toBe('readonly-path');
+        expect(protectedRes.message).toMatch(/symlink target/i);
+
+        const outsideRes = isPathWritable('src/link_outside/ext.ts', wsRoot, policy);
+        expect(outsideRes.allowed).toBe(false);
+        expect(outsideRes.reason).toBe('outside-writable-paths');
+        expect(outsideRes.message).toMatch(/symlink target/i);
+      } finally {
+        await fs.rm(wsRoot, { recursive: true, force: true }).catch(() => {});
+        await fs.rm(outsideDir, { recursive: true, force: true }).catch(() => {});
+      }
+    });
   });
 });

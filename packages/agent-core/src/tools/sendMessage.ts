@@ -44,6 +44,7 @@ export class SendMessageTool extends BaseTool<SendMessageParams> {
       const reply = await context.subagentManager.sendMessage(
         params.subagentId,
         params.message,
+        context.sessionId,
       );
       return {
         toolCallId: '',

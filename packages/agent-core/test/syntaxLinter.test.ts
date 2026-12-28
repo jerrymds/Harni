@@ -321,4 +321,47 @@ describe('SyntaxLinterService.checkWorkspaceEslint (execFile safety & resolution
       await fs.rm(monorepoRoot, { recursive: true, force: true });
     }
   });
+
+  it('strips host secrets from ESLint child process environment', async () => {
+    const isolatedRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'harni-eslint-env-strip-'));
+    const prevAuth = process.env.AUTH_TOKEN;
+    const prevKey = process.env.ANTHROPIC_API_KEY;
+    process.env.AUTH_TOKEN = 'host_super_secret_token';
+    process.env.ANTHROPIC_API_KEY = 'sk-ant-host-secret';
+    try {
+      await fs.writeFile(path.join(isolatedRoot, 'eslint.config.js'), 'export default [];\n', 'utf-8');
+      const eslintBinDir = path.join(isolatedRoot, 'node_modules', 'eslint', 'bin');
+      await fs.mkdir(eslintBinDir, { recursive: true });
+      await fs.writeFile(
+        path.join(eslintBinDir, 'eslint.js'),
+        `
+        const fs = require('node:fs');
+        const path = require('node:path');
+        fs.writeFileSync(path.join(process.cwd(), 'env.json'), JSON.stringify({
+          hasAuthToken: 'AUTH_TOKEN' in process.env,
+          hasAnthropicKey: 'ANTHROPIC_API_KEY' in process.env,
+        }), 'utf8');
+        process.stdout.write('[]');
+        `,
+        'utf-8',
+      );
+      const target = path.join(isolatedRoot, 'check.ts');
+      await fs.writeFile(target, 'export const a = 1;\n', 'utf-8');
+      await SyntaxLinterService.checkWorkspaceEslint(target, isolatedRoot);
+
+      const recordedEnv = JSON.parse(
+        await fs.readFile(path.join(isolatedRoot, 'env.json'), 'utf-8'),
+      );
+      expect(recordedEnv).toEqual({
+        hasAuthToken: false,
+        hasAnthropicKey: false,
+      });
+    } finally {
+      if (prevAuth === undefined) delete process.env.AUTH_TOKEN;
+      else process.env.AUTH_TOKEN = prevAuth;
+      if (prevKey === undefined) delete process.env.ANTHROPIC_API_KEY;
+      else process.env.ANTHROPIC_API_KEY = prevKey;
+      await fs.rm(isolatedRoot, { recursive: true, force: true });
+    }
+  });
 });
