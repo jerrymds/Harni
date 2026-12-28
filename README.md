@@ -9,7 +9,7 @@
 繁體中文 | [English](README.en.md)
 
 > **純網頁零安裝的自主 Coding Agent 開發平台（Web-based Autonomous Coding Agent IDE）**  
-> 打開瀏覽器即可在完整雙欄 IDE（Monaco + Diff + Xterm.js）中指揮多代理人協作寫碼，結合 **Git Worktree 隔離沙盒與 Checkpoint 時間軸還原安全網**、**SQLite 混合長期記憶**，以及**既有訂閱 OAuth × 本機離線模型（Ollama / LM Studio / vLLM）通吃**的彈性模型架構。
+> 打開瀏覽器即可在完整雙欄 IDE（Monaco + Diff + Xterm.js）中指揮多代理人協作寫碼，結合 **Git Worktree / OS Sandbox（`bubblewrap` / `Seatbelt`）隔離與 Checkpoint 時間軸還原**、**User Lifecycle Hooks**、**SQLite 混合長期記憶與雙層 Token/Cost 追蹤**、**Headless CLI**，以及**既有訂閱 OAuth × 本機離線模型（Ollama / LM Studio / vLLM）通吃**的彈性模型架構。
 
 ![harni-mission-control](docs/assets/harni-mission-control.png)
 
@@ -39,6 +39,8 @@ Harni 將「安全敢用」拆解為三層防線：
    - **Git Worktree 隔離沙盒**：在 `.harni-worktrees/<sessionId>` 建立獨立分支（Windows NTFS Junction / POSIX Symlink 共用 `node_modules` 零額外磁碟開銷），支援 Swarm `share` / `branch` 隔離複製、完成後自動合併（`autoMergeWorktree`），以及於 `DiffReviewPanel` 一站式切換審核隔離分支並執行「接受並合併（Accept & Merge）」、「捨棄分支（Discard）」或透過 `/api/worktrees/create-pr`（`gh` CLI）一鍵推送並「發起 PR（Create PR）」。
    - **極簡雙模式與唯讀護欄**：可一鍵切換 `code`（自主開發）與 `ask`（唯讀探索），`ask` 模式下強制攔截檔案寫入與終端機副作用工具。
    - **逐任務／逐代理人檔案範圍限制（`FileScopeGuard`）**：支援透過 `startTask`、`invoke_subagent`、`swarm (action="add")` 或 `.harnirules/sub-agent.md` 指定 `writablePaths`（允許白名單）與 `readonlyPaths`（禁止黑名單，優先級更高）；由 `ToolGuardPlugin` 事前攔截越界寫檔並注入系統提示詞，且於任務結束與 Worktree 合併前透過 Git 比對自動還原越界修改（完整保護啟動前原有之 baseline dirty 檔案）。
+   - **OS 層級沙盒隔離（`OsSandbox`）**：支援 Linux **`bubblewrap` (`bwrap`)** 與 macOS **`Seatbelt` (`sandbox-exec`)**（預設對不支援平台採 fail-closed 保護），限制僅工作區可寫、唯讀鎖定 `.git/hooks` 與 `.git/config`、遮罩敏感主機路徑（如 `~/.ssh`、`~/.aws`、`~/.harni/.master.key`）、隔離 `/tmp`，並提供三段網路政策（`disabled` / 經 DNS Rebinding 防護代理之 `allowlist` / `unrestricted`）與 Harni 伺服器本機連接埠自動封鎖；可透過 `/api/sandbox/*` 與設定面板 `OsSandboxSection` 管理。
+   - **使用者生命週期 Hooks（`UserHooksPlugin`）**：支援於 `PreToolUse`、`PostToolUse`、`UserPromptSubmit` 與 `Stop` 事件執行自訂 Shell Hooks，相容 Harni 陣列格式與 Claude Code 事件映射格式（`.harni/hooks.json`、`.harni/hooks.local.json`，專案層級預設需明確開啟信任）。支援 exit code `2` 阻擋、JSON `allow` / `block` / `deny` / `ask`（`ask` 可穿透 `autoApprove`）、`updatedInput`（會再次經 `FileScopeGuard` 驗證）、`updatedPrompt`、`additionalContext`、`maxStopContinuations` 防無限迴圈上限與選配 OS Sandbox 執行，並內建視覺化／JSON 雙編輯器、範本、一鍵測試與執行歷史（`UserHooksSection`、`/api/hooks/*`）。
 2. **改動中「邊做邊修」自癒閉環**：
    - **即時語法與 Linter 回饋**：每次 `write_file` 或 `edit_file` 後，即時以 TypeScript Compiler AST（< 5ms）與 ESLint 檢查單檔語法與規則錯誤，將行號與修復指引附加於工具結果中，促使模型下一輪立即修正。
    - **統一四階段驗證與自動修復閉環（`VerificationRunner` + `AutoTestRepairPlugin`）**：修改完成後自動依技術棧探測並串聯執行 `typecheck` → `lint` → `build` → `test` 管線（支援 Node.js `pnpm`/`yarn`/`bun`/`npm`、Rust、Go 與 Python，並對輸出執行憑證脫敏），任一階段失敗時擷取錯誤堆疊注入下一輪自動修復，並具備熔斷保護。
@@ -54,11 +56,13 @@ Harni 將「安全敢用」拆解為三層防線：
 ### 5. 訂閱 OAuth × 本地離線模型通吃
 - **直接使用既有訂閱額度**：整合 Google Antigravity（官方 OAuth + 原生 `agy acp` 與即時配額池監控）、Anthropic Claude（Pro / Max PKCE）、OpenAI（Plus / Pro Codex PKCE）與 Google Gemini API（AI Studio 1M Context）。
 - **全本機開源模型免 Key 運行與一鍵純本機隱私模式**：內建 Ollama 支援與 LM Studio / vLLM 市集一鍵預設，`localhost` / `127.0.0.1` 免 API Key 即可驅動主對話與長期記憶 Embedding；並提供「純本機隱私模式（Local-Only Mode）」一鍵鎖定，硬性攔截任何對外雲端 API 連線。
+- **多供應商決策模型與雙層 Token / Cost 追蹤**：`DecisionService` 支援 Gemini Decisions 與 SystemOne 相容端點（含本機 Ollama `/v1/systemone`）用於子代理人意圖分類與記憶重排；`UsageTrackingService` 將 **Production（主代理人＋子代理人）** 與 **Decision** 雙層 Token 用量與預估美元成本分層統計並持久化至 SQLite（`session_usage`），即時呈現於頂部 `TokenCostPopover`、`DecisionModelStatsPanel` 與 `OrchestratorPanel`。
 
 <details>
 <summary><strong>展開查看進階引擎機制與內部架構細節</strong></summary>
 
-- **7 大內建 Workflow Plugins (`WorkflowPluginManager`)**：`ToolGuardPlugin`（模式安全護欄）、`GitWorkspacePlugin`（Git/Worktree 注入）、`RulesAndSkillsPlugin`（規則與技能推薦）、`ExperienceLearningPlugin`（自適應經驗學習）、`SyntaxDiagnosticsPlugin`（單檔 TS AST / ESLint 診斷）、`AutoTestRepairPlugin`（自動測試修復）與 `RateLimitPlugin`（TPM/RPM/RPD 429 診斷與 `RateLimitCard` 倒數建議），可透過 `/api/plugins` 與前端設定熱插拔啟停。
+- **8 大內建 Workflow Plugins (`WorkflowPluginManager`)**：`UserHooksPlugin`（使用者生命週期 Hooks，支援 `PreToolUse` / `PostToolUse` / `UserPromptSubmit` / `Stop`）、`ToolGuardPlugin`（模式安全護欄）、`GitWorkspacePlugin`（Git/Worktree 注入）、`RulesAndSkillsPlugin`（規則與技能推薦）、`ExperienceLearningPlugin`（自適應經驗學習）、`SyntaxDiagnosticsPlugin`（單檔 TS AST / ESLint 診斷）、`AutoTestRepairPlugin`（自動測試修復）與 `RateLimitPlugin`（TPM/RPM/RPD 429 診斷與 `RateLimitCard` 倒數建議），可透過 `/api/plugins` 與前端設定熱插拔啟停。
+- **多供應商決策路由與雙層用量帳本**：`DecisionService` 統一管理 Gemini Decisions 與 SystemOne 相容決策模型並回傳耗時／Token／費用事件；`UsageTrackingService` 負責雙層（Production vs Decision）Token 與費用預估、SQLite 持久化還原與跨會話彙總。
 - **Antigravity 原生 ACP 橋接細節**：透過 `HarniAcpMcpBridge`（In-Process Streamable HTTP MCP Bridge）結合 `AgyAcpSession` / `AgyAcpSessionPool`，提供 300s 預設 turn timeout、900s `maxActiveToolWaitMs` 活躍工具等待防護、`start(signal)` 中斷支援、Windows `taskkill` 超時清理與 `reapTimer` 週期性回收；在 `ask` 模式、Strict Orchestration 或唯讀子代理人下自動拒絕寫入／執行類原生工具。
 - **全端 i18n 協商與系統提示詞管線**：前端零依賴 `useI18n`（11 個領域翻譯字典、`harni_web_locale`）；後端 `resolveRequestLocale` 依序協商 `X-Harni-Locale`、`?lang=`、資料庫 `locale` 與 `Accept-Language`；`SystemPromptBuilder` 依 5 層架構（核心身份、工具規範、`.harnirules`、記憶庫、經驗卡片）與 4 級 Context Window 解析動態組裝提示詞；`DynamicSubagentHarness` 依意圖裁剪工具集。
 - **標準化核心工具集**：`read_file`、`write_file`、`edit_file`、`list_files`、`search_files`、`run_command`、`ask_question`、`invoke_subagent`、`swarm`、`swarm_wait`、`schedule`、`contrastive_probe`、`memory_search`、`memory_save`、`memory_forget`。
@@ -222,6 +226,31 @@ pnpm package:desktop:linux
 
 ---
 
+## Headless CLI（`@harni/cli`）
+
+除了 Web IDE 與 Electron 桌面版外，Harni 也提供無頭命令列工具（`pnpm cli` / `harni`），便於 CI/CD 自動化、腳本整合與遠端伺服器環境使用：
+
+- **`harni exec`**（或直接以 `-p` / stdin 管線傳入提示詞）：執行無頭自主開發任務，支援 `text` / `json` / `jsonl` 輸出格式、`--yes` 自動核准、`--auto-test`、`--local-only`、OS Sandbox 與 User Hooks。
+- **`harni verify`**：獨立執行統一四階段驗證管線（`typecheck`、`lint`、`build`、`test`）。
+- **`harni sandbox status`**：檢測當前平台 OS Sandbox（`bubblewrap` / `Seatbelt`）可用性與有效設定。
+- **`harni hooks status`**：檢視全域、DB 與工作區偵測到的 Hooks 規則與設定狀態。
+
+```bash
+# 以 JSONL 串流模式執行無頭任務並自動驗證
+pnpm cli exec "修復 utils.ts 的型別錯誤並補齊測試" --format jsonl --yes --auto-test
+
+# 啟用 OS Sandbox 並僅允許存取指定網域
+pnpm cli exec "安裝測試套件並執行驗證" --yes --sandbox --sandbox-network allowlist --sandbox-allow-domain registry.npmjs.org
+
+# 載入自訂 Hooks 設定檔
+pnpm cli exec "重構 API 路由" --yes --hooks-config .harni/hooks.json
+
+# 獨立執行四階段驗證管線
+pnpm cli verify --stages typecheck,lint,test
+```
+
+---
+
 ## 安全性須知與縱深防禦
 
 > [!CAUTION]
@@ -232,7 +261,8 @@ pnpm package:desktop:linux
 
 **已實作的縱深防禦機制**：
 - **加密保險箱與交易原子性**：所有 API Key、OAuth Token 與 MCP OAuth 憑證均透過 PBKDF2/Scrypt 與 **AES-256-GCM** 加密存入本地 SQLite（`~/.harni/harni.db`），並以 `runInTransaction` 確保寫入原子性。
-- **SSRF 與 WebSocket 連線防護**：內建雲端 Metadata（`169.254.169.254` 等）與 Link-local 位址之 **SSRF 防護**、**WebSocket Origin 白名單驗證**，以及 **Timing-safe Token 比對**（防範時序側信道攻擊）。
+- **SSRF、DNS Rebinding 與 CSRF 防護**：內建雲端 Metadata（`169.254.169.254` 等）與 Link-local 位址之 **SSRF 防護**（含嚴格 IPv4/IPv6 CIDR 解析 `ipUtils.ts`）、本機綁定 `Host` 標頭驗證（`isTrustedLoopbackHostHeader` 防範 DNS Rebinding）、狀態變更與具副作用 GET 端點之跨來源／`Sec-Fetch-Site: cross-site` CSRF 攔截、**WebSocket Origin 白名單驗證**，以及 **Timing-safe Token 比對**（防範時序側信道攻擊）。
+- **OS Sandbox、Electron 臨時權杖與子行程環境隔離**：Electron 啟動時自動產生 32-byte 臨時 `desktopAuthToken` 並透過 `session.webRequest` 注入本地 API/WS 請求（同時攔截 `will-attach-webview`）；衍生之終端、MCP、Hook 與 Sandbox 子行程統一透過 `stripSensitiveChildEnv` 移除敏感主機金鑰。
 - **DoS / OOM 串流防護**：HTTP 請求即時計數串流大小，超過 10MB 硬上限立即熔斷並回傳 `413 Payload Too Large`。
 - **路徑與工作區邊界防護**：透過 `pathSecurity.ts` 防範懸空符號連結（Dangling Symlink）與目錄穿越、`workspaceSecurity.ts` 驗證工作區白名單、前端 `safeUrlTransform` / `redactUrlToken` 遮罩敏感權杖，以及 Electron `openExternal` 安全協定白名單。
 - **秘密檔案防護與輸出憑證脫敏（`SecretGuard`）**：內建 `SecretGuard` 預設阻擋 `read_file` / `write_file` / `edit_file` 存取 `.env`、`.env.*`（`.env.example` / `.env.sample` / `.env.template` / `.env.dist` 範本除外）、金鑰與憑證檔（`*.pem`、`*.key`、`id_rsa`、`secrets.json`、`credentials.json`、`service-account*.json`、`.npmrc` 等），並於 `list_files` 與 `search_files` 統一套用 `.harniignore`（支援 `!pattern` 否定放行）與 `.gitignore` 過濾；同時透過 `redactSecrets()` 於 `run_command` 與 `ToolGuardPlugin` 自動遮罩工具輸出中的高風險憑證（API Key、Token、Bearer、PEM 私鑰區塊、含密碼 DB 連線字串與敏感環境變數）。
@@ -248,12 +278,13 @@ pnpm package:desktop:linux
 ```
 harni/
 ├── packages/
-│   ├── types/               # 前後端共用 TypeScript 型別合約（WebSocket/Swarm/Memory/Verification/FileScope/Worktree/Quota/i18n）與共用 localOnly 守衛
-│   └── agent-core/          # 獨立 Coding Agent 核心引擎 (狀態機, Subagents, Swarm 2.0, Memory, Scheduler, Plugins, Harness, ACP Bridge, VerificationRunner, SecretGuard, FileScopeGuard, LocalOnlyGuard, Git/PR, MCP)
+│   ├── types/               # 前後端共用 TypeScript 型別合約（WebSocket/Swarm/Memory/Verification/FileScope/Worktree/Quota/Sandbox/Hooks/Pricing/Usage/i18n）與零依賴 localOnly / ipUtils 守衛
+│   ├── agent-core/          # 獨立 Coding Agent 核心引擎 (狀態機, Subagents, Swarm 2.0, Memory, Scheduler, 8 大 Plugins, Harness, ACP Bridge, VerificationRunner, OS Sandbox, User Hooks, Dual-Layer Usage, SecretGuard, FileScopeGuard, LocalOnlyGuard, Git/PR, MCP)
+│   └── cli/                 # Headless CLI 工具 (@harni/cli：exec, verify, sandbox status, hooks status)
 └── apps/
-    ├── server/              # Node.js HTTP (DoS/SSRF防護) + WebSocket + PTY 終端 + SQLite 加密保險箱/記憶庫/Swarm持久化 + 模組化路由
-    ├── web/                 # React 19 + Vite + TailwindCSS + Monaco + Xterm.js + Mission Control + Diff Review + MemoryManager
-    └── desktop/             # Electron 37 跨平台桌面殼層 (支援 Windows NSIS / macOS dmg+zip / Linux AppImage+deb 打包、共用 ~/.harni/harni.db 與安全協定白名單)
+    ├── server/              # Node.js HTTP (DoS/SSRF/CSRF/DNS Rebinding 防護) + WebSocket + PTY 終端 + SQLite 加密保險箱/記憶庫/用量/Swarm持久化 + 模組化路由
+    ├── web/                 # React 19 + Vite + TailwindCSS + Monaco + Xterm.js + Mission Control + Diff Review + TokenCostPopover + OS Sandbox/Hooks 設定 + MemoryManager
+    └── desktop/             # Electron 37 跨平台桌面殼層 (Windows NSIS / macOS dmg+zip / Linux AppImage+deb 打包、臨時 desktopAuthToken、共用 ~/.harni/harni.db 與圖示資源)
 ```
 
 ```mermaid
@@ -279,13 +310,13 @@ graph TD
     subgraph AgentCore["Agent Core Engine (packages/agent-core)"]
         Session_Tasks["Multi-Session Task Manager<br/>(對話隔離與背景並行排程)"]
         State_Machine["Task State Machine<br/>(code/ask 雙模式、思考、工具調用、自癒閉環)"]
-        Plugin_Mgr["WorkflowPluginManager<br/>(ToolGuard 等 7 大生命週期插件)"]
+        Plugin_Mgr["WorkflowPluginManager<br/>(ToolGuard/UserHooks 等 8 大插件)"]
         Subagent_Mgr["Subagent Orchestrator<br/>(Strict Orchestration、modelTierMap、Fork、Worktree)"]
         Swarm_Sched["Scheduler, SwarmBoard & StallMonitor<br/>(Cron/Timer、多頻道看板、swarm_wait、停滯偵測)"]
-        Memory_Sys["Long-Term Memory System<br/>(SQLite FTS5、RRF 混合檢索、Ollama Embedding、Reflector)"]
+        Memory_Sys["Long-Term Memory & Dual-Layer Usage<br/>(SQLite FTS5、RRF、DecisionService、UsageTracking)"]
         Harness_Exp["Harness & ExperienceManager<br/>(動態意圖裁剪、經驗提煉、ContrastiveProbe)"]
         ACP_Bridge["HarniAcpMcpBridge & AgyAcpSessionPool<br/>(Antigravity ACP MCP 橋接與會話池回收)"]
-        Auto_Tester["Unified Verification & Syntax Linter<br/>(typecheck/lint/build/test 管線、TS AST / ESLint)"]
+        Auto_Tester["Unified Verification & OS Sandbox<br/>(typecheck/lint/build/test、bubblewrap/Seatbelt)"]
         Git_Checkpoint["Git Checkpoint Service<br/>(影子快照、Worktree 隔離複製、自動合併與一鍵 PR)"]
         MCP_Client["MCP Client / Manager<br/>(stdio / Streamable HTTP + OAuth 2.0)"]
         LLM_Adapter["Multi-Provider Adapters & Local-Only Guard<br/>(Antigravity ACP, Gemini, Claude, OpenAI, Ollama/LM Studio/vLLM)"]
@@ -324,11 +355,12 @@ graph TD
 
 | 套件路徑 | 說明 |
 | :--- | :--- |
-| **`packages/types`** (`@harni/types`) | 前後端共用 TypeScript 型別合約、WebSocket 事件協定（`ServerToClientEvents`, `ClientToServerEvents`）、Subagent、Swarm 2.0、Memory、Schedule、WorkflowPlugin、VerificationReport、FileScopePolicy、WorktreeTarget / PR、AntigravityQuota、Diagnostics、QuestionPrompt、RateLimitInfo、AutoTest、多語系型別（`AppLocale`, `i18n.ts`）與零依賴本機端點守衛（`localOnly.ts`） |
-| **`packages/agent-core`** (`@harni/agent-core`) | 獨立 Coding Agent 核心引擎：任務狀態機（`engine.ts`）、5 層系統提示詞組裝（`prompts/`）、7 大生命週期插件（`plugins/`）、階層式子代理人與嚴格編排（`subagents/`）、長期記憶與 Ollama Embedding 混合檢索（`memory/`）、動態裁剪與對比探測（`harness/`）、排程與 Swarm 2.0（`scheduler/`, `swarm/`）、stdio / Streamable HTTP + OAuth 2.0 MCP（`mcp/`）、ACP 橋接與本地／雲端服務商適配器（`providers/`）、統一四階段驗證管線 `VerificationRunner` 與 TS AST / ESLint 診斷（`testing/`, `diagnostics/`）、Git 影子快照、Worktree 與一鍵 PR（`git/`）、標準工具集（`tools/`）及 `SecretGuard` / `FileScopeGuard` / `LocalOnlyGuard` / 限流安全模組（`utils/`） |
-| **`apps/server`** (`@harni/server`) | Node.js HTTP + WebSocket + `node-pty` 伺服器、SQLite AES-256-GCM 加密保險箱與 Swarm 持久化 4 表（`runInTransaction`）、全端 i18n 協商（`i18n/`）、`workspaceSecurity.ts` 工作區白名單、SSRF 與 WebSocket Origin 防護、Timing-safe Token 比對、10MB 串流 DoS 防護、`AntigravityQuotaService`、`ModelService`（含 Ollama / Gemini 動態探索）、`/api/verification/*` 與 `/api/worktrees*`（含 `create-pr`）交付路由，以及 `POST /api/db/settings` 之 `local_only_mode` / `base_url_*` 反思端點即時熱同步 |
-| **`apps/web`** (`@harni/web`) | React 19 + Vite + TailwindCSS 網頁端 IDE，整合 Monaco Editor / Diff、Xterm.js、零依賴 `useI18n`、Mission Control / Swarm 2.0（`OrchestratorPanel`, `OrchestratorInspector`）、`DiffReviewPanel`、`CommandPalette`、`MermaidBlock`、`CheckpointTimelineDropdown`、`TurnAnchorRail`、`DocumentViewerDrawer`、`MemoryManager`、`ProviderModal`、`AntigravityQuotaPool`、`SubagentPanel`、`QuestionCard`、`RateLimitCard` 與 MCP 管理面板 |
-| **`apps/desktop`** (`@harni/desktop`) | Electron 37 跨平台桌面應用程式殼層，透過 `scripts/package-desktop.mjs` 與 `apps/desktop/scripts/dist.mjs` 支援打包 **Windows (NSIS `.exe`)**、**macOS (`.dmg` / `.zip`, arm64 + x64)** 與 **Linux (`.AppImage` / `.deb`, x64)**，並整合 `.github/workflows/release-desktop.yml` 自動建置與 Draft Release 流程；與 Web/Server 共用本地 SQLite 資料庫（`~/.harni/harni.db`），提供 `resolveDesktopLocale` 啟動錯誤多語系對話框與 `openExternal` 協定白名單 |
+| **`packages/types`** (`@harni/types`) | 前後端共用 TypeScript 型別合約、WebSocket 事件協定（`ServerToClientEvents`, `ClientToServerEvents`）、Subagent、Swarm 2.0、Memory、Schedule、WorkflowPlugin、VerificationReport、FileScopePolicy、WorktreeTarget / PR、AntigravityQuota、OsSandbox、UserHooks、Pricing / Usage、DecisionModel、多語系型別（`AppLocale`, `i18n.ts`）與零依賴守衛（`localOnly.ts`, `ipUtils.ts`） |
+| **`packages/agent-core`** (`@harni/agent-core`) | 獨立 Coding Agent 核心引擎：任務狀態機（`engine.ts`）、5 層系統提示詞組裝（`prompts/`）、8 大生命週期插件（含 `UserHooksPlugin`）、階層式子代理人與嚴格編排（`subagents/`）、長期記憶與 Ollama Embedding 混合檢索（`memory/`）、雙層 Token/Cost 追蹤（`usage/`）、多供應商決策模型（`decision/`）、OS Sandbox 與網路代理（`sandbox/`）、User Lifecycle Hooks（`hooks/`）、動態裁剪與對比探測（`harness/`）、排程與 Swarm 2.0（`scheduler/`, `swarm/`）、stdio / Streamable HTTP + OAuth 2.0 MCP（`mcp/`）、ACP 橋接與本地／雲端服務商適配器（`providers/`）、統一四階段驗證管線 `VerificationRunner` 與 TS AST / ESLint 診斷（`testing/`, `diagnostics/`）、Git 影子快照、Worktree 與一鍵 PR（`git/`）、標準工具集（`tools/`）及 `SecretGuard` / `FileScopeGuard` / `LocalOnlyGuard` / 限流安全模組（`utils/`） |
+| **`packages/cli`** (`@harni/cli`) | 無頭命令列工具（`harni exec`、`harni verify`、`harni sandbox status`、`harni hooks status`），支援 `text` / `json` / `jsonl` 輸出、唯讀讀取 DB 憑證與 `.env` 防外洩檢查、OS Sandbox 與 User Hooks 整合 |
+| **`apps/server`** (`@harni/server`) | Node.js HTTP + WebSocket + `node-pty` 伺服器、SQLite AES-256-GCM 加密保險箱與 Swarm／`session_usage` 持久化（`runInTransaction`）、全端 i18n 協商（`i18n/`）、`workspaceSecurity.ts` 工作區白名單、SSRF / DNS Rebinding / CSRF / WebSocket Origin 防護、Timing-safe Token 比對、10MB 串流 DoS 防護、`AntigravityQuotaService`、`ModelService`（含 Ollama / Gemini 動態探索）、`/api/sandbox/*`、`/api/hooks/*`、`/api/decision/usage*`、`/api/verification/*` 與 `/api/worktrees*`（含 `create-pr`）路由 |
+| **`apps/web`** (`@harni/web`) | React 19 + Vite + TailwindCSS 網頁端 IDE，整合 Monaco Editor / Diff、Xterm.js、零依賴 `useI18n`、Mission Control / Swarm 2.0（`OrchestratorPanel`, `OrchestratorInspector`）、`TokenCostPopover`、`DecisionModelStatsPanel`、`OsSandboxSection`、`UserHooksSection`、`DiffReviewPanel`、`CommandPalette`、`MermaidBlock`、`CheckpointTimelineDropdown`、`TurnAnchorRail`、`DocumentViewerDrawer`、`MemoryManager`、`ProviderModal`、`AntigravityQuotaPool`、`SubagentPanel`、`QuestionCard`、`RateLimitCard` 與 MCP 管理面板 |
+| **`apps/desktop`** (`@harni/desktop`) | Electron 37 跨平台桌面應用程式殼層，透過 `scripts/package-desktop.mjs` 與 `apps/desktop/scripts/dist.mjs` 支援打包 **Windows (NSIS `.exe`)**、**macOS (`.dmg` / `.zip`, arm64 + x64)** 與 **Linux (`.AppImage` / `.deb`, x64)**，內建跨平台應用圖示（`apps/desktop/build/`）、啟動臨時 `desktopAuthToken` 請求注入、`will-attach-webview` 阻擋、共用本地 SQLite 資料庫（`~/.harni/harni.db`）、`resolveDesktopLocale` 與 `openExternal` 協定白名單 |
 
 </details>
 
@@ -342,8 +374,9 @@ graph TD
 # 執行全專案自動化測試
 pnpm test
 
-# 分別測試核心引擎 / 後端伺服器 / 前端元件
+# 分別測試核心引擎 / CLI / 後端伺服器 / 前端元件
 pnpm test:core
+pnpm test:cli
 pnpm test:server
 pnpm test:web
 
