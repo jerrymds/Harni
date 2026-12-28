@@ -235,21 +235,45 @@ export class McpClient implements IMcpClient {
     this.stderrDecoder = new StringDecoder('utf8');
     this.discardingOversizedLine = false;
 
-    const mergedEnv = { ...stripSensitiveChildEnv(process.env), ...this.config.env };
-    const spawnSpec = buildWindowsMcpSpawnSpec(
-      this.config.command,
-      this.config.args ?? [],
-      process.env,
-    );
+    const command = this.config.command;
+    const rawArgs = this.config.args ?? [];
+    assertNoControlChars(command, 'command');
+    for (const arg of rawArgs) {
+      assertNoControlChars(arg, 'argument');
+    }
 
-    const child = spawn(spawnSpec.command, spawnSpec.args, {
-      cwd: this.config.cwd,
-      env: mergedEnv,
-      shell: false,
-      windowsVerbatimArguments: spawnSpec.windowsVerbatimArguments,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      windowsHide: true,
-    });
+    const mergedEnv = { ...stripSensitiveChildEnv(process.env), ...this.config.env };
+    let child: ChildProcessWithoutNullStreams;
+    if (process.platform === 'win32') {
+      const spawnSpec = buildWindowsMcpSpawnSpec(command, rawArgs, process.env);
+      if (spawnSpec.windowsVerbatimArguments) {
+        child = spawn(spawnSpec.command, spawnSpec.args, {
+          cwd: this.config.cwd,
+          env: mergedEnv,
+          shell: false,
+          windowsVerbatimArguments: true,
+          stdio: ['pipe', 'pipe', 'pipe'],
+          windowsHide: true,
+        });
+      } else {
+        child = spawn(spawnSpec.command, spawnSpec.args, {
+          cwd: this.config.cwd,
+          env: mergedEnv,
+          shell: false,
+          windowsVerbatimArguments: false,
+          stdio: ['pipe', 'pipe', 'pipe'],
+          windowsHide: true,
+        });
+      }
+    } else {
+      child = spawn(command, [...rawArgs], {
+        cwd: this.config.cwd,
+        env: mergedEnv,
+        shell: false,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+    }
     this.child = child;
 
     child.stdin.on('error', (err) => {

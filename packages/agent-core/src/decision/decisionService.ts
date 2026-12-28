@@ -15,6 +15,7 @@ import {
   type DecisionAuthMode,
   type DecisionCallEvent,
   type DecisionCallEventInput,
+  type DecisionErrorType,
   type DecisionFeatureFlags,
   type DecisionModelConfig,
   type DecisionModelPublicConfig,
@@ -1109,6 +1110,7 @@ export class DecisionService {
         latencyMs: response.latencyMs,
       };
     } catch (err: unknown) {
+      const errorType = classifyDecisionError(err, signal);
       const errorMessage = sanitizeDecisionErrorSummary(err);
       this.recordCallEvent({
         feature: 'connectionTest',
@@ -1116,14 +1118,29 @@ export class DecisionService {
         model,
         outcome: 'failure',
         latencyMs: Math.max(0, Date.now() - startTime),
-        errorType: classifyDecisionError(err, signal),
+        errorType,
         errorMessage,
       });
+      const safeErrorByType: Record<DecisionErrorType, string> = {
+        timeout: 'Decision model request timed out',
+        aborted: 'Decision model request aborted',
+        http_401: 'Decision model authentication failed (HTTP 401 Unauthorized)',
+        http_403: 'Decision model access denied (HTTP 403 Forbidden)',
+        http_429: 'Decision model rate limit exceeded (HTTP 429 Too Many Requests)',
+        http_4xx: 'Decision model client error (HTTP 4xx)',
+        http_5xx: 'Decision model server error (HTTP 5xx)',
+        unsafe_endpoint: 'Unsafe or invalid decision model endpoint',
+        invalid_response: 'Invalid decision model API response',
+        config_error: 'Decision model configuration error',
+        network: 'Decision model network error',
+        local_only_blocked: 'Blocked by Local-Only Mode',
+        unknown: 'Decision model connection test failed',
+      };
       return {
         ok: false,
         model,
         latencyMs: Math.max(0, Date.now() - startTime),
-        error: err instanceof Error ? err.message : String(err),
+        error: safeErrorByType[errorType] ?? 'Decision model connection test failed',
       };
     }
   }

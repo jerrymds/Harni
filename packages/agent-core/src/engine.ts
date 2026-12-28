@@ -1581,15 +1581,8 @@ export class AgentCoreEngine extends EventEmitter {
       (isSameProvider
         ? this.rawDecisionModelConfig.model
         : effectivePreset.defaultModel);
-    try {
-      assertLocalOnlyAllowed({
-        localOnlyMode: this.localOnlyMode,
-        provider: effectiveProvider,
-        baseURL: effectiveBaseURL,
-        purpose: 'decision model connection test',
-      });
-    } catch (err: unknown) {
-      const errorMsg = err instanceof Error ? err.message : String(err);
+    if (this.localOnlyMode && !isLocalProviderConfig(effectiveProvider, effectiveBaseURL)) {
+      const blockedMsg = `Local-Only Mode blocked decision model connection test for provider '${effectiveProvider}'`;
       this.decisionService.recordCallEvent({
         feature: 'connectionTest',
         provider: effectiveProvider,
@@ -1597,13 +1590,13 @@ export class AgentCoreEngine extends EventEmitter {
         outcome: 'failure',
         latencyMs: 0,
         errorType: 'local_only_blocked',
-        errorMessage: errorMsg,
+        errorMessage: blockedMsg,
       });
       return {
         ok: false,
         model: effectiveModel,
         latencyMs: 0,
-        error: errorMsg,
+        error: blockedMsg,
       };
     }
     return this.decisionService.testConnection(override, signal);
