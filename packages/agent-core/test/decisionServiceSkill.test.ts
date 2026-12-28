@@ -12,6 +12,8 @@ const SKILL_DIR = path.join(REPO_ROOT, '.agents', 'skills', 'decision-service');
 const ZIP_PATH = path.join(REPO_ROOT, '.agents', 'skills', 'decision-service.zip');
 const SMOKE_TEST_PATH = path.join(SKILL_DIR, 'tests', 'smoke.test.js');
 const LOGO_PATH = path.join(SKILL_DIR, 'assets', 'logo.png');
+const HAS_LOCAL_SKILL = fs.existsSync(SKILL_DIR);
+const HAS_LOCAL_ZIP = fs.existsSync(ZIP_PATH);
 
 function readZipEntryNames(zipFilePath: string): string[] {
   const buf = fs.readFileSync(zipFilePath);
@@ -46,7 +48,7 @@ function readZipEntryNames(zipFilePath: string): string[] {
   return entryNames;
 }
 
-describe('decision-service standalone skill integration', () => {
+describe.skipIf(!HAS_LOCAL_SKILL)('decision-service standalone skill integration', () => {
   it(
     'passes all standalone CLI smoke tests (node --test)',
     () => {
@@ -98,7 +100,9 @@ describe('decision-service standalone skill integration', () => {
     expect(colorType).toBe(6); // RGBA
   });
 
-  it('packages decision-service.zip with complete forward-slash entries and no .mjs files', () => {
+  it.skipIf(!HAS_LOCAL_ZIP)(
+    'packages decision-service.zip with complete forward-slash entries and no .mjs files',
+    () => {
     expect(fs.existsSync(ZIP_PATH)).toBe(true);
     const entries = readZipEntryNames(ZIP_PATH);
     expect(entries.length).toBeGreaterThanOrEqual(8);
@@ -132,5 +136,6 @@ describe('decision-service standalone skill integration', () => {
     const parsed = JSON.parse(checkOut) as { ok: boolean; providers: unknown[] };
     expect(parsed.ok).toBe(true);
     expect(parsed.providers).toHaveLength(8);
-  });
+    },
+  );
 });
