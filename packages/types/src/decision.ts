@@ -1,4 +1,5 @@
 import { isLocalUrl } from './localOnly.js';
+import { roundUsd } from './pricing.js';
 
 export const DECISION_PROVIDERS = [
   'gemini',
@@ -227,6 +228,7 @@ export interface DecisionUsage {
   totalInputTokens: number;
   totalOutputTokens: number;
   totalTokens: number;
+  costUsd?: number;
 }
 
 export interface DecisionResponse {
@@ -343,6 +345,8 @@ export function isDecisionErrorType(value: unknown): value is DecisionErrorType 
 
 export const DEFAULT_DECISION_RECENT_EVENTS_LIMIT = 50;
 export const MAX_DECISION_RECENT_EVENTS_LIMIT = 200;
+export const DEFAULT_USAGE_SESSIONS_LIMIT = 30;
+export const MAX_USAGE_SESSIONS_LIMIT = 100;
 
 export interface DecisionCallEventInput {
   feature: DecisionStatFeature;
@@ -354,6 +358,13 @@ export interface DecisionCallEventInput {
   errorType?: DecisionErrorType;
   errorMessage?: string;
   detail?: string;
+  sessionId?: string;
+  taskId?: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  totalTokens?: number;
+  estimatedCostUsd?: number;
+  usageReported?: boolean;
   timestamp?: number;
 }
 
@@ -368,6 +379,13 @@ export interface DecisionCallEvent {
   errorType?: DecisionErrorType;
   errorMessage?: string;
   detail?: string;
+  sessionId?: string;
+  taskId?: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  totalTokens?: number;
+  estimatedCostUsd?: number;
+  usageReported?: boolean;
   timestamp: number;
 }
 
@@ -379,6 +397,11 @@ export interface DecisionStatsAggregate {
   successRate: number;
   totalLatencyMs: number;
   avgLatencyMs: number;
+  totalInputTokens: number;
+  totalOutputTokens: number;
+  totalTokens: number;
+  estimatedCostUsd: number;
+  usageReportedCalls: number;
   lastSuccessAt?: number;
   lastFallbackAt?: number;
   lastFailureAt?: number;
@@ -417,6 +440,11 @@ export function createEmptyDecisionStatsAggregate(): DecisionStatsAggregate {
     successRate: 0,
     totalLatencyMs: 0,
     avgLatencyMs: 0,
+    totalInputTokens: 0,
+    totalOutputTokens: 0,
+    totalTokens: 0,
+    estimatedCostUsd: 0,
+    usageReportedCalls: 0,
   };
 }
 
@@ -429,6 +457,11 @@ export function finalizeDecisionStatsAggregate(
     totalCalls,
     successRate: totalCalls > 0 ? Number((agg.successCount / totalCalls).toFixed(4)) : 0,
     avgLatencyMs: totalCalls > 0 ? Math.round(agg.totalLatencyMs / totalCalls) : 0,
+    totalInputTokens: agg.totalInputTokens ?? 0,
+    totalOutputTokens: agg.totalOutputTokens ?? 0,
+    totalTokens: agg.totalTokens ?? 0,
+    estimatedCostUsd: roundUsd(agg.estimatedCostUsd ?? 0),
+    usageReportedCalls: agg.usageReportedCalls ?? 0,
   };
 }
 
@@ -440,6 +473,14 @@ export function mergeDecisionStatsAggregate(
   target.fallbackCount += source.fallbackCount;
   target.failureCount += source.failureCount;
   target.totalLatencyMs += source.totalLatencyMs;
+  target.totalInputTokens = (target.totalInputTokens ?? 0) + (source.totalInputTokens ?? 0);
+  target.totalOutputTokens = (target.totalOutputTokens ?? 0) + (source.totalOutputTokens ?? 0);
+  target.totalTokens = (target.totalTokens ?? 0) + (source.totalTokens ?? 0);
+  target.estimatedCostUsd = roundUsd(
+    (target.estimatedCostUsd ?? 0) + (source.estimatedCostUsd ?? 0),
+  );
+  target.usageReportedCalls =
+    (target.usageReportedCalls ?? 0) + (source.usageReportedCalls ?? 0);
 
   if (
     source.lastSuccessAt !== undefined &&

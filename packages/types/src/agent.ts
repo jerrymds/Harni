@@ -233,6 +233,7 @@ export interface ChatMessage {
 
 import type { ToolCallRequest } from './tools.js';
 import type { FileDiff } from './files.js';
+import type { TaskUsageBreakdown } from './usage.js';
 
 /**
  * Verification pipeline stage identifiers
@@ -321,6 +322,7 @@ export interface TaskState {
   model: string;
   messages: ChatMessage[];
   tokenUsage: TokenUsage;
+  usageBreakdown?: TaskUsageBreakdown;
   autoTestStatus?: AutoTestStatus;
   checkpointId?: string;
   isWorktree?: boolean;
@@ -375,6 +377,7 @@ export interface ChatSession {
   pendingApproval?: ToolCallRequest | null;
   pendingQuestion?: QuestionPrompt | null;
   tokenUsage?: TokenUsage;
+  usageBreakdown?: TaskUsageBreakdown;
   pinned?: boolean;
 }
 
@@ -388,6 +391,8 @@ export interface FileScopePolicy {
   writablePaths?: string[];
   /** 禁止修改的相對路徑／glob 清單（優先級高於 writablePaths） */
   readonlyPaths?: string[];
+  /** 繼承自父任務／父代理人的上層範圍約束（子層僅能收窄，無法放寬） */
+  parentPolicy?: FileScopePolicy;
 }
 
 /**

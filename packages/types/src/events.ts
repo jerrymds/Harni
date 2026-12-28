@@ -118,6 +118,18 @@ export interface ServerToClientEvents {
     afterTokens: number;
     prunedCount: number;
   };
+  'hook:executed': import('./hooks.js').HookExecutionRecord;
+  'oauth:updated': {
+    provider: 'google' | 'mcp' | 'openai';
+    success: boolean;
+    serverName?: string;
+    email?: string;
+    name?: string;
+    picture?: string;
+    plan?: string;
+    authenticatedAt?: number;
+    error?: string;
+  };
   'error': { code: string; message: string; sessionId?: string; taskId?: string; details?: unknown };
 }
 

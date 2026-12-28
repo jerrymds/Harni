@@ -1,8 +1,10 @@
+import { isLoopbackOrUnspecifiedIp } from './ipUtils.js';
+
 const DEFAULT_LOCAL_PROVIDERS = new Set(['ollama', 'lmstudio', 'vllm']);
 const FIXED_CLOUD_PROVIDERS = new Set(['antigravity', 'cline']);
 
 /**
- * Checks whether a hostname resolves strictly to the local machine (loopback / localhost / 0.0.0.0).
+ * Checks whether a hostname resolves strictly to the local machine (loopback / localhost / unspecified).
  */
 export function isLocalHostname(hostname: string): boolean {
   if (!hostname || typeof hostname !== 'string') {
@@ -29,28 +31,7 @@ export function isLocalHostname(hostname: string): boolean {
     return withoutTrailingDot !== '.localhost';
   }
 
-  if (withoutTrailingDot === '::1' || withoutTrailingDot === '0:0:0:0:0:0:0:1') {
-    return true;
-  }
-
-  if (withoutTrailingDot === '0.0.0.0') {
-    return true;
-  }
-
-  const ipv4Candidate = withoutTrailingDot.startsWith('::ffff:')
-    ? withoutTrailingDot.slice('::ffff:'.length)
-    : withoutTrailingDot;
-
-  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ipv4Candidate);
-  if (ipv4Match) {
-    const octets = ipv4Match.slice(1).map((part) => Number(part));
-    if (octets.some((o) => !Number.isInteger(o) || o < 0 || o > 255)) {
-      return false;
-    }
-    return octets[0] === 127;
-  }
-
-  return false;
+  return isLoopbackOrUnspecifiedIp(withoutTrailingDot);
 }
 
 /**

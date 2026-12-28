@@ -1,10 +1,11 @@
+import { isMetadataOrLinkLocalIp } from './ipUtils.js';
 import { isLocalHostname } from './localOnly.js';
 import { stripTrailingChars } from './stringUtils.js';
 
 /**
  * Checks whether a hostname targets cloud metadata endpoints or link-local ranges
- * (`169.254.0.0/16`, `fe80::/10`, `::ffff:169.254.*`, `fd00:ec2::254`,
- * `metadata.google.internal`, `metadata.goog`).
+ * (`169.254.0.0/16`, `fe80::/10`, `::ffff:169.254.*`, `64:ff9b::169.254.*`,
+ * `fd00:ec2::254`, `metadata.google.internal`, `metadata.goog`).
  */
 export function isUnsafeMetadataHost(rawHost: string): boolean {
   let host = stripTrailingChars(rawHost.trim().toLowerCase(), '.');
@@ -23,28 +24,12 @@ export function isUnsafeMetadataHost(rawHost: string): boolean {
     host === 'metadata.google.internal' ||
     host.endsWith('.metadata.google.internal') ||
     host === 'metadata.goog' ||
-    host.endsWith('.metadata.goog') ||
-    host === 'fd00:ec2::254'
+    host.endsWith('.metadata.goog')
   ) {
     return true;
   }
 
-  // IPv4 link-local / cloud metadata range 169.254.0.0/16
-  if (/^169\.254\.\d{1,3}\.\d{1,3}$/.test(host)) {
-    return true;
-  }
-
-  // IPv4-mapped IPv6 link-local (dotted-quad or WHATWG canonical hex ::ffff:a9fe:xxxx)
-  if (/^(?:::ffff:|(?:0{1,4}:){5}ffff:)(?:169\.254\.\d{1,3}\.\d{1,3}|a9fe:[0-9a-f]{1,4})$/.test(host)) {
-    return true;
-  }
-
-  // IPv6 link-local fe80::/10 (fe80..febf)
-  if (/^fe[89ab][0-9a-f](?::|$)/.test(host)) {
-    return true;
-  }
-
-  return false;
+  return isMetadataOrLinkLocalIp(host);
 }
 
 /**

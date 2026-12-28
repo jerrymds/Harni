@@ -27,6 +27,7 @@ export type WorkflowPluginCategory =
   | 'guard'
   | 'diagnostics'
   | 'verification'
+  | 'hooks'
   | 'telemetry';
 
 export interface WorkflowPluginMetadata {
@@ -51,6 +52,20 @@ export type CompletionGateResult =
   | { action: 'allow'; appendedMessages?: ChatMessage[] }
   | { action: 'continue_loop'; injectedMessages?: ChatMessage[]; reason?: string }
   | { action: 'complete_with_messages'; appendedMessages: ChatMessage[] };
+
+export interface UserPromptSubmitContext {
+  prompt: string;
+  contextFiles?: string[];
+  attachmentNames?: string[];
+}
+
+export interface UserPromptSubmitResult {
+  action: 'allow' | 'block';
+  prompt?: string;
+  additionalContext?: string[];
+  reason?: string;
+  systemMessages?: string[];
+}
 
 export interface ToolCallMiddlewareContext {
   toolCall: ToolCall;
@@ -84,7 +99,10 @@ export interface WorkflowPluginContext {
   emitEvent<K extends keyof ServerToClientEvents & string>(event: K, payload: ServerToClientEvents[K]): void;
   invokeLLM(prompt: string, systemPrompt?: string): Promise<string>;
   invokeFastLLM?(prompt: string, systemPrompt?: string): Promise<string>;
-  requestToolApproval?(toolCall: ToolCall): Promise<{ approved: boolean; feedback?: string }>;
+  requestToolApproval?(
+    toolCall: ToolCall,
+    options?: { force?: boolean },
+  ): Promise<{ approved: boolean; feedback?: string }>;
   notifyCodeModified?(filePath?: string): void;
   notifyDiagnostics?(diag: FileDiagnosticsResult): void;
   notifyTerminalData?(data: string): void;
@@ -94,6 +112,7 @@ export interface WorkflowPluginContext {
   isReadOnlySubagentType?(typeName: string): boolean;
   getAutoTestConfig?(): AutoTestConfig | undefined;
   getFileScopePolicy?(): FileScopePolicy | undefined;
+  getModifiedFiles?(): string[];
   recordToolStart?(): void;
 }
 
@@ -102,11 +121,16 @@ export interface WorkflowPlugin {
   readonly name: string;
   readonly description: string;
   readonly priority?: number;
+  readonly toolCallPriority?: number;
   readonly category?: WorkflowPluginCategory;
   readonly isBuiltin?: boolean;
   enabled: boolean;
   applyToSubagents?: boolean;
   onTaskStart?(ctx: WorkflowPluginContext, options: Record<string, unknown>): void | Promise<void>;
+  onUserPromptSubmit?(
+    ctx: WorkflowPluginContext,
+    promptCtx: UserPromptSubmitContext,
+  ): UserPromptSubmitResult | Promise<UserPromptSubmitResult>;
   onResolveTools?(ctx: WorkflowPluginContext, tools: ToolDefinition[]): ToolDefinition[] | Promise<ToolDefinition[]>;
   onBuildSystemPrompt?(ctx: WorkflowPluginContext): SystemPromptSection[] | Promise<SystemPromptSection[]>;
   onToolCall?(ctx: WorkflowPluginContext, toolCtx: ToolCallMiddlewareContext, next: ToolCallNext): Promise<ToolResult>;
