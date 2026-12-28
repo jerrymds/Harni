@@ -30,6 +30,16 @@ export default defineConfig({
       },
       {
         test: {
+          name: 'cli',
+          root: fileURLToPath(new URL('./packages/cli', import.meta.url)),
+          environment: 'node',
+          include: ['test/**/*.test.ts'],
+          testTimeout: 30000,
+          hookTimeout: 20000,
+        },
+      },
+      {
+        test: {
           name: 'server',
           root: fileURLToPath(new URL('./apps/server', import.meta.url)),
           environment: 'node',

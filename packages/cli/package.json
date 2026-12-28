@@ -1,0 +1,26 @@
+{
+  "name": "@harni/cli",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "description": "Lightweight Headless CLI for Harni Coding Agent",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "harni": "./dist/bin.js"
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "clean": "rimraf dist"
+  },
+  "dependencies": {
+    "@harni/agent-core": "workspace:*",
+    "@harni/types": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^5.7.3"
+  }
+}

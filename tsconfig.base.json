@@ -19,7 +19,8 @@
     "baseUrl": ".",
     "paths": {
       "@harni/types": ["packages/types/src/index.ts"],
-      "@harni/agent-core": ["packages/agent-core/src/index.ts"]
+      "@harni/agent-core": ["packages/agent-core/src/index.ts"],
+      "@harni/cli": ["packages/cli/src/index.ts"]
     }
   }
 }
