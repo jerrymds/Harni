@@ -297,6 +297,7 @@ export function registerMemoriesRoutes(router: Router): void {
             validatedReflectionModel,
             ctx.dbService,
             ctx.workspaceRoot,
+            () => ctx.engine.isLocalOnlyMode(),
           ),
           validatedReflectionModel.provider
             ? resolveReflectionBaseUrl(validatedReflectionModel.provider, ctx.dbService)

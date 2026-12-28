@@ -1,7 +1,12 @@
 import type * as http from 'node:http';
 import type { RequestContext, RouteHandler, ServerContext } from '../types/server.js';
-import { extractAuthTokenFromRequest, timingSafeCompare } from '../utils/security.js';
-import { sendJsonResponse, setCorsHeaders } from '../utils/http.js';
+import {
+  extractAuthTokenFromRequest,
+  isAllowedOrigin,
+  isTrustedLoopbackHostHeader,
+  timingSafeCompare,
+} from '../utils/security.js';
+import { sendJsonError, sendJsonResponse, setCorsHeaders } from '../utils/http.js';
 import { resolveRequestLocale, st } from '../i18n/index.js';
 
 interface RouteDefinition {
@@ -62,8 +67,23 @@ export class Router {
     ctx: ServerContext,
     onNotFound?: () => Promise<boolean>,
   ): Promise<boolean> {
-    // 1. Enable CORS headers for validated origins
-    setCorsHeaders(res, req);
+    const fallbackLocale = resolveRequestLocale(req, null, ctx.dbService);
+
+    // 1. Defend locally bound HTTP server against DNS Rebinding via Host header validation
+    if (
+      ctx.isLoopbackBinding &&
+      (req.headers.host !== undefined || req.httpVersionMajor >= 1) &&
+      !isTrustedLoopbackHostHeader(req.headers.host)
+    ) {
+      sendJsonResponse(res, 403, {
+        error: st(fallbackLocale, 'http.forbiddenHost'),
+        code: 'FORBIDDEN_HOST',
+      });
+      return true;
+    }
+
+    // 2. Enable CORS headers for validated origins
+    setCorsHeaders(res, req, { isLoopbackBinding: ctx.isLoopbackBinding });
 
     if (req.method === 'OPTIONS') {
       res.writeHead(204);
@@ -75,21 +95,58 @@ export class Router {
     try {
       url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
     } catch {
-      const fallbackLocale = resolveRequestLocale(req, null, ctx.dbService);
       sendJsonResponse(res, 400, { error: st(fallbackLocale, 'http.invalidRequestUrl') });
       return true;
     }
     const locale = resolveRequestLocale(req, url, ctx.dbService);
     const method = (req.method || 'GET').toUpperCase();
 
-    // 2. Public OAuth redirect callbacks from 3rd-party auth providers (Google / MCP OAuth browser redirects)
-    const isPublicOAuthCallback =
-      (url.pathname === '/auth/google/callback' ||
-        url.pathname === '/api/auth/google/callback' ||
-        url.pathname === '/api/mcp/oauth/callback') &&
-      req.method === 'GET';
+    // 3. Public OAuth redirect callbacks from 3rd-party auth providers (Google / MCP OAuth browser redirects)
+    const isOAuthCallbackPath =
+      url.pathname === '/auth/google/callback' ||
+      url.pathname === '/api/auth/google/callback' ||
+      url.pathname === '/api/mcp/oauth/callback';
+    const isPublicOAuthCallback = isOAuthCallbackPath && method === 'GET';
 
-    // 3. When authToken is configured, enforce authentication for all protected /api/* and /auth/* routes
+    // 4. Reject cross-origin and cross-site state-changing or side-effectful GET requests (CSRF protection)
+    const isStateChanging =
+      method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
+    const isSideEffectGetPath =
+      method === 'GET' &&
+      (url.pathname === '/api/workspace/browse-directory' ||
+        url.pathname === '/api/auth/openai/login' ||
+        url.pathname === '/auth/anthropic/login' ||
+        url.pathname === '/api/auth/anthropic/login' ||
+        url.pathname === '/auth/google/login' ||
+        url.pathname === '/api/auth/google/login');
+    if ((isStateChanging || isSideEffectGetPath) && !isPublicOAuthCallback) {
+      const origin = req.headers.origin;
+      if (
+        origin !== undefined &&
+        !isAllowedOrigin(origin, req.headers.host, {
+          isLoopbackBinding: ctx.isLoopbackBinding,
+        })
+      ) {
+        sendJsonResponse(res, 403, {
+          error: st(locale, 'http.forbiddenOrigin'),
+          code: 'FORBIDDEN_ORIGIN',
+        });
+        return true;
+      }
+      const secFetchSite = req.headers['sec-fetch-site'];
+      if (
+        typeof secFetchSite === 'string' &&
+        secFetchSite.trim().toLowerCase() === 'cross-site'
+      ) {
+        sendJsonResponse(res, 403, {
+          error: st(locale, 'http.forbiddenCrossSite'),
+          code: 'FORBIDDEN_CROSS_SITE',
+        });
+        return true;
+      }
+    }
+
+    // 5. When authToken is configured, enforce authentication for all protected /api/* and /auth/* routes
     if (ctx.authToken && !isPublicOAuthCallback) {
       const isProtected = url.pathname.startsWith('/api/') || url.pathname.startsWith('/auth/');
       if (isProtected) {
@@ -133,10 +190,7 @@ export class Router {
         try {
           await route.handler(rc);
         } catch (err: unknown) {
-          if (!res.headersSent && !res.writableEnded) {
-            const errorMsg = err instanceof Error ? err.message : String(err);
-            sendJsonResponse(res, 500, { error: errorMsg });
-          }
+          sendJsonError(res, err, 500, undefined, locale);
         }
         return true;
       }

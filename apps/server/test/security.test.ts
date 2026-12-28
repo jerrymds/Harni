@@ -12,7 +12,8 @@ import {
 } from '../src/services/securityService.js';
 import { DBService } from '../src/services/dbService.js';
 import { GoogleAuthPage, escapeHtml, serializeJsonForScript } from '../src/services/googleAuthPage.js';
-import { extractCookie } from '../src/utils/security.js';
+import { OpenAIAuthPage } from '../src/services/openaiAuthPage.js';
+import { extractCookie, isAllowedOrigin } from '../src/utils/security.js';
 import { readRequestBody } from '../src/utils/http.js';
 import { Readable } from 'node:stream';
 
@@ -478,6 +479,112 @@ describe('SecurityService, Vault & Authentication', () => {
     }
   });
 
+  it('blocks DNS rebinding Host headers, cross-origin/cross-site CSRF POSTs, and non-JSON content types', async () => {
+    // 1. Untrusted Host header on loopback HTTP server must be blocked with 403
+    const evilHostStatus = await new Promise<number>((resolve, reject) => {
+      const req = http.request(
+        {
+          hostname: '127.0.0.1',
+          port,
+          path: '/api/workspace',
+          method: 'GET',
+          headers: { Host: 'evil.example' },
+        },
+        (res) => {
+          res.resume();
+          res.on('end', () => resolve(res.statusCode ?? 0));
+        },
+      );
+      req.on('error', reject);
+      req.end();
+    });
+    expect(evilHostStatus).toBe(403);
+
+    // 2. DNS Rebinding on WebSocket (Host + matching Origin = evil.example) must be blocked
+    await expect(
+      new Promise<void>((resolve, reject) => {
+        const rebindWs = new WebSocket(`ws://127.0.0.1:${port}/ws`, {
+          headers: { Host: 'evil.example', Origin: 'http://evil.example' },
+        });
+        rebindWs.on('open', () => {
+          rebindWs.close();
+          resolve();
+        });
+        rebindWs.on('unexpected-response', (_req, res) => {
+          reject(new Error(`WS rejected with status ${res.statusCode}`));
+        });
+        rebindWs.on('error', (err) => reject(err));
+      }),
+    ).rejects.toThrow(/403|rejected/i);
+
+    // 3. Cross-origin / null Origin / cross-site Sec-Fetch-Site POSTs must be blocked with 403
+    const crossOriginHooks = await fetch(`http://127.0.0.1:${port}/api/hooks/test`, {
+      method: 'POST',
+      headers: {
+        Origin: 'https://evil.example',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ rule: { event: 'PreToolUse', command: 'echo bad' } }),
+    });
+    expect(crossOriginHooks.status).toBe(403);
+
+    const nullOriginSettings = await fetch(`http://127.0.0.1:${port}/api/db/settings`, {
+      method: 'POST',
+      headers: {
+        Origin: 'null',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ locale: 'en' }),
+    });
+    expect(nullOriginSettings.status).toBe(403);
+
+    const crossSiteRefresh = await fetch(`http://127.0.0.1:${port}/api/skills/refresh`, {
+      method: 'POST',
+      headers: { 'Sec-Fetch-Site': 'cross-site' },
+    });
+    expect(crossSiteRefresh.status).toBe(403);
+
+    // 4. text/plain POST to JSON endpoint must be rejected with 415
+    const plainTextPost = await fetch(`http://127.0.0.1:${port}/api/hooks/test`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain' },
+      body: JSON.stringify({ rule: { event: 'PreToolUse', command: 'echo bad' } }),
+    });
+    expect(plainTextPost.status).toBe(415);
+
+    // 5. Side-effectful GET endpoints block cross-site and disallowed Origin requests with 403
+    for (const sideEffectPath of [
+      '/api/workspace/browse-directory',
+      '/api/auth/openai/login',
+    ]) {
+      const crossSiteGet = await fetch(`http://127.0.0.1:${port}${sideEffectPath}`, {
+        method: 'GET',
+        headers: { 'Sec-Fetch-Site': 'cross-site' },
+      });
+      expect(crossSiteGet.status).toBe(403);
+
+      const badOriginGet = await fetch(`http://127.0.0.1:${port}${sideEffectPath}`, {
+        method: 'GET',
+        headers: { Origin: 'https://evil.example' },
+      });
+      expect(badOriginGet.status).toBe(403);
+    }
+
+    // 6. Checkpoint/worktree routes preserve 415 instead of downgrading to 500
+    for (const cpPath of [
+      '/api/checkpoints/rollback',
+      '/api/worktrees/merge',
+      '/api/worktrees/discard',
+    ]) {
+      const res = await fetch(`http://127.0.0.1:${port}${cpPath}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain' },
+        body: JSON.stringify({ sessionId: 'default' }),
+      });
+      expect(res.status).toBe(415);
+    }
+  });
+
   it('handles malformed percent-encoding gracefully and rejects Google OAuth code callback without clientSecret or untrusted Host', async () => {
     expect(extractCookie('auth_token=%ZZinvalid', 'auth_token')).toBeUndefined();
 
@@ -489,39 +596,57 @@ describe('SecurityService, Vault & Authentication', () => {
     // Ensure Google credentials and secret are cleared
     await fetch(`http://localhost:${port}/api/auth/google`, { method: 'DELETE' });
 
-    // Host header injection check via raw http.request
-    const loginPayload = await new Promise<{ url: string; state: string }>((resolve, reject) => {
-      const req = http.request(
-        {
-          hostname: '127.0.0.1',
-          port,
-          path: '/auth/google/login?format=json',
-          method: 'GET',
-          headers: { Host: 'evil.example' },
-        },
-        (res) => {
-          let data = '';
-          res.on('data', (c) => (data += c));
-          res.on('end', () => {
-            try {
-              resolve(JSON.parse(data));
-            } catch (e) {
-              reject(e);
-            }
-          });
-        },
-      );
-      req.on('error', reject);
-      req.end();
+    // Non-loopback authenticated server verifies resolveSafeGoogleRedirectUri ignores untrusted Host
+    const remoteToken = 'remote-host-check-token-123456';
+    const remoteApp = createApp({
+      port: 0,
+      host: '0.0.0.0',
+      authToken: remoteToken,
+      workspaceRoot: tempDir,
+      dbPath: path.join(tempDir, 'harni-host-inject.db'),
     });
+    const remotePort = await remoteApp.start();
+    try {
+      const loginPayload = await new Promise<{ url: string; state: string }>((resolve, reject) => {
+        const req = http.request(
+          {
+            hostname: '127.0.0.1',
+            port: remotePort,
+            path: '/auth/google/login?format=json',
+            method: 'GET',
+            headers: {
+              Host: 'evil.example',
+              Authorization: `Bearer ${remoteToken}`,
+            },
+          },
+          (res) => {
+            let data = '';
+            res.on('data', (c) => (data += c));
+            res.on('end', () => {
+              try {
+                resolve(JSON.parse(data));
+              } catch (e) {
+                reject(e);
+              }
+            });
+          },
+        );
+        req.on('error', reject);
+        req.end();
+      });
 
-    const redirectParam = new URL(loginPayload.url).searchParams.get('redirect_uri') || '';
-    expect(redirectParam).toBe('http://localhost:3001/auth/google/callback');
-    expect(redirectParam).not.toContain('evil.example');
+      const redirectParam = new URL(loginPayload.url).searchParams.get('redirect_uri') || '';
+      expect(redirectParam).toBe('http://localhost:3001/auth/google/callback');
+      expect(redirectParam).not.toContain('evil.example');
+    } finally {
+      await remoteApp.stop();
+    }
 
     // Callback with code but missing clientSecret must fail with 400 and NOT persist fake auth
+    const validLoginRes = await fetch(`http://localhost:${port}/auth/google/login?format=json`);
+    const validLogin = (await validLoginRes.json()) as { url: string; state: string };
     const missingSecretRes = await fetch(
-      `http://localhost:${port}/auth/google/callback?code=auth_code_123&state=${encodeURIComponent(loginPayload.state)}`,
+      `http://localhost:${port}/auth/google/callback?code=auth_code_123&state=${encodeURIComponent(validLogin.state)}`,
     );
     expect(missingSecretRes.status).toBe(400);
 
@@ -543,5 +668,132 @@ describe('SecurityService, Vault & Authentication', () => {
     expect(parsed['prototype']).toBeUndefined();
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
     expect(Object.getPrototypeOf(parsed)).toBeNull();
+  });
+
+  it('rejects file:// Origins, protects POST /auth/google/callback against CSRF, preserves opener origin, and hardens OpenAIAuthPage callback server', async () => {
+    // 1. file:// Origin must be rejected on HTTP and WebSocket
+    expect(isAllowedOrigin('file:///tmp/evil.html')).toBe(false);
+    const fileOriginPost = await fetch(`http://127.0.0.1:${port}/api/db/settings`, {
+      method: 'POST',
+      headers: {
+        Origin: 'file:///tmp/evil.html',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ locale: 'en' }),
+    });
+    expect(fileOriginPost.status).toBe(403);
+
+    await expect(
+      new Promise<void>((resolve, reject) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, {
+          headers: { Origin: 'file:///tmp/evil.html' },
+        });
+        ws.on('open', () => {
+          ws.close();
+          resolve();
+        });
+        ws.on('unexpected-response', (_req, res) => {
+          reject(new Error(`WS rejected with status ${res.statusCode}`));
+        });
+        ws.on('error', (err) => reject(err));
+      }),
+    ).rejects.toThrow(/403|rejected/i);
+
+    // 2. Cross-origin / cross-site POST /auth/google/callback must be rejected with 403
+    const crossSiteCb = await fetch(`http://127.0.0.1:${port}/auth/google/callback`, {
+      method: 'POST',
+      headers: {
+        Origin: 'https://evil.example',
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: new URLSearchParams({ state: 'any', email: 'a@b.com' }).toString(),
+    });
+    expect(crossSiteCb.status).toBe(403);
+
+    // 3. Google OAuth callback embeds opener origin (http://localhost:3001) instead of hardcoded :3000
+    const loginRes = await fetch(`http://localhost:${port}/auth/google/login?format=json`, {
+      headers: { Origin: 'http://localhost:3001' },
+    });
+    const loginData = (await loginRes.json()) as { state: string };
+    const cbRes = await fetch(`http://localhost:${port}/auth/google/callback`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        state: loginData.state,
+        email: 'opener@google.com',
+        name: 'Opener Test',
+      }).toString(),
+    });
+    const cbHtml = await cbRes.text();
+    expect(cbRes.ok).toBe(true);
+    expect(cbHtml).toContain('const targetOrigin = "http://localhost:3001";');
+    await fetch(`http://localhost:${port}/api/auth/google`, { method: 'DELETE' });
+
+    // 4. OpenAIAuthPage callback server rejects bad Host (403) and bad state (400) without shutting down
+    const authUrl = await OpenAIAuthPage.beginLogin(app.dbService, 'en');
+    const cbUrl = new URL(new URL(authUrl).searchParams.get('redirect_uri')!);
+    const cbPort = Number(cbUrl.port || 1455);
+    try {
+      const badHostStatus = await new Promise<number>((resolve, reject) => {
+        const req = http.request(
+          {
+            hostname: '127.0.0.1',
+            port: cbPort,
+            path: `${cbUrl.pathname}?state=bad`,
+            headers: { Host: 'evil.example' },
+          },
+          (res) => {
+            res.resume();
+            res.on('end', () => resolve(res.statusCode ?? 0));
+          },
+        );
+        req.on('error', reject);
+        req.end();
+      });
+      expect(badHostStatus).toBe(403);
+
+      const badStateRes1 = await fetch(`http://127.0.0.1:${cbPort}${cbUrl.pathname}?state=wrong1`);
+      expect(badStateRes1.status).toBe(400);
+
+      // Server must remain alive after invalid state request
+      const badStateRes2 = await fetch(`http://127.0.0.1:${cbPort}${cbUrl.pathname}?state=wrong2`);
+      expect(badStateRes2.status).toBe(400);
+    } finally {
+      OpenAIAuthPage.closeCallbackServer();
+    }
+  });
+
+  it('decodes split multi-byte UTF-8 JSON bodies cleanly, allows X-Provider-Api-Key in CORS, and rejects non-string route fields with 400', async () => {
+    const jsonBuf = Buffer.from(JSON.stringify({ text: '繁體中文測試🚀' }), 'utf8');
+    // Split right inside a multi-byte Chinese character
+    const splitAt = jsonBuf.indexOf(Buffer.from('中', 'utf8')) + 1;
+    const part1 = jsonBuf.subarray(0, splitAt);
+    const part2 = jsonBuf.subarray(splitAt);
+    const fakeReq = Readable.from([part1, part2]) as unknown as http.IncomingMessage;
+    fakeReq.headers = { 'content-type': 'application/json' };
+    const parsedBody = await readRequestBody(fakeReq);
+    expect(parsedBody).toEqual({ text: '繁體中文測試🚀' });
+
+    const optRes = await fetch(`http://127.0.0.1:${port}/api/models`, {
+      method: 'OPTIONS',
+      headers: { Origin: 'http://localhost:3001' },
+    });
+    expect(optRes.headers.get('access-control-allow-headers')).toContain('X-Provider-Api-Key');
+
+    const badBodies: Array<[string, Record<string, unknown>]> = [
+      ['/api/auth/google/config', { clientId: 123 }],
+      ['/api/auth/anthropic/exchange', { code: 456 }],
+      ['/api/worktrees/merge', { sessionId: 789 }],
+      ['/api/git/branches/switch', { branch: {} }],
+      ['/api/git/revert-file', { path: [] }],
+    ];
+    for (const [endpoint, body] of badBodies) {
+      const res = await fetch(`http://127.0.0.1:${port}${endpoint}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      expect(res.status, `Expected 400 for ${endpoint}`).toBe(400);
+    }
   });
 });

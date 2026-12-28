@@ -4,20 +4,27 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import {
   DEFAULT_DECISION_RECENT_EVENTS_LIMIT,
+  DEFAULT_USAGE_SESSIONS_LIMIT,
   MAX_DECISION_RECENT_EVENTS_LIMIT,
+  MAX_USAGE_SESSIONS_LIMIT,
   buildDecisionStatsSnapshot,
+  finalizeTaskUsageBreakdown,
   isDecisionCallOutcome,
   isDecisionErrorType,
   isDecisionProviderType,
   isDecisionStatFeature,
   normalizeAgentMode,
+  roundUsd,
   type ChatSession,
   type ChatMessage,
+  type CostPricingSource,
   type DecisionCallEvent,
   type DecisionCallEventInput,
   type DecisionModelStatsBucket,
   type DecisionStatsPersistenceAdapter,
   type DecisionStatsSnapshot,
+  type ProductionUsageAggregate,
+  type SessionUsagePersistenceAdapter,
   type SubagentStatus,
   type SwarmBoardState,
   type SwarmChannelInfo,
@@ -28,6 +35,7 @@ import {
   type SwarmPlanOverview,
   type SwarmScreenshot,
   type SwarmWorkspaceMode,
+  type TaskUsageBreakdown,
   type WorkspaceFolder,
   type LLMProviderType,
 } from '@harni/types';
@@ -50,7 +58,149 @@ interface MessageRow {
   timestamp: number;
 }
 
-export class DBService implements SwarmPersistenceAdapter, DecisionStatsPersistenceAdapter {
+function isCostPricingSource(value: string | null): value is CostPricingSource {
+  return (
+    value === 'provider_reported' ||
+    value === 'catalog' ||
+    value === 'local_free' ||
+    value === 'unknown'
+  );
+}
+
+interface SessionUsageRow {
+  session_id: string;
+  task_id: string | null;
+  title: string | null;
+  prod_provider: string | null;
+  prod_model: string | null;
+  prod_turns: number;
+  prod_main_input_tokens: number;
+  prod_main_output_tokens: number;
+  prod_main_total_tokens: number;
+  prod_main_cache_read_tokens: number;
+  prod_main_cache_write_tokens: number;
+  prod_main_cost_usd: number;
+  prod_main_estimated_tokens: number;
+  prod_main_pricing_source: string | null;
+  prod_sub_input_tokens: number;
+  prod_sub_output_tokens: number;
+  prod_sub_total_tokens: number;
+  prod_sub_cache_read_tokens: number;
+  prod_sub_cache_write_tokens: number;
+  prod_sub_cost_usd: number;
+  prod_sub_pricing_source: string | null;
+  dec_provider: string | null;
+  dec_model: string | null;
+  dec_calls: number;
+  dec_success_count: number;
+  dec_fallback_count: number;
+  dec_failure_count: number;
+  dec_input_tokens: number;
+  dec_output_tokens: number;
+  dec_total_tokens: number;
+  dec_cost_usd: number;
+  dec_usage_reported_calls: number;
+  dec_pricing_source: string | null;
+  dec_intent_calls: number;
+  dec_intent_input_tokens: number;
+  dec_intent_output_tokens: number;
+  dec_intent_total_tokens: number;
+  dec_intent_cost_usd: number;
+  dec_rerank_calls: number;
+  dec_rerank_input_tokens: number;
+  dec_rerank_output_tokens: number;
+  dec_rerank_total_tokens: number;
+  dec_rerank_cost_usd: number;
+  updated_at: number;
+}
+
+function asString(value: unknown, fallback = ''): string {
+  return typeof value === 'string' ? value : fallback;
+}
+
+function asNullableString(value: unknown): string | null {
+  return typeof value === 'string' ? value : null;
+}
+
+function asNumber(value: unknown, fallback = 0): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+function toMessageRow(row: Record<string, unknown>): MessageRow | null {
+  if (typeof row.id !== 'string' || typeof row.session_id !== 'string') {
+    return null;
+  }
+  return {
+    id: row.id,
+    session_id: row.session_id,
+    role: asString(row.role, 'user'),
+    content: asString(row.content),
+    thinking: asNullableString(row.thinking),
+    tool_calls: asNullableString(row.tool_calls),
+    tool_call_id: asNullableString(row.tool_call_id),
+    tool_result: asNullableString(row.tool_result),
+    timestamp: asNumber(row.timestamp),
+  };
+}
+
+function toSessionUsageRow(row: Record<string, unknown>): SessionUsageRow | null {
+  if (typeof row.session_id !== 'string') {
+    return null;
+  }
+  return {
+    session_id: row.session_id,
+    task_id: asNullableString(row.task_id),
+    title: asNullableString(row.title),
+    prod_provider: asNullableString(row.prod_provider),
+    prod_model: asNullableString(row.prod_model),
+    prod_turns: asNumber(row.prod_turns),
+    prod_main_input_tokens: asNumber(row.prod_main_input_tokens),
+    prod_main_output_tokens: asNumber(row.prod_main_output_tokens),
+    prod_main_total_tokens: asNumber(row.prod_main_total_tokens),
+    prod_main_cache_read_tokens: asNumber(row.prod_main_cache_read_tokens),
+    prod_main_cache_write_tokens: asNumber(row.prod_main_cache_write_tokens),
+    prod_main_cost_usd: asNumber(row.prod_main_cost_usd),
+    prod_main_estimated_tokens: asNumber(row.prod_main_estimated_tokens),
+    prod_main_pricing_source: asNullableString(row.prod_main_pricing_source),
+    prod_sub_input_tokens: asNumber(row.prod_sub_input_tokens),
+    prod_sub_output_tokens: asNumber(row.prod_sub_output_tokens),
+    prod_sub_total_tokens: asNumber(row.prod_sub_total_tokens),
+    prod_sub_cache_read_tokens: asNumber(row.prod_sub_cache_read_tokens),
+    prod_sub_cache_write_tokens: asNumber(row.prod_sub_cache_write_tokens),
+    prod_sub_cost_usd: asNumber(row.prod_sub_cost_usd),
+    prod_sub_pricing_source: asNullableString(row.prod_sub_pricing_source),
+    dec_provider: asNullableString(row.dec_provider),
+    dec_model: asNullableString(row.dec_model),
+    dec_calls: asNumber(row.dec_calls),
+    dec_success_count: asNumber(row.dec_success_count),
+    dec_fallback_count: asNumber(row.dec_fallback_count),
+    dec_failure_count: asNumber(row.dec_failure_count),
+    dec_input_tokens: asNumber(row.dec_input_tokens),
+    dec_output_tokens: asNumber(row.dec_output_tokens),
+    dec_total_tokens: asNumber(row.dec_total_tokens),
+    dec_cost_usd: asNumber(row.dec_cost_usd),
+    dec_usage_reported_calls: asNumber(row.dec_usage_reported_calls),
+    dec_pricing_source: asNullableString(row.dec_pricing_source),
+    dec_intent_calls: asNumber(row.dec_intent_calls),
+    dec_intent_input_tokens: asNumber(row.dec_intent_input_tokens),
+    dec_intent_output_tokens: asNumber(row.dec_intent_output_tokens),
+    dec_intent_total_tokens: asNumber(row.dec_intent_total_tokens),
+    dec_intent_cost_usd: asNumber(row.dec_intent_cost_usd),
+    dec_rerank_calls: asNumber(row.dec_rerank_calls),
+    dec_rerank_input_tokens: asNumber(row.dec_rerank_input_tokens),
+    dec_rerank_output_tokens: asNumber(row.dec_rerank_output_tokens),
+    dec_rerank_total_tokens: asNumber(row.dec_rerank_total_tokens),
+    dec_rerank_cost_usd: asNumber(row.dec_rerank_cost_usd),
+    updated_at: asNumber(row.updated_at),
+  };
+}
+
+export class DBService
+  implements
+    SwarmPersistenceAdapter,
+    DecisionStatsPersistenceAdapter,
+    SessionUsagePersistenceAdapter
+{
   private db: DatabaseSync;
   private dbPath: string;
   private security: SecurityService;
@@ -206,6 +356,11 @@ export class DBService implements SwarmPersistenceAdapter, DecisionStatsPersiste
         fallback_count INTEGER NOT NULL DEFAULT 0,
         failure_count INTEGER NOT NULL DEFAULT 0,
         total_latency_ms INTEGER NOT NULL DEFAULT 0,
+        total_input_tokens INTEGER NOT NULL DEFAULT 0,
+        total_output_tokens INTEGER NOT NULL DEFAULT 0,
+        total_tokens INTEGER NOT NULL DEFAULT 0,
+        estimated_cost_usd REAL NOT NULL DEFAULT 0,
+        usage_reported_calls INTEGER NOT NULL DEFAULT 0,
         last_success_at INTEGER,
         last_fallback_at INTEGER,
         last_failure_at INTEGER,
@@ -226,18 +381,95 @@ export class DBService implements SwarmPersistenceAdapter, DecisionStatsPersiste
         error_type TEXT,
         error_message TEXT,
         detail TEXT,
+        session_id TEXT,
+        task_id TEXT,
+        input_tokens INTEGER NOT NULL DEFAULT 0,
+        output_tokens INTEGER NOT NULL DEFAULT 0,
+        total_tokens INTEGER NOT NULL DEFAULT 0,
+        estimated_cost_usd REAL NOT NULL DEFAULT 0,
+        usage_reported INTEGER NOT NULL DEFAULT 0,
         timestamp INTEGER NOT NULL
       );
 
       CREATE INDEX IF NOT EXISTS idx_decision_events_timestamp
         ON decision_events(timestamp DESC, id DESC);
+
+      CREATE TABLE IF NOT EXISTS session_usage (
+        session_id TEXT PRIMARY KEY,
+        task_id TEXT,
+        title TEXT,
+        prod_provider TEXT,
+        prod_model TEXT,
+        prod_turns INTEGER NOT NULL DEFAULT 0,
+        prod_main_input_tokens INTEGER NOT NULL DEFAULT 0,
+        prod_main_output_tokens INTEGER NOT NULL DEFAULT 0,
+        prod_main_total_tokens INTEGER NOT NULL DEFAULT 0,
+        prod_main_cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+        prod_main_cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+        prod_main_cost_usd REAL NOT NULL DEFAULT 0,
+        prod_main_estimated_tokens INTEGER NOT NULL DEFAULT 0,
+        prod_main_pricing_source TEXT,
+        prod_sub_input_tokens INTEGER NOT NULL DEFAULT 0,
+        prod_sub_output_tokens INTEGER NOT NULL DEFAULT 0,
+        prod_sub_total_tokens INTEGER NOT NULL DEFAULT 0,
+        prod_sub_cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+        prod_sub_cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+        prod_sub_cost_usd REAL NOT NULL DEFAULT 0,
+        prod_sub_pricing_source TEXT,
+        dec_provider TEXT,
+        dec_model TEXT,
+        dec_calls INTEGER NOT NULL DEFAULT 0,
+        dec_success_count INTEGER NOT NULL DEFAULT 0,
+        dec_fallback_count INTEGER NOT NULL DEFAULT 0,
+        dec_failure_count INTEGER NOT NULL DEFAULT 0,
+        dec_input_tokens INTEGER NOT NULL DEFAULT 0,
+        dec_output_tokens INTEGER NOT NULL DEFAULT 0,
+        dec_total_tokens INTEGER NOT NULL DEFAULT 0,
+        dec_cost_usd REAL NOT NULL DEFAULT 0,
+        dec_usage_reported_calls INTEGER NOT NULL DEFAULT 0,
+        dec_pricing_source TEXT,
+        dec_intent_calls INTEGER NOT NULL DEFAULT 0,
+        dec_intent_input_tokens INTEGER NOT NULL DEFAULT 0,
+        dec_intent_output_tokens INTEGER NOT NULL DEFAULT 0,
+        dec_intent_total_tokens INTEGER NOT NULL DEFAULT 0,
+        dec_intent_cost_usd REAL NOT NULL DEFAULT 0,
+        dec_rerank_calls INTEGER NOT NULL DEFAULT 0,
+        dec_rerank_input_tokens INTEGER NOT NULL DEFAULT 0,
+        dec_rerank_output_tokens INTEGER NOT NULL DEFAULT 0,
+        dec_rerank_total_tokens INTEGER NOT NULL DEFAULT 0,
+        dec_rerank_cost_usd REAL NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_session_usage_updated_at
+        ON session_usage(updated_at DESC);
     `);
 
-    try {
-      this.db.exec('ALTER TABLE sessions ADD COLUMN pinned INTEGER DEFAULT 0;');
-    } catch {
-      // Column already exists
+    const migrations = [
+      'ALTER TABLE sessions ADD COLUMN pinned INTEGER DEFAULT 0;',
+      'ALTER TABLE decision_stats ADD COLUMN total_input_tokens INTEGER NOT NULL DEFAULT 0;',
+      'ALTER TABLE decision_stats ADD COLUMN total_output_tokens INTEGER NOT NULL DEFAULT 0;',
+      'ALTER TABLE decision_stats ADD COLUMN total_tokens INTEGER NOT NULL DEFAULT 0;',
+      'ALTER TABLE decision_stats ADD COLUMN estimated_cost_usd REAL NOT NULL DEFAULT 0;',
+      'ALTER TABLE decision_stats ADD COLUMN usage_reported_calls INTEGER NOT NULL DEFAULT 0;',
+      'ALTER TABLE decision_events ADD COLUMN session_id TEXT;',
+      'ALTER TABLE decision_events ADD COLUMN task_id TEXT;',
+      'ALTER TABLE decision_events ADD COLUMN input_tokens INTEGER NOT NULL DEFAULT 0;',
+      'ALTER TABLE decision_events ADD COLUMN output_tokens INTEGER NOT NULL DEFAULT 0;',
+      'ALTER TABLE decision_events ADD COLUMN total_tokens INTEGER NOT NULL DEFAULT 0;',
+      'ALTER TABLE decision_events ADD COLUMN estimated_cost_usd REAL NOT NULL DEFAULT 0;',
+      'ALTER TABLE decision_events ADD COLUMN usage_reported INTEGER NOT NULL DEFAULT 0;',
+    ];
+    for (const sql of migrations) {
+      try {
+        this.db.exec(sql);
+      } catch {
+        // Column already exists
+      }
     }
+    this.db.exec(
+      'CREATE INDEX IF NOT EXISTS idx_decision_events_session ON decision_events(session_id, timestamp DESC);',
+    );
   }
 
   // --- Folders CRUD ---
@@ -353,7 +585,11 @@ export class DBService implements SwarmPersistenceAdapter, DecisionStatsPersiste
       const allMsgsStmt = this.db.prepare(
         'SELECT id, session_id, role, content, thinking, tool_calls, tool_call_id, tool_result, timestamp FROM messages ORDER BY timestamp ASC',
       );
-      const msgRows = allMsgsStmt.all() as unknown as MessageRow[];
+      const msgRows: MessageRow[] = [];
+      for (const rawRow of allMsgsStmt.all()) {
+        const mapped = toMessageRow(rawRow);
+        if (mapped) msgRows.push(mapped);
+      }
       for (const m of msgRows) {
         const chatMsg = this.mapMessageRow(m);
         let list = messagesBySession.get(m.session_id);
@@ -365,10 +601,22 @@ export class DBService implements SwarmPersistenceAdapter, DecisionStatsPersiste
       }
     }
 
+    let usageBySession = new Map<string, TaskUsageBreakdown>();
+    if (rows.length > 0) {
+      try {
+        for (const usage of this.listSessionUsage({ limit: 500 })) {
+          usageBySession.set(usage.sessionId, usage);
+        }
+      } catch {
+        usageBySession = new Map();
+      }
+    }
+
     return rows.map((r) => {
       const messages = options.includeMessages
         ? (messagesBySession?.get(r.id) || [])
         : undefined;
+      const usageBreakdown = usageBySession.get(r.id);
 
       return {
         id: r.id,
@@ -382,6 +630,7 @@ export class DBService implements SwarmPersistenceAdapter, DecisionStatsPersiste
         updatedAt: r.updated_at,
         messageCount: Number(r.message_count || 0),
         messages,
+        ...(usageBreakdown ? { usageBreakdown } : {}),
       };
     });
   }
@@ -407,6 +656,7 @@ export class DBService implements SwarmPersistenceAdapter, DecisionStatsPersiste
     if (!row) return null;
 
     const messages = this.getMessages(sessionId);
+    const usageBreakdown = this.getSessionUsage(sessionId);
 
     return {
       id: row.id,
@@ -420,6 +670,7 @@ export class DBService implements SwarmPersistenceAdapter, DecisionStatsPersiste
       updatedAt: row.updated_at,
       messageCount: messages.length,
       messages,
+      ...(usageBreakdown ? { usageBreakdown } : {}),
     };
   }
 
@@ -454,6 +705,12 @@ export class DBService implements SwarmPersistenceAdapter, DecisionStatsPersiste
       if (saveMessages && Array.isArray(session.messages)) {
         this.saveMessages(session.id, session.messages);
       }
+
+      if (session.title && session.title.trim()) {
+        this.db
+          .prepare('UPDATE session_usage SET title = ? WHERE session_id = ?')
+          .run(session.title.trim(), session.id);
+      }
     });
   }
 
@@ -470,6 +727,7 @@ export class DBService implements SwarmPersistenceAdapter, DecisionStatsPersiste
       const delMsgStmt = this.db.prepare('DELETE FROM messages WHERE session_id = ?');
       delMsgStmt.run(sessionId);
       this.deleteSwarmBoard(sessionId);
+      this.deleteSessionUsage(sessionId);
       const stmt = this.db.prepare('DELETE FROM sessions WHERE id = ?');
       stmt.run(sessionId);
     });
@@ -514,7 +772,11 @@ export class DBService implements SwarmPersistenceAdapter, DecisionStatsPersiste
     const stmt = this.db.prepare(
       'SELECT id, session_id, role, content, thinking, tool_calls, tool_call_id, tool_result, timestamp FROM messages WHERE session_id = ? ORDER BY timestamp ASC',
     );
-    const rows = stmt.all(sessionId) as unknown as MessageRow[];
+    const rows: MessageRow[] = [];
+    for (const rawRow of stmt.all(sessionId)) {
+      const mapped = toMessageRow(rawRow);
+      if (mapped) rows.push(mapped);
+    }
     return rows.map((r) => this.mapMessageRow(r));
   }
 
@@ -1318,6 +1580,35 @@ export class DBService implements SwarmPersistenceAdapter, DecisionStatsPersiste
     const errorType = event.errorType ?? null;
     const errorMessage = event.errorMessage ?? null;
     const detail = event.detail ?? null;
+    const sessionId =
+      typeof event.sessionId === 'string' && event.sessionId.trim()
+        ? event.sessionId.trim()
+        : null;
+    const taskId =
+      typeof event.taskId === 'string' && event.taskId.trim()
+        ? event.taskId.trim()
+        : null;
+    const inputTokens =
+      typeof event.inputTokens === 'number' &&
+      Number.isFinite(event.inputTokens) &&
+      event.inputTokens > 0
+        ? Math.round(event.inputTokens)
+        : 0;
+    const outputTokens =
+      typeof event.outputTokens === 'number' &&
+      Number.isFinite(event.outputTokens) &&
+      event.outputTokens > 0
+        ? Math.round(event.outputTokens)
+        : 0;
+    const rawTotal =
+      typeof event.totalTokens === 'number' &&
+      Number.isFinite(event.totalTokens) &&
+      event.totalTokens > 0
+        ? Math.round(event.totalTokens)
+        : 0;
+    const totalTokens = rawTotal > 0 ? rawTotal : inputTokens + outputTokens;
+    const estimatedCostUsd = roundUsd(event.estimatedCostUsd ?? 0);
+    const usageReported = event.usageReported ? 1 : 0;
 
     this.runInTransaction(() => {
       this.db
@@ -1325,15 +1616,22 @@ export class DBService implements SwarmPersistenceAdapter, DecisionStatsPersiste
           `INSERT INTO decision_stats (
             feature, provider, model,
             success_count, fallback_count, failure_count, total_latency_ms,
+            total_input_tokens, total_output_tokens, total_tokens,
+            estimated_cost_usd, usage_reported_calls,
             last_success_at, last_fallback_at, last_failure_at,
             last_error_type, last_error_message, last_event_at
           )
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(feature, provider, model) DO UPDATE SET
             success_count = decision_stats.success_count + excluded.success_count,
             fallback_count = decision_stats.fallback_count + excluded.fallback_count,
             failure_count = decision_stats.failure_count + excluded.failure_count,
             total_latency_ms = decision_stats.total_latency_ms + excluded.total_latency_ms,
+            total_input_tokens = decision_stats.total_input_tokens + excluded.total_input_tokens,
+            total_output_tokens = decision_stats.total_output_tokens + excluded.total_output_tokens,
+            total_tokens = decision_stats.total_tokens + excluded.total_tokens,
+            estimated_cost_usd = decision_stats.estimated_cost_usd + excluded.estimated_cost_usd,
+            usage_reported_calls = decision_stats.usage_reported_calls + excluded.usage_reported_calls,
             last_success_at = CASE
               WHEN excluded.last_success_at IS NOT NULL AND (
                 decision_stats.last_success_at IS NULL OR excluded.last_success_at > decision_stats.last_success_at
@@ -1374,6 +1672,11 @@ export class DBService implements SwarmPersistenceAdapter, DecisionStatsPersiste
           isFallback ? 1 : 0,
           isFailure ? 1 : 0,
           latencyMs,
+          inputTokens,
+          outputTokens,
+          totalTokens,
+          estimatedCostUsd,
+          usageReported,
           isSuccess ? timestamp : null,
           isFallback ? timestamp : null,
           isFailure ? timestamp : null,
@@ -1386,9 +1689,11 @@ export class DBService implements SwarmPersistenceAdapter, DecisionStatsPersiste
         .prepare(
           `INSERT INTO decision_events (
             feature, provider, model, outcome, latency_ms,
-            confidence, error_type, error_message, detail, timestamp
+            confidence, error_type, error_message, detail,
+            session_id, task_id, input_tokens, output_tokens,
+            total_tokens, estimated_cost_usd, usage_reported, timestamp
           )
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           event.feature,
@@ -1400,6 +1705,13 @@ export class DBService implements SwarmPersistenceAdapter, DecisionStatsPersiste
           errorType,
           errorMessage,
           detail,
+          sessionId,
+          taskId,
+          inputTokens,
+          outputTokens,
+          totalTokens,
+          estimatedCostUsd,
+          usageReported,
           timestamp,
         );
 
@@ -1425,6 +1737,8 @@ export class DBService implements SwarmPersistenceAdapter, DecisionStatsPersiste
       .prepare(
         `SELECT feature, provider, model,
                 success_count, fallback_count, failure_count, total_latency_ms,
+                total_input_tokens, total_output_tokens, total_tokens,
+                estimated_cost_usd, usage_reported_calls,
                 last_success_at, last_fallback_at, last_failure_at,
                 last_error_type, last_error_message, last_event_at
          FROM decision_stats`,
@@ -1437,6 +1751,11 @@ export class DBService implements SwarmPersistenceAdapter, DecisionStatsPersiste
       fallback_count: number;
       failure_count: number;
       total_latency_ms: number;
+      total_input_tokens: number;
+      total_output_tokens: number;
+      total_tokens: number;
+      estimated_cost_usd: number;
+      usage_reported_calls: number;
       last_success_at: number | null;
       last_fallback_at: number | null;
       last_failure_at: number | null;
@@ -1462,6 +1781,11 @@ export class DBService implements SwarmPersistenceAdapter, DecisionStatsPersiste
         successRate: totalCalls > 0 ? Number((r.success_count / totalCalls).toFixed(4)) : 0,
         totalLatencyMs: r.total_latency_ms,
         avgLatencyMs: totalCalls > 0 ? Math.round(r.total_latency_ms / totalCalls) : 0,
+        totalInputTokens: r.total_input_tokens ?? 0,
+        totalOutputTokens: r.total_output_tokens ?? 0,
+        totalTokens: r.total_tokens ?? 0,
+        estimatedCostUsd: roundUsd(r.estimated_cost_usd ?? 0),
+        usageReportedCalls: r.usage_reported_calls ?? 0,
         ...(r.last_success_at !== null ? { lastSuccessAt: r.last_success_at } : {}),
         ...(r.last_fallback_at !== null ? { lastFallbackAt: r.last_fallback_at } : {}),
         ...(r.last_failure_at !== null ? { lastFailureAt: r.last_failure_at } : {}),
@@ -1476,7 +1800,9 @@ export class DBService implements SwarmPersistenceAdapter, DecisionStatsPersiste
     const eventRows = this.db
       .prepare(
         `SELECT id, feature, provider, model, outcome, latency_ms,
-                confidence, error_type, error_message, detail, timestamp
+                confidence, error_type, error_message, detail,
+                session_id, task_id, input_tokens, output_tokens,
+                total_tokens, estimated_cost_usd, usage_reported, timestamp
          FROM decision_events
          ORDER BY timestamp DESC, id DESC
          LIMIT ?`,
@@ -1492,6 +1818,13 @@ export class DBService implements SwarmPersistenceAdapter, DecisionStatsPersiste
       error_type: string | null;
       error_message: string | null;
       detail: string | null;
+      session_id: string | null;
+      task_id: string | null;
+      input_tokens: number;
+      output_tokens: number;
+      total_tokens: number;
+      estimated_cost_usd: number;
+      usage_reported: number;
       timestamp: number;
     }>;
 
@@ -1504,6 +1837,9 @@ export class DBService implements SwarmPersistenceAdapter, DecisionStatsPersiste
       ) {
         continue;
       }
+      const usageReported = Boolean(r.usage_reported);
+      const totalTokens = r.total_tokens ?? 0;
+      const estimatedCostUsd = roundUsd(r.estimated_cost_usd ?? 0);
       recentEvents.push({
         id: r.id,
         feature: r.feature,
@@ -1517,6 +1853,13 @@ export class DBService implements SwarmPersistenceAdapter, DecisionStatsPersiste
           : {}),
         ...(r.error_message !== null ? { errorMessage: r.error_message } : {}),
         ...(r.detail !== null ? { detail: r.detail } : {}),
+        ...(r.session_id !== null ? { sessionId: r.session_id } : {}),
+        ...(r.task_id !== null ? { taskId: r.task_id } : {}),
+        ...(totalTokens > 0 || usageReported ? { inputTokens: r.input_tokens ?? 0 } : {}),
+        ...(totalTokens > 0 || usageReported ? { outputTokens: r.output_tokens ?? 0 } : {}),
+        ...(totalTokens > 0 || usageReported ? { totalTokens } : {}),
+        ...(estimatedCostUsd > 0 || usageReported ? { estimatedCostUsd } : {}),
+        ...(usageReported ? { usageReported: true } : {}),
         timestamp: r.timestamp,
       });
     }
@@ -1528,7 +1871,336 @@ export class DBService implements SwarmPersistenceAdapter, DecisionStatsPersiste
     this.runInTransaction(() => {
       this.db.exec('DELETE FROM decision_stats;');
       this.db.exec('DELETE FROM decision_events;');
+      this.resetDecisionUsageInSessions();
     });
+  }
+
+  // --- Session Dual-Layer Usage Persistence Adapter ---
+
+  private mapSessionUsageRow(r: SessionUsageRow): TaskUsageBreakdown {
+    const mainInput = r.prod_main_input_tokens ?? 0;
+    const mainOutput = r.prod_main_output_tokens ?? 0;
+    const mainTotal = r.prod_main_total_tokens ?? 0;
+    const subInput = r.prod_sub_input_tokens ?? 0;
+    const subOutput = r.prod_sub_output_tokens ?? 0;
+    const subTotal = r.prod_sub_total_tokens ?? 0;
+    const mainCacheRead = r.prod_main_cache_read_tokens ?? 0;
+    const mainCacheWrite = r.prod_main_cache_write_tokens ?? 0;
+    const subCacheRead = r.prod_sub_cache_read_tokens ?? 0;
+    const subCacheWrite = r.prod_sub_cache_write_tokens ?? 0;
+    const totalCacheRead = mainCacheRead + subCacheRead;
+    const totalCacheWrite = mainCacheWrite + subCacheWrite;
+    const mainCost = roundUsd(r.prod_main_cost_usd ?? 0);
+    const subCost = roundUsd(r.prod_sub_cost_usd ?? 0);
+    const mainPricingSource = isCostPricingSource(r.prod_main_pricing_source)
+      ? r.prod_main_pricing_source
+      : undefined;
+    const subPricingSource = isCostPricingSource(r.prod_sub_pricing_source)
+      ? r.prod_sub_pricing_source
+      : undefined;
+    const decPricingSource = isCostPricingSource(r.dec_pricing_source)
+      ? r.dec_pricing_source
+      : undefined;
+    const prodPricingSource = mainPricingSource ?? subPricingSource;
+
+    const rawBreakdown: TaskUsageBreakdown = {
+      sessionId: r.session_id,
+      ...(r.task_id ? { taskId: r.task_id } : {}),
+      ...(r.title ? { title: r.title } : {}),
+      production: {
+        ...(r.prod_provider ? { provider: r.prod_provider } : {}),
+        ...(r.prod_model ? { model: r.prod_model } : {}),
+        inputTokens: mainInput + subInput,
+        outputTokens: mainOutput + subOutput,
+        totalTokens: mainTotal + subTotal,
+        ...(totalCacheRead > 0 ? { cacheReadTokens: totalCacheRead } : {}),
+        ...(totalCacheWrite > 0 ? { cacheWriteTokens: totalCacheWrite } : {}),
+        estimatedCostUsd: roundUsd(mainCost + subCost),
+        estimatedTokens: Boolean(r.prod_main_estimated_tokens),
+        ...(prodPricingSource ? { pricingSource: prodPricingSource } : {}),
+        main: {
+          inputTokens: mainInput,
+          outputTokens: mainOutput,
+          totalTokens: mainTotal,
+          ...(mainCacheRead > 0 ? { cacheReadTokens: mainCacheRead } : {}),
+          ...(mainCacheWrite > 0 ? { cacheWriteTokens: mainCacheWrite } : {}),
+          estimatedCostUsd: mainCost,
+          estimatedTokens: Boolean(r.prod_main_estimated_tokens),
+          ...(mainPricingSource ? { pricingSource: mainPricingSource } : {}),
+        },
+        subagents: {
+          inputTokens: subInput,
+          outputTokens: subOutput,
+          totalTokens: subTotal,
+          ...(subCacheRead > 0 ? { cacheReadTokens: subCacheRead } : {}),
+          ...(subCacheWrite > 0 ? { cacheWriteTokens: subCacheWrite } : {}),
+          estimatedCostUsd: subCost,
+          ...(subPricingSource ? { pricingSource: subPricingSource } : {}),
+        },
+        turns: r.prod_turns ?? 0,
+      },
+      decision: {
+        ...(r.dec_provider && isDecisionProviderType(r.dec_provider)
+          ? { provider: r.dec_provider }
+          : {}),
+        ...(r.dec_model ? { model: r.dec_model } : {}),
+        inputTokens: r.dec_input_tokens ?? 0,
+        outputTokens: r.dec_output_tokens ?? 0,
+        totalTokens: r.dec_total_tokens ?? 0,
+        estimatedCostUsd: roundUsd(r.dec_cost_usd ?? 0),
+        ...(decPricingSource ? { pricingSource: decPricingSource } : {}),
+        totalCalls: r.dec_calls ?? 0,
+        successCount: r.dec_success_count ?? 0,
+        fallbackCount: r.dec_fallback_count ?? 0,
+        failureCount: r.dec_failure_count ?? 0,
+        usageReportedCalls: r.dec_usage_reported_calls ?? 0,
+        byFeature: {
+          subagentIntent: {
+            calls: r.dec_intent_calls ?? 0,
+            inputTokens: r.dec_intent_input_tokens ?? 0,
+            outputTokens: r.dec_intent_output_tokens ?? 0,
+            totalTokens: r.dec_intent_total_tokens ?? 0,
+            estimatedCostUsd: roundUsd(r.dec_intent_cost_usd ?? 0),
+          },
+          memoryRerank: {
+            calls: r.dec_rerank_calls ?? 0,
+            inputTokens: r.dec_rerank_input_tokens ?? 0,
+            outputTokens: r.dec_rerank_output_tokens ?? 0,
+            totalTokens: r.dec_rerank_total_tokens ?? 0,
+            estimatedCostUsd: roundUsd(r.dec_rerank_cost_usd ?? 0),
+          },
+        },
+      },
+      combinedTokens: 0,
+      combinedEstimatedCostUsd: 0,
+      decisionTokenShare: 0,
+      decisionCostShare: 0,
+      updatedAt: r.updated_at,
+    };
+
+    return finalizeTaskUsageBreakdown(rawBreakdown);
+  }
+
+  public upsertSessionUsage(usage: TaskUsageBreakdown): void {
+    const finalized = finalizeTaskUsageBreakdown(usage);
+    const updatedAt =
+      typeof finalized.updatedAt === 'number' && Number.isFinite(finalized.updatedAt)
+        ? Math.round(finalized.updatedAt)
+        : Date.now();
+
+    this.db
+      .prepare(
+        `INSERT INTO session_usage (
+          session_id, task_id, title,
+          prod_provider, prod_model, prod_turns,
+          prod_main_input_tokens, prod_main_output_tokens, prod_main_total_tokens,
+          prod_main_cache_read_tokens, prod_main_cache_write_tokens,
+          prod_main_cost_usd, prod_main_estimated_tokens, prod_main_pricing_source,
+          prod_sub_input_tokens, prod_sub_output_tokens, prod_sub_total_tokens,
+          prod_sub_cache_read_tokens, prod_sub_cache_write_tokens,
+          prod_sub_cost_usd, prod_sub_pricing_source,
+          dec_provider, dec_model, dec_calls,
+          dec_success_count, dec_fallback_count, dec_failure_count,
+          dec_input_tokens, dec_output_tokens, dec_total_tokens,
+          dec_cost_usd, dec_usage_reported_calls, dec_pricing_source,
+          dec_intent_calls, dec_intent_input_tokens, dec_intent_output_tokens,
+          dec_intent_total_tokens, dec_intent_cost_usd,
+          dec_rerank_calls, dec_rerank_input_tokens, dec_rerank_output_tokens,
+          dec_rerank_total_tokens, dec_rerank_cost_usd,
+          updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(session_id) DO UPDATE SET
+          task_id = COALESCE(excluded.task_id, session_usage.task_id),
+          title = COALESCE(excluded.title, session_usage.title),
+          prod_provider = excluded.prod_provider,
+          prod_model = excluded.prod_model,
+          prod_turns = excluded.prod_turns,
+          prod_main_input_tokens = excluded.prod_main_input_tokens,
+          prod_main_output_tokens = excluded.prod_main_output_tokens,
+          prod_main_total_tokens = excluded.prod_main_total_tokens,
+          prod_main_cache_read_tokens = excluded.prod_main_cache_read_tokens,
+          prod_main_cache_write_tokens = excluded.prod_main_cache_write_tokens,
+          prod_main_cost_usd = excluded.prod_main_cost_usd,
+          prod_main_estimated_tokens = excluded.prod_main_estimated_tokens,
+          prod_main_pricing_source = excluded.prod_main_pricing_source,
+          prod_sub_input_tokens = excluded.prod_sub_input_tokens,
+          prod_sub_output_tokens = excluded.prod_sub_output_tokens,
+          prod_sub_total_tokens = excluded.prod_sub_total_tokens,
+          prod_sub_cache_read_tokens = excluded.prod_sub_cache_read_tokens,
+          prod_sub_cache_write_tokens = excluded.prod_sub_cache_write_tokens,
+          prod_sub_cost_usd = excluded.prod_sub_cost_usd,
+          prod_sub_pricing_source = excluded.prod_sub_pricing_source,
+          dec_provider = excluded.dec_provider,
+          dec_model = excluded.dec_model,
+          dec_calls = excluded.dec_calls,
+          dec_success_count = excluded.dec_success_count,
+          dec_fallback_count = excluded.dec_fallback_count,
+          dec_failure_count = excluded.dec_failure_count,
+          dec_input_tokens = excluded.dec_input_tokens,
+          dec_output_tokens = excluded.dec_output_tokens,
+          dec_total_tokens = excluded.dec_total_tokens,
+          dec_cost_usd = excluded.dec_cost_usd,
+          dec_usage_reported_calls = excluded.dec_usage_reported_calls,
+          dec_pricing_source = excluded.dec_pricing_source,
+          dec_intent_calls = excluded.dec_intent_calls,
+          dec_intent_input_tokens = excluded.dec_intent_input_tokens,
+          dec_intent_output_tokens = excluded.dec_intent_output_tokens,
+          dec_intent_total_tokens = excluded.dec_intent_total_tokens,
+          dec_intent_cost_usd = excluded.dec_intent_cost_usd,
+          dec_rerank_calls = excluded.dec_rerank_calls,
+          dec_rerank_input_tokens = excluded.dec_rerank_input_tokens,
+          dec_rerank_output_tokens = excluded.dec_rerank_output_tokens,
+          dec_rerank_total_tokens = excluded.dec_rerank_total_tokens,
+          dec_rerank_cost_usd = excluded.dec_rerank_cost_usd,
+          updated_at = excluded.updated_at`,
+      )
+      .run(
+        finalized.sessionId,
+        finalized.taskId ?? null,
+        finalized.title ?? null,
+        finalized.production.provider ?? null,
+        finalized.production.model ?? null,
+        finalized.production.turns ?? 0,
+        finalized.production.main.inputTokens ?? 0,
+        finalized.production.main.outputTokens ?? 0,
+        finalized.production.main.totalTokens ?? 0,
+        finalized.production.main.cacheReadTokens ?? 0,
+        finalized.production.main.cacheWriteTokens ?? 0,
+        finalized.production.main.estimatedCostUsd ?? 0,
+        finalized.production.main.estimatedTokens ? 1 : 0,
+        finalized.production.main.pricingSource ?? null,
+        finalized.production.subagents.inputTokens ?? 0,
+        finalized.production.subagents.outputTokens ?? 0,
+        finalized.production.subagents.totalTokens ?? 0,
+        finalized.production.subagents.cacheReadTokens ?? 0,
+        finalized.production.subagents.cacheWriteTokens ?? 0,
+        finalized.production.subagents.estimatedCostUsd ?? 0,
+        finalized.production.subagents.pricingSource ?? null,
+        finalized.decision.provider ?? null,
+        finalized.decision.model ?? null,
+        finalized.decision.totalCalls ?? 0,
+        finalized.decision.successCount ?? 0,
+        finalized.decision.fallbackCount ?? 0,
+        finalized.decision.failureCount ?? 0,
+        finalized.decision.inputTokens ?? 0,
+        finalized.decision.outputTokens ?? 0,
+        finalized.decision.totalTokens ?? 0,
+        finalized.decision.estimatedCostUsd ?? 0,
+        finalized.decision.usageReportedCalls ?? 0,
+        finalized.decision.pricingSource ?? null,
+        finalized.decision.byFeature.subagentIntent.calls ?? 0,
+        finalized.decision.byFeature.subagentIntent.inputTokens ?? 0,
+        finalized.decision.byFeature.subagentIntent.outputTokens ?? 0,
+        finalized.decision.byFeature.subagentIntent.totalTokens ?? 0,
+        finalized.decision.byFeature.subagentIntent.estimatedCostUsd ?? 0,
+        finalized.decision.byFeature.memoryRerank.calls ?? 0,
+        finalized.decision.byFeature.memoryRerank.inputTokens ?? 0,
+        finalized.decision.byFeature.memoryRerank.outputTokens ?? 0,
+        finalized.decision.byFeature.memoryRerank.totalTokens ?? 0,
+        finalized.decision.byFeature.memoryRerank.estimatedCostUsd ?? 0,
+        updatedAt,
+      );
+  }
+
+  public getSessionUsage(sessionId: string): TaskUsageBreakdown | null {
+    const rawRow = this.db
+      .prepare('SELECT * FROM session_usage WHERE session_id = ?')
+      .get(sessionId);
+    if (!rawRow || typeof rawRow !== 'object') {
+      return null;
+    }
+    const row = toSessionUsageRow(rawRow as Record<string, unknown>);
+    return row ? this.mapSessionUsageRow(row) : null;
+  }
+
+  public listSessionUsage(options?: { limit?: number }): TaskUsageBreakdown[] {
+    const rawLimit = options?.limit;
+    const limit =
+      typeof rawLimit === 'number' && Number.isFinite(rawLimit)
+        ? Math.max(1, Math.min(500, Math.floor(rawLimit)))
+        : Math.max(DEFAULT_USAGE_SESSIONS_LIMIT, MAX_USAGE_SESSIONS_LIMIT);
+    const rawRows = this.db
+      .prepare('SELECT * FROM session_usage ORDER BY updated_at DESC LIMIT ?')
+      .all(limit);
+    const rows: SessionUsageRow[] = [];
+    for (const rawRow of rawRows) {
+      const mapped = toSessionUsageRow(rawRow);
+      if (mapped) rows.push(mapped);
+    }
+    return rows.map((r) => this.mapSessionUsageRow(r));
+  }
+
+  public getProductionUsageTotals(): ProductionUsageAggregate {
+    const row = this.db
+      .prepare(
+        `SELECT
+          COALESCE(SUM(prod_main_input_tokens + prod_sub_input_tokens), 0) AS input_tokens,
+          COALESCE(SUM(prod_main_output_tokens + prod_sub_output_tokens), 0) AS output_tokens,
+          COALESCE(SUM(prod_main_total_tokens + prod_sub_total_tokens), 0) AS total_tokens,
+          COALESCE(SUM(prod_main_total_tokens), 0) AS main_tokens,
+          COALESCE(SUM(prod_sub_total_tokens), 0) AS subagent_tokens,
+          COALESCE(SUM(prod_main_cost_usd + prod_sub_cost_usd), 0) AS estimated_cost_usd,
+          COALESCE(SUM(CASE WHEN (prod_main_total_tokens + prod_sub_total_tokens) > 0 OR prod_turns > 0 THEN 1 ELSE 0 END), 0) AS task_count
+        FROM session_usage`,
+      )
+      .get() as
+      | {
+          input_tokens?: number | null;
+          output_tokens?: number | null;
+          total_tokens?: number | null;
+          main_tokens?: number | null;
+          subagent_tokens?: number | null;
+          estimated_cost_usd?: number | null;
+          task_count?: number | null;
+        }
+      | undefined;
+
+    return {
+      inputTokens: Number(row?.input_tokens ?? 0),
+      outputTokens: Number(row?.output_tokens ?? 0),
+      totalTokens: Number(row?.total_tokens ?? 0),
+      mainTokens: Number(row?.main_tokens ?? 0),
+      subagentTokens: Number(row?.subagent_tokens ?? 0),
+      estimatedCostUsd: roundUsd(Number(row?.estimated_cost_usd ?? 0)),
+      taskCount: Number(row?.task_count ?? 0),
+    };
+  }
+
+  public deleteSessionUsage(sessionId: string): void {
+    this.db.prepare('DELETE FROM session_usage WHERE session_id = ?').run(sessionId);
+  }
+
+  public resetDecisionUsageInSessions(): void {
+    this.db.exec(`
+      UPDATE session_usage SET
+        dec_provider = NULL,
+        dec_model = NULL,
+        dec_calls = 0,
+        dec_success_count = 0,
+        dec_fallback_count = 0,
+        dec_failure_count = 0,
+        dec_input_tokens = 0,
+        dec_output_tokens = 0,
+        dec_total_tokens = 0,
+        dec_cost_usd = 0,
+        dec_usage_reported_calls = 0,
+        dec_pricing_source = NULL,
+        dec_intent_calls = 0,
+        dec_intent_input_tokens = 0,
+        dec_intent_output_tokens = 0,
+        dec_intent_total_tokens = 0,
+        dec_intent_cost_usd = 0,
+        dec_rerank_calls = 0,
+        dec_rerank_input_tokens = 0,
+        dec_rerank_output_tokens = 0,
+        dec_rerank_total_tokens = 0,
+        dec_rerank_cost_usd = 0;
+    `);
+  }
+
+  public clearAllSessionUsage(): void {
+    this.db.exec('DELETE FROM session_usage;');
   }
 
   public close(): void {

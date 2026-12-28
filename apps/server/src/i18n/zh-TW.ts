@@ -10,6 +10,10 @@ export const zhTW: ServerMessageCatalog = {
   'http.payloadTooLarge': '請求內容過大：超過允許的上限',
   'http.invalidJsonBody': '無效的 JSON 請求內容',
   'http.bodyMustBeJsonObject': '請求內容必須為 JSON 物件',
+  'http.forbiddenHost': '禁止存取：無效的 Host 標頭',
+  'http.forbiddenOrigin': '禁止存取：已攔截跨來源請求',
+  'http.forbiddenCrossSite': '禁止存取：已攔截跨網站請求',
+  'http.unsupportedMediaType': '不支援的媒體類型：請使用 application/json',
 
   // Common
   'common.missingSessionId': '缺少 sessionId',
@@ -23,6 +27,7 @@ export const zhTW: ServerMessageCatalog = {
   'auth.google.networkError': '無法連線至 Google OAuth 服務，請稍後再試。',
   'auth.google.missingCodeOrAccount': '缺少 Google 授權碼 (code) 或帳號資訊，請重新登入。',
   'auth.google.missingEmail': '無法取得 Google 帳號 Email，請確認授權範圍後重新登入。',
+  'auth.google.invalidConfigField': 'clientId 與 clientSecret 必須為字串',
   'auth.anthropic.missingCode': '缺少授權碼',
   'auth.anthropic.invalidState': '登入階段已逾時或 state 不符，請重新點「使用 Claude 登入」。',
 
@@ -59,15 +64,21 @@ export const zhTW: ServerMessageCatalog = {
   'checkpoint.missingBranchName': '缺少分支名稱',
   'checkpoint.missingPathQuery': '缺少 path 查詢參數',
   'checkpoint.missingFilePath': '缺少檔案路徑',
+  'checkpoint.invalidRequestField': '無效的請求欄位型別',
 
   // Credentials routes
   'credentials.providerRequired': '必須指定模型供應商 (provider)',
+  'credentials.apiKeyString': 'apiKey 必須為字串',
 
   // DB routes
   'db.sessionNotFound': '找不到對話階段',
 
   // Models routes
   'models.openaiSessionInvalid': 'OpenAI 訂閱登入已失效，請重新登入。',
+  'models.localOnlyBlocked':
+    "純本機隱私模式已攔截非本機供應商 '{provider}' 的模型探索請求。",
+  'models.apiKeyInQueryDisallowed':
+    '不允許於 URL 查詢參數傳遞 apiKey，請改用 POST /api/models（JSON Body）或 x-provider-api-key 標頭。',
 
   // Plugins routes
   'plugins.invalidTogglePayload': '無效的外掛 ID 或啟用狀態',
@@ -144,6 +155,7 @@ export const zhTW: ServerMessageCatalog = {
   'decision.apiKeyString': 'apiKey 必須為字串',
   'decision.missingApiKey': '測試所選的決策模型連線需要提供 API 金鑰',
   'decision.statsLimitRange': 'limit 必須為介於 1 與 200 之間的整數',
+  'decision.usageLimitRange': 'limit 必須為介於 1 與 100 之間的整數',
 
   // Workspace routes
   'workspace.browseDialogPrompt': '請選擇專案工作目錄',
@@ -157,6 +169,8 @@ export const zhTW: ServerMessageCatalog = {
   'mcp.oauth.failureHeading': 'MCP 伺服器授權失敗',
   'mcp.oauth.successBody': "已完成 '{serverName}' 的授權，憑證已加密儲存。",
   'mcp.oauth.closeWindowHint': '此視窗將自動關閉，您也可以立即手動關閉。',
+  'mcp.oauth.localOnlyBlocked':
+    "純本機隱私模式已攔截非本機 MCP 伺服器 '{serverName}' 的 OAuth 授權請求。",
 
   // WebSocket errors
   'ws.terminalUnauthorized': "無權限存取終端機 '{terminalId}'",
@@ -175,4 +189,43 @@ export const zhTW: ServerMessageCatalog = {
   'ws.invalidShellParam': '無效的 shell 參數',
   'ws.invalidShellPath': "無效的 shell 路徑：'{shell}'",
   'ws.shellNotAllowed': "Shell '{shell}' 不在允許的清單內",
+  'ws.invalidTerminalDimensions':
+    '無效的終端機尺寸：cols 與 rows 必須為介於 1 到 500 的整數',
+
+  // OS Sandbox routes
+  'sandbox.enabledBoolean': 'enabled 必須為布林值',
+  'sandbox.invalidBackend': '無效的 backend，應為 auto、bubblewrap 或 seatbelt',
+  'sandbox.invalidOnUnavailable': '無效的 onUnavailable，應為 fail 或 unsandboxed',
+  'sandbox.invalidNetworkMode': '無效的 networkMode，應為 disabled、allowlist 或 unrestricted',
+  'sandbox.allowedDomainsArray': 'allowedDomains 必須為網域字串陣列',
+  'sandbox.invalidAllowedDomain': "無效的 allowedDomains 項目：'{domain}'",
+  'sandbox.allowLocalhostBoolean': 'allowLocalhostNetwork 必須為布林值',
+  'sandbox.writablePathsArray': 'additionalWritablePaths 必須為路徑字串陣列',
+  'sandbox.deniedReadPathsArray': 'deniedReadPaths 必須為路徑字串陣列',
+  'sandbox.invalidPathEntry': '路徑項目必須為不包含換行或 NUL 字元的字串',
+  'sandbox.denyDefaultSensitiveBoolean': 'denyDefaultSensitiveReadPaths 必須為布林值',
+  'sandbox.isolateTmpBoolean': 'isolateTmp 必須為布林值',
+  'sandbox.binaryPathDisallowed':
+    '基於安全性考量，不允許透過 HTTP 設定 binaryPath，請改於主機設定 HARNI_SANDBOX_BINARY 環境變數。',
+  'sandbox.blockedPortsDisallowed':
+    '基於安全性考量，不允許透過 HTTP 設定 blockedLocalhostPorts，受保護的伺服器連接埠由主機自動管理。',
+
+  // User Lifecycle Hooks routes
+  'hooks.enabledBoolean': 'enabled 必須為布林值',
+  'hooks.allowWorkspaceHooksBoolean': 'allowWorkspaceHooks 必須為布林值',
+  'hooks.runInOsSandboxBoolean': 'runInOsSandbox 必須為布林值',
+  'hooks.failClosedBoolean': 'failClosed 必須為布林值',
+  'hooks.applyToSubagentsBoolean': 'applyToSubagents 必須為布林值',
+  'hooks.timeoutRange': 'timeoutMs 必須為介於 {min} 到 {max} 的整數',
+  'hooks.maxStopContinuationsRange': 'maxStopContinuations 必須為介於 0 到 {max} 的整數',
+  'hooks.hooksMustBeArray': 'hooks 必須為 Hook 規則陣列',
+  'hooks.tooManyRules': 'Hook 規則數量超過上限（最多 {max} 筆）',
+  'hooks.ruleMustBeObject': '每筆 Hook 規則必須為 JSON 物件',
+  'hooks.invalidEvent':
+    '無效的 Hook 事件，應為 PreToolUse、PostToolUse、UserPromptSubmit 或 Stop',
+  'hooks.commandRequired': 'command 必須為非空且不包含 NUL 字元的字串',
+  'hooks.idString': 'id 必須為字串',
+  'hooks.nameString': 'name 必須為字串',
+  'hooks.matcherInvalid': 'matcher 必須為不超過 {max} 個字元的字串',
+  'hooks.envInvalid': 'env 必須為合法環境變數名稱對應至字串（不含 NUL 字元）的物件',
 };

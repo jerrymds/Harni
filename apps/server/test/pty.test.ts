@@ -11,7 +11,10 @@ describe('Multi-Session PTY Management & Concurrency Isolation', () => {
   });
 
   afterAll(async () => {
-    await fs.rm(tempDir, { recursive: true, force: true });
+    await new Promise((r) => setTimeout(r, 200));
+    await fs
+      .rm(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+      .catch(() => {});
   });
 
   it('manages multiple PTY sessions with isolated I/O and dimensions', async () => {
@@ -151,4 +154,52 @@ describe('Multi-Session PTY Management & Concurrency Isolation', () => {
     expect(result.output).toContain('輸出截斷');
     expect(result.output.length).toBeLessThan(5 * 1024 * 1024 + 200);
   }, 20000);
+
+  it('strips Harni internal secrets from interactive PTY env and clamps invalid cols/rows', async () => {
+    const prevAuth = process.env.AUTH_TOKEN;
+    const prevMaster = process.env.APP_MASTER_KEY;
+    const prevRegular = process.env.HARNI_TEST_NON_SECRET;
+    process.env.AUTH_TOKEN = 'secret-auth-token';
+    process.env.APP_MASTER_KEY = 'secret-master-key';
+    process.env.HARNI_TEST_NON_SECRET = 'visible-marker-123';
+
+    const pty = new PTYService({ workspaceRoot: tempDir });
+    try {
+      const s = pty.createSession('clamped_term', { cols: -10, rows: 9999 });
+      expect(s.cols).toBe(1);
+      expect(s.rows).toBe(500);
+      s.resize(0, 800);
+      expect(s.cols).toBe(1);
+      expect(s.rows).toBe(500);
+      // Restore normal width before running command output checks so PSReadLine does not wrap at 1 col
+      s.resize(120, 30);
+
+      let out = '';
+      const unsub = pty.onSessionData('clamped_term', (d) => {
+        out += d;
+      });
+      const checkCmd =
+        process.platform === 'win32'
+          ? 'Write-Output "A=$($env:AUTH_TOKEN)|M=$($env:APP_MASTER_KEY)|R=$($env:HARNI_TEST_NON_SECRET)"\r\n'
+          : 'echo "A=$AUTH_TOKEN|M=$APP_MASTER_KEY|R=$HARNI_TEST_NON_SECRET"\n';
+      pty.write(checkCmd, 'clamped_term');
+
+      const start = Date.now();
+      while (Date.now() - start < 4000 && !out.includes('R=visible-marker-123')) {
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      unsub();
+      expect(out).toContain('A=|M=|R=visible-marker-123');
+      expect(out).not.toContain('secret-auth-token');
+      expect(out).not.toContain('secret-master-key');
+    } finally {
+      pty.close();
+      if (prevAuth === undefined) delete process.env.AUTH_TOKEN;
+      else process.env.AUTH_TOKEN = prevAuth;
+      if (prevMaster === undefined) delete process.env.APP_MASTER_KEY;
+      else process.env.APP_MASTER_KEY = prevMaster;
+      if (prevRegular === undefined) delete process.env.HARNI_TEST_NON_SECRET;
+      else process.env.HARNI_TEST_NON_SECRET = prevRegular;
+    }
+  });
 });

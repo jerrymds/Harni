@@ -8,6 +8,10 @@ export const en = {
   'http.payloadTooLarge': 'Payload Too Large: Request body exceeds maximum allowed size',
   'http.invalidJsonBody': 'Invalid JSON request body',
   'http.bodyMustBeJsonObject': 'Request body must be a JSON object',
+  'http.forbiddenHost': 'Forbidden: Invalid Host header',
+  'http.forbiddenOrigin': 'Forbidden: Cross-origin request blocked',
+  'http.forbiddenCrossSite': 'Forbidden: Cross-site request blocked',
+  'http.unsupportedMediaType': 'Unsupported Media Type: Expected application/json',
 
   // Common
   'common.missingSessionId': 'Missing sessionId',
@@ -24,6 +28,7 @@ export const en = {
     'Missing Google authorization code or account information. Please sign in again.',
   'auth.google.missingEmail':
     'Unable to retrieve Google account email. Please verify authorization scopes and sign in again.',
+  'auth.google.invalidConfigField': 'clientId and clientSecret must be strings',
   'auth.anthropic.missingCode': 'Missing authorization code',
   'auth.anthropic.invalidState':
     'Login session expired or state mismatch. Please click "Sign in with Claude" again.',
@@ -63,15 +68,21 @@ export const en = {
   'checkpoint.missingBranchName': 'Missing branch name',
   'checkpoint.missingPathQuery': 'Missing path query parameter',
   'checkpoint.missingFilePath': 'Missing file path',
+  'checkpoint.invalidRequestField': 'Invalid request field type',
 
   // Credentials routes
   'credentials.providerRequired': 'Provider is required',
+  'credentials.apiKeyString': 'apiKey must be a string',
 
   // DB routes
   'db.sessionNotFound': 'Session not found',
 
   // Models routes
   'models.openaiSessionInvalid': 'OpenAI subscription sign-in has expired. Please sign in again.',
+  'models.localOnlyBlocked':
+    "Local-Only Mode blocked model discovery for non-local provider '{provider}'.",
+  'models.apiKeyInQueryDisallowed':
+    'Passing apiKey in URL query string is not allowed. Use POST /api/models with a JSON body or the x-provider-api-key header.',
 
   // Plugins routes
   'plugins.invalidTogglePayload': 'Invalid plugin id or enabled state',
@@ -152,6 +163,7 @@ export const en = {
   'decision.apiKeyString': 'apiKey must be a string',
   'decision.missingApiKey': 'API key is required to test the selected decision model provider',
   'decision.statsLimitRange': 'limit must be an integer between 1 and 200',
+  'decision.usageLimitRange': 'limit must be an integer between 1 and 100',
 
   // Workspace routes
   'workspace.browseDialogPrompt': 'Select project workspace directory',
@@ -165,6 +177,8 @@ export const en = {
   'mcp.oauth.failureHeading': 'MCP Server Authorization Failed',
   'mcp.oauth.successBody': "Authorization completed for '{serverName}'. Credentials encrypted and saved.",
   'mcp.oauth.closeWindowHint': 'This window will close automatically, or you may close it now.',
+  'mcp.oauth.localOnlyBlocked':
+    "Local-Only Mode blocked OAuth authorization for non-local MCP server '{serverName}'.",
 
   // WebSocket errors
   'ws.terminalUnauthorized': "Not authorized to access terminal '{terminalId}'",
@@ -183,6 +197,45 @@ export const en = {
   'ws.invalidShellParam': 'Invalid shell parameter',
   'ws.invalidShellPath': "Invalid shell path: '{shell}'",
   'ws.shellNotAllowed': "Shell '{shell}' is not in the allowed shell allowlist",
+  'ws.invalidTerminalDimensions':
+    'Invalid terminal dimensions: cols and rows must be integers between 1 and 500',
+
+  // OS Sandbox routes
+  'sandbox.enabledBoolean': 'enabled must be a boolean',
+  'sandbox.invalidBackend': 'Invalid backend. Expected one of: auto, bubblewrap, seatbelt',
+  'sandbox.invalidOnUnavailable': 'Invalid onUnavailable. Expected one of: fail, unsandboxed',
+  'sandbox.invalidNetworkMode': 'Invalid networkMode. Expected one of: disabled, allowlist, unrestricted',
+  'sandbox.allowedDomainsArray': 'allowedDomains must be an array of domain strings',
+  'sandbox.invalidAllowedDomain': "Invalid allowedDomains entry '{domain}'",
+  'sandbox.allowLocalhostBoolean': 'allowLocalhostNetwork must be a boolean',
+  'sandbox.writablePathsArray': 'additionalWritablePaths must be an array of path strings',
+  'sandbox.deniedReadPathsArray': 'deniedReadPaths must be an array of path strings',
+  'sandbox.invalidPathEntry': 'Path entries must be non-empty strings without control newlines or NUL bytes',
+  'sandbox.denyDefaultSensitiveBoolean': 'denyDefaultSensitiveReadPaths must be a boolean',
+  'sandbox.isolateTmpBoolean': 'isolateTmp must be a boolean',
+  'sandbox.binaryPathDisallowed':
+    'Setting binaryPath over HTTP is not allowed. Configure HARNI_SANDBOX_BINARY on the host instead.',
+  'sandbox.blockedPortsDisallowed':
+    'Setting blockedLocalhostPorts over HTTP is not allowed. Protected server ports are managed automatically by the host.',
+
+  // User Lifecycle Hooks routes
+  'hooks.enabledBoolean': 'enabled must be a boolean',
+  'hooks.allowWorkspaceHooksBoolean': 'allowWorkspaceHooks must be a boolean',
+  'hooks.runInOsSandboxBoolean': 'runInOsSandbox must be a boolean',
+  'hooks.failClosedBoolean': 'failClosed must be a boolean',
+  'hooks.applyToSubagentsBoolean': 'applyToSubagents must be a boolean',
+  'hooks.timeoutRange': 'timeoutMs must be an integer between {min} and {max}',
+  'hooks.maxStopContinuationsRange': 'maxStopContinuations must be an integer between 0 and {max}',
+  'hooks.hooksMustBeArray': 'hooks must be an array of hook rules',
+  'hooks.tooManyRules': 'Too many hook rules (maximum {max})',
+  'hooks.ruleMustBeObject': 'Each hook rule must be a JSON object',
+  'hooks.invalidEvent':
+    'Invalid hook event. Expected one of: PreToolUse, PostToolUse, UserPromptSubmit, Stop',
+  'hooks.commandRequired': 'command must be a non-empty string without NUL bytes',
+  'hooks.idString': 'id must be a string',
+  'hooks.nameString': 'name must be a string',
+  'hooks.matcherInvalid': 'matcher must be a string with at most {max} characters',
+  'hooks.envInvalid': 'env must be an object mapping valid env var names to strings without NUL bytes',
 } as const;
 
 export type ServerMessageKey = keyof typeof en;

@@ -25,12 +25,12 @@ describe('Server Plugins REST Endpoints', () => {
     await fs.rm(tempDir, { recursive: true, force: true });
   });
 
-  it('GET /api/plugins returns all 7 built-in plugins with metadata', async () => {
+  it('GET /api/plugins returns all 8 built-in plugins with metadata', async () => {
     const res = await fetch(`http://localhost:${port}/api/plugins`);
     expect(res.ok).toBe(true);
     const data = (await res.json()) as { plugins: WorkflowPluginMetadata[] };
     expect(Array.isArray(data.plugins)).toBe(true);
-    expect(data.plugins.length).toBe(7);
+    expect(data.plugins.length).toBe(8);
 
     const ids = data.plugins.map((p) => p.id);
     expect(ids).toContain('harni.git-workspace');
@@ -39,6 +39,7 @@ describe('Server Plugins REST Endpoints', () => {
     expect(ids).toContain('harni.tool-guard');
     expect(ids).toContain('harni.syntax-diagnostics');
     expect(ids).toContain('harni.auto-test-repair');
+    expect(ids).toContain('harni.user-hooks');
     expect(ids).toContain('harni.rate-limit-diagnostics');
 
     // Confirm metadata properties
@@ -48,6 +49,13 @@ describe('Server Plugins REST Endpoints', () => {
     expect(diag?.priority).toBe(60);
     expect(diag?.category).toBe('diagnostics');
     expect(diag?.applyToSubagents).toBe(true);
+
+    const userHooks = data.plugins.find((p) => p.id === 'harni.user-hooks');
+    expect(userHooks).toBeDefined();
+    expect(userHooks?.enabled).toBe(true);
+    expect(userHooks?.priority).toBe(75);
+    expect(userHooks?.category).toBe('hooks');
+    expect(userHooks?.applyToSubagents).toBe(true);
   });
 
   it('POST /api/plugins/toggle toggles a plugin, persists to DB, and restores in a new app instance', async () => {

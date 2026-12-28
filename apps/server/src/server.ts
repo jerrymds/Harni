@@ -3,11 +3,7 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import { WebSocketServer } from 'ws';
 import { AgentCoreEngine, MemoryService, SqliteMemoryStore } from '@harni/agent-core';
-import type {
-  MemoryEmbeddingConfig,
-  MemoryEmbeddingProvider,
-  MemoryLearningMode,
-} from '@harni/types';
+import type { MemoryLearningMode } from '@harni/types';
 import type { AppInstance, ReadBodyOptions, ServerConfig, ServerContext } from './types/server.js';
 import { FSService } from './services/fsService.js';
 import { PTYService } from './services/ptyService.js';
@@ -17,6 +13,8 @@ import { WebSocketHandler } from './ws/wsHandler.js';
 import {
   extractAuthTokenFromRequest,
   isAllowedOrigin,
+  isLoopbackBindHost,
+  isTrustedLoopbackHostHeader,
   timingSafeCompare,
   validateHostBindingSecurity,
 } from './utils/security.js';
@@ -31,25 +29,28 @@ import { registerAuthRoutes } from './routes/auth.js';
 import { registerCredentialsRoutes } from './routes/credentials.js';
 import { registerSkillsRoutes } from './routes/skills.js';
 import { registerMcpRoutes } from './routes/mcp.js';
-import { registerDbRoutes } from './routes/db.js';
+import {
+  registerDbRoutes,
+  syncMemoryEmbeddingConfigFromDb,
+  syncMemoryReflectionConfigFromDb,
+} from './routes/db.js';
 import { registerCheckpointRoutes } from './routes/checkpoint.js';
 import { registerPluginsRoutes } from './routes/plugins.js';
 import { registerMemoriesRoutes } from './routes/memories.js';
 import { registerDecisionRoutes, syncDecisionConfigFromDb } from './routes/decision.js';
+import { registerSandboxRoutes, syncSandboxConfigFromDb } from './routes/sandbox.js';
+import { registerHooksRoutes, syncHooksConfigFromDb } from './routes/hooks.js';
 import { registerSwarmRoutes } from './routes/swarm.js';
 import type { McpServerConfig } from '@harni/agent-core';
 import { AntigravityQuotaService } from './services/antigravityQuotaService.js';
 import { StaticFileService } from './services/staticFileService.js';
-import {
-  createReflectionLlmCallerFromConfig,
-  resolveReflectionBaseUrl,
-} from './services/reflectionLlmService.js';
 import { OpenAIAuthPage } from './services/openaiAuthPage.js';
 import { resolveRequestLocale, st } from './i18n/index.js';
 
 export function createApp(config: ServerConfig = {}): AppInstance {
   const port = config.port ?? parseInt(process.env.PORT || '3001', 10);
   const host = config.host ?? process.env.HOST ?? '127.0.0.1';
+  const isLoopbackBinding = isLoopbackBindHost(host);
   const authToken =
     config.authToken ||
     process.env.AUTH_TOKEN ||
@@ -132,6 +133,11 @@ export function createApp(config: ServerConfig = {}): AppInstance {
 
   engine.getSwarmBoardService().setPersistenceAdapter(dbService);
   engine.setDecisionStatsPersistenceAdapter(dbService);
+  engine.setSessionUsagePersistenceAdapter(dbService);
+  mcpOAuthService.setLocalOnlyModeGetter(() => engine.isLocalOnlyMode());
+  if (port > 0) {
+    engine.setSandboxBlockedLocalhostPorts([port]);
+  }
   if (savedSettings['local_only_mode'] === 'true') {
     engine.setLocalOnlyMode(true);
   }
@@ -149,55 +155,12 @@ export function createApp(config: ServerConfig = {}): AppInstance {
       console.warn('[Server] Failed to import legacy experiences:', err);
     });
 
-  const savedEmbeddingConfigRaw = savedSettings['memory_embedding_config'];
-  if (savedEmbeddingConfigRaw) {
-    try {
-      const parsed = JSON.parse(savedEmbeddingConfigRaw) as unknown;
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        const rec = parsed as Record<string, unknown>;
-        const provider: MemoryEmbeddingProvider =
-          rec.provider === 'openai' || rec.provider === 'ollama' || rec.provider === 'custom'
-            ? rec.provider
-            : 'openai';
-        const storedApiKey =
-          dbService.getApiKey('memory-embedding', { oauthFallback: false }) || undefined;
-        const embeddingConfig: MemoryEmbeddingConfig = {
-          enabled: typeof rec.enabled === 'boolean' ? rec.enabled : false,
-          provider,
-          baseURL: typeof rec.baseURL === 'string' ? rec.baseURL : '',
-          model: typeof rec.model === 'string' ? rec.model : '',
-          ...(storedApiKey ? { apiKey: storedApiKey } : {}),
-        };
-        engine.setMemoryEmbeddingConfig(embeddingConfig);
-      }
-    } catch (err) {
-      console.warn('[Server] Failed to parse memory_embedding_config from database:', err);
-    }
-  }
-
-  const savedReflectionConfigRaw = savedSettings['memory_reflection_config'];
-  if (savedReflectionConfigRaw) {
-    try {
-      const parsed = JSON.parse(savedReflectionConfigRaw) as unknown;
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        const rec = parsed as Record<string, unknown>;
-        const provider = typeof rec.provider === 'string' ? rec.provider.trim() : '';
-        const model = typeof rec.model === 'string' ? rec.model.trim() : '';
-        if (provider && model && provider !== 'antigravity') {
-          const reflectionConfig = { provider, model };
-          engine.setMemoryReflectionConfig(reflectionConfig);
-          engine.setReflectionLlmCaller(
-            createReflectionLlmCallerFromConfig(reflectionConfig, dbService, workspaceRoot),
-            resolveReflectionBaseUrl(reflectionConfig.provider, dbService),
-          );
-        }
-      }
-    } catch (err) {
-      console.warn('[Server] Failed to parse memory_reflection_config from database:', err);
-    }
-  }
+  syncMemoryEmbeddingConfigFromDb(dbService, engine);
+  syncMemoryReflectionConfigFromDb(dbService, engine, workspaceRoot);
 
   syncDecisionConfigFromDb(dbService, engine);
+  syncSandboxConfigFromDb(dbService, engine);
+  syncHooksConfigFromDb(dbService, engine);
 
   for (const [key, val] of Object.entries(savedSettings)) {
     if (key.startsWith('plugin_enabled_')) {
@@ -231,6 +194,7 @@ export function createApp(config: ServerConfig = {}): AppInstance {
     approvedWorkspaceRoots,
     configuredAllowedRoots,
     authToken,
+    isLoopbackBinding,
     maxBodySize,
     readBodyOpts,
     engine,
@@ -254,6 +218,8 @@ export function createApp(config: ServerConfig = {}): AppInstance {
   registerPluginsRoutes(router);
   registerMemoriesRoutes(router);
   registerDecisionRoutes(router);
+  registerSandboxRoutes(router);
+  registerHooksRoutes(router);
   registerSwarmRoutes(router);
 
   const staticService = process.env.HARNI_STATIC_DIR
@@ -289,8 +255,19 @@ export function createApp(config: ServerConfig = {}): AppInstance {
     maxPayload: maxBodySize,
     verifyClient: (info, callback) => {
       const req = info.req;
+      if (isLoopbackBinding && !isTrustedLoopbackHostHeader(req.headers.host)) {
+        console.warn(
+          `[WS Security] WebSocket connection rejected due to untrusted Host '${req.headers.host || ''}' from ${req.socket.remoteAddress || 'unknown'}`,
+        );
+        callback(false, 403, 'Forbidden: Invalid Host header');
+        return;
+      }
+
       const origin = req.headers.origin;
-      if (origin !== undefined && !isAllowedOrigin(origin, req.headers.host)) {
+      if (
+        origin !== undefined &&
+        !isAllowedOrigin(origin, req.headers.host, { isLoopbackBinding })
+      ) {
         console.warn(
           `[WS Security] WebSocket connection rejected due to disallowed Origin '${origin}' from ${req.socket.remoteAddress || 'unknown'}`,
         );
@@ -330,6 +307,9 @@ export function createApp(config: ServerConfig = {}): AppInstance {
         server.off('error', onError);
         const addr = server.address();
         const actualPort = typeof addr === 'object' && addr !== null ? addr.port : port;
+        if (actualPort > 0) {
+          engine.setSandboxBlockedLocalhostPorts([actualPort]);
+        }
         console.log(`⚡ Harni server listening on http://${host}:${actualPort} (WS path: /ws)`);
         console.log(`📁 Workspace Root: ${workspaceRoot}`);
         console.log(`💾 SQLite Database: ${dbService.getPath()}`);

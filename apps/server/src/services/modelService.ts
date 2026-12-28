@@ -1,8 +1,14 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { AgyBinaryResolver, fetchWithSafeRedirects } from '@harni/agent-core';
+import {
+  AgyBinaryResolver,
+  LocalOnlyModeError,
+  fetchWithSafeRedirects,
+  stripHarniInternalSecretsEnv,
+} from '@harni/agent-core';
 import {
   hasLocalHostnameWithoutScheme,
+  isLocalUrl,
   isUnsafeMetadataHost,
   stripTrailingChars,
   type LLMProviderType,
@@ -23,6 +29,8 @@ export interface FetchModelsOptions {
   provider: LLMProviderType;
   apiKey?: string;
   baseURL?: string;
+  allowEnvFallback?: boolean;
+  localOnlyMode?: boolean;
 }
 
 interface RawOpenAIModelItem {
@@ -88,6 +96,43 @@ export class UnsafeBaseUrlError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'UnsafeBaseUrlError';
+  }
+}
+
+function normalizeBaseUrlForCompare(url: string): string {
+  return stripTrailingChars(url.trim(), '/').toLowerCase();
+}
+
+function isOverridingDefaultBaseUrl(provider: string, baseURL?: string): boolean {
+  const trimmed = baseURL?.trim();
+  if (!trimmed) return false;
+  let defaultUrl = PRESET_DEFAULT_BASE_URLS[provider];
+  if (!defaultUrl) {
+    if (provider === 'anthropic' || provider.startsWith('anthropic-')) {
+      defaultUrl = 'https://api.anthropic.com/v1';
+    } else if (provider === 'cline') {
+      defaultUrl = process.env.CLINE_BASE_URL || 'https://api.cline.bot/api/v1';
+    } else if (provider === 'ollama' || provider.startsWith('ollama-')) {
+      defaultUrl = 'http://localhost:11434';
+    } else {
+      defaultUrl = process.env.CUSTOM_BASE_URL || 'http://localhost:8000/v1';
+    }
+  }
+  return normalizeBaseUrlForCompare(trimmed) !== normalizeBaseUrlForCompare(defaultUrl);
+}
+
+function validateModelDiscoveryUrl(
+  targetUrl: string,
+  provider: string,
+  localOnlyMode?: boolean,
+): void {
+  assertSafeProviderBaseUrl(targetUrl, provider);
+  if (localOnlyMode && !isLocalUrl(targetUrl)) {
+    throw new LocalOnlyModeError({
+      provider,
+      baseURL: targetUrl,
+      purpose: 'model discovery',
+    });
   }
 }
 
@@ -379,6 +424,7 @@ export class ModelService {
       const { stdout } = await execFileAsync(binary, ['models'], {
         timeout: 10_000,
         windowsHide: true,
+        env: stripHarniInternalSecretsEnv(process.env),
       });
       const models = this.parseAgyModelsOutput(stdout);
       if (models.length > 0) {
@@ -396,10 +442,12 @@ export class ModelService {
    * For Cline API, prioritizes the 13 official Cline Pass models at the top.
    */
   public static async fetchModels(options: FetchModelsOptions): Promise<ModelInfo[]> {
-    const { provider, apiKey, baseURL } = options;
+    const { provider, apiKey, baseURL, localOnlyMode } = options;
+    const allowEnvFallback =
+      options.allowEnvFallback !== false && !isOverridingDefaultBaseUrl(provider, baseURL);
 
     if (baseURL && baseURL.trim()) {
-      assertSafeProviderBaseUrl(baseURL, provider);
+      validateModelDiscoveryUrl(baseURL, provider, localOnlyMode);
     }
 
     try {
@@ -426,11 +474,15 @@ export class ModelService {
         }
 
         // Direct fallback: if a valid Gemini API key (starts with AIza) is provided, query Google Gemini models API directly
-        if (cleanApiKey && cleanApiKey.startsWith('AIza')) {
+        if (cleanApiKey && cleanApiKey.startsWith('AIza') && !localOnlyMode) {
           try {
-            const googleRes = await fetch(
-              `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(cleanApiKey)}`,
+            const googleUrl = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(cleanApiKey)}`;
+            const googleRes = await fetchWithSafeRedirects(
+              googleUrl,
               { signal: AbortSignal.timeout(4000) },
+              {
+                validateUrl: (u) => validateModelDiscoveryUrl(u, provider, localOnlyMode),
+              },
             );
             if (googleRes.ok) {
               const googleData = (await googleRes.json()) as RawGoogleGeminiModelsPayload;
@@ -440,6 +492,7 @@ export class ModelService {
               }
             }
           } catch (err: unknown) {
+            if (err instanceof LocalOnlyModeError) throw err;
             console.info(`[ModelService] Live Google models discovery: ${getErrorMessage(err)}`);
           }
         }
@@ -449,11 +502,19 @@ export class ModelService {
 
       // 0.5 Google Gemini API (AI Studio)
       if (provider === 'gemini') {
-        const effectiveKey = (apiKey || process.env.GEMINI_API_KEY || '').trim();
+        const effectiveKey = (apiKey || (allowEnvFallback ? process.env.GEMINI_API_KEY : '') || '').trim();
         if (effectiveKey) {
+          if (localOnlyMode) {
+            throw new LocalOnlyModeError({
+              provider,
+              baseURL: 'https://generativelanguage.googleapis.com/v1beta/models',
+              purpose: 'model discovery',
+            });
+          }
           try {
+            const googleUrl = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(effectiveKey)}`;
             const googleRes = await fetch(
-              `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(effectiveKey)}`,
+              googleUrl,
               { signal: AbortSignal.timeout(4000) },
             );
             if (googleRes.ok) {
@@ -464,6 +525,7 @@ export class ModelService {
               }
             }
           } catch (err: unknown) {
+            if (err instanceof LocalOnlyModeError) throw err;
             console.info(`[ModelService] Live Google Gemini models discovery: ${getErrorMessage(err)}`);
           }
         }
@@ -473,7 +535,7 @@ export class ModelService {
 
       // 1. Cline API (Prioritizes the 13 official Cline Pass models)
       if (provider === 'cline') {
-        const effectiveKey = apiKey || process.env.CLINE_API_KEY || '';
+        const effectiveKey = apiKey || (allowEnvFallback ? process.env.CLINE_API_KEY : '') || '';
         const effectiveUrl = stripTrailingChars(
           baseURL || process.env.CLINE_BASE_URL || 'https://api.cline.bot/api/v1',
           '/',
@@ -482,6 +544,7 @@ export class ModelService {
         const targetUrl = effectiveUrl.endsWith('/models')
           ? effectiveUrl
           : `${effectiveUrl}/models`;
+        validateModelDiscoveryUrl(targetUrl, provider, localOnlyMode);
 
         let apiModels: ModelInfo[] = [];
 
@@ -499,7 +562,7 @@ export class ModelService {
             },
             {
               validateUrl: (u) => {
-                assertSafeProviderBaseUrl(u, provider);
+                validateModelDiscoveryUrl(u, provider, localOnlyMode);
               },
             },
           );
@@ -509,6 +572,7 @@ export class ModelService {
             apiModels = this.parseOpenAIModelsResponse(json);
           }
         } catch (err) {
+          if (err instanceof LocalOnlyModeError) throw err;
           console.warn('[ModelService] Failed to fetch /models from Cline API:', err);
         }
 
@@ -533,7 +597,7 @@ export class ModelService {
 
       // 2. Anthropic Official or Anthropic-compatible /v1/models
       if (provider === 'anthropic' || provider.startsWith('anthropic-')) {
-        const effectiveKey = apiKey || process.env.ANTHROPIC_API_KEY || '';
+        const effectiveKey = apiKey || (allowEnvFallback ? process.env.ANTHROPIC_API_KEY : '') || '';
         if (!effectiveKey) return [];
 
         const rawAnthropicBase = stripTrailingChars(
@@ -543,6 +607,7 @@ export class ModelService {
         const anthropicModelsUrl = rawAnthropicBase.endsWith('/models')
           ? rawAnthropicBase
           : `${rawAnthropicBase}/models`;
+        validateModelDiscoveryUrl(anthropicModelsUrl, provider, localOnlyMode);
 
         try {
           const res = await fetchWithSafeRedirects(
@@ -557,7 +622,7 @@ export class ModelService {
             },
             {
               validateUrl: (u) => {
-                assertSafeProviderBaseUrl(u, provider);
+                validateModelDiscoveryUrl(u, provider, localOnlyMode);
               },
             },
           );
@@ -574,6 +639,7 @@ export class ModelService {
             }));
           }
         } catch (err: unknown) {
+          if (err instanceof LocalOnlyModeError) throw err;
           console.info(`[ModelService] Anthropic /models query timed out or failed: ${getErrorMessage(err)}`);
         }
         return [];
@@ -585,6 +651,7 @@ export class ModelService {
         if (!effectiveUrl.startsWith('http://') && !effectiveUrl.startsWith('https://')) {
           effectiveUrl = `http://${effectiveUrl}`;
         }
+        validateModelDiscoveryUrl(effectiveUrl, provider, localOnlyMode);
 
         // Try /v1/models first, then fallback to /api/tags
         try {
@@ -595,7 +662,7 @@ export class ModelService {
             },
             {
               validateUrl: (u) => {
-                assertSafeProviderBaseUrl(u, provider);
+                validateModelDiscoveryUrl(u, provider, localOnlyMode);
               },
             },
           );
@@ -604,7 +671,9 @@ export class ModelService {
             const parsed = this.parseOpenAIModelsResponse(json);
             if (parsed.length > 0) return parsed;
           }
-        } catch {}
+        } catch (err: unknown) {
+          if (err instanceof LocalOnlyModeError) throw err;
+        }
 
         try {
           const res = await fetchWithSafeRedirects(
@@ -614,7 +683,7 @@ export class ModelService {
             },
             {
               validateUrl: (u) => {
-                assertSafeProviderBaseUrl(u, provider);
+                validateModelDiscoveryUrl(u, provider, localOnlyMode);
               },
             },
           );
@@ -634,7 +703,9 @@ export class ModelService {
                 };
               });
           }
-        } catch {}
+        } catch (err: unknown) {
+          if (err instanceof LocalOnlyModeError) throw err;
+        }
         return [];
       }
 
@@ -644,7 +715,7 @@ export class ModelService {
         process.env.CUSTOM_BASE_URL ||
         'http://localhost:8000/v1';
       const envKeyName = `${provider.toUpperCase().replace(/[^A-Z0-9]/g, '_')}_API_KEY`;
-      const defaultKey = process.env[envKeyName];
+      const defaultKey = allowEnvFallback ? process.env[envKeyName] : undefined;
       const effectiveKey = apiKey || defaultKey || '';
       const fallbackModels = PRESET_CURATED_MODELS[provider] || [];
 
@@ -658,6 +729,7 @@ export class ModelService {
       const targetUrl = rawUrl.endsWith('/models')
         ? rawUrl
         : `${rawUrl}/models`;
+      validateModelDiscoveryUrl(targetUrl, provider, localOnlyMode);
 
       try {
         const res = await fetchWithSafeRedirects(
@@ -673,7 +745,7 @@ export class ModelService {
           },
           {
             validateUrl: (u) => {
-              assertSafeProviderBaseUrl(u, provider);
+              validateModelDiscoveryUrl(u, provider, localOnlyMode);
             },
           },
         );
@@ -689,11 +761,13 @@ export class ModelService {
         if (models.length > 0) return models;
         return fallbackModels;
       } catch (fetchErr: unknown) {
+        if (fetchErr instanceof LocalOnlyModeError) throw fetchErr;
         const errName = fetchErr instanceof Error ? fetchErr.name : 'Timeout';
         console.info(`[ModelService] Unable to auto-discover /models from ${rawUrl} (${errName}: ${getErrorMessage(fetchErr)}). Manual Model ID input remains active.`);
         return fallbackModels;
       }
     } catch (err: unknown) {
+      if (err instanceof LocalOnlyModeError) throw err;
       console.info(`[ModelService] Failed to query /models for ${provider}: ${getErrorMessage(err)}`);
     }
 

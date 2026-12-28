@@ -27,6 +27,21 @@ import {
   resolveAuthorizedWorkspaceRoot,
 } from '../utils/workspaceSecurity.js';
 
+const MAX_SESSION_WORKSPACE_ROOTS = 200;
+const MIN_TERMINAL_DIM = 1;
+const MAX_TERMINAL_DIM = 500;
+
+function parseTerminalDimension(raw: unknown): number | null {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return null;
+  }
+  const intVal = Math.floor(raw);
+  if (intVal < MIN_TERMINAL_DIM || intVal > MAX_TERMINAL_DIM) {
+    return null;
+  }
+  return intVal;
+}
+
 const ALLOWED_SUBAGENT_TIERS: ReadonlyArray<SubagentModelTier> = ['fast', 'reasoning', 'inherit'];
 
 const ALLOWED_SHELL_BASENAMES = new Set<string>([
@@ -129,6 +144,13 @@ export class WebSocketHandler {
 
     this.bindEngineEvents();
     this.bindServiceEvents();
+  }
+
+  public broadcastEvent<K extends keyof ServerToClientEvents>(
+    type: K,
+    payload: ServerToClientEvents[K],
+  ): void {
+    this.broadcast(type, payload);
   }
 
   public subscribeSession(ws: WebSocket, sessionId: string): void {
@@ -279,14 +301,54 @@ export class WebSocketHandler {
     return this.clientWorkspaceRoots.get(ws) || this.defaultWorkspaceRoot;
   }
 
-  private getAllowedWorkspaceRoots(ws: WebSocket): string[] {
+  private setSessionWorkspaceRoot(sessionId: string, resolvedPath: string): void {
+    if (!sessionId) return;
+    if (this.sessionWorkspaceRoots.has(sessionId)) {
+      this.sessionWorkspaceRoots.delete(sessionId);
+    }
+    this.sessionWorkspaceRoots.set(sessionId, resolvedPath);
+    while (this.sessionWorkspaceRoots.size > MAX_SESSION_WORKSPACE_ROOTS) {
+      const oldestKey = this.sessionWorkspaceRoots.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.sessionWorkspaceRoots.delete(oldestKey);
+    }
+  }
+
+  public removeSessionWorkspaceRoot(sessionId: string): void {
+    if (!sessionId) return;
+    this.sessionWorkspaceRoots.delete(sessionId);
+  }
+
+  public pruneRevokedWorkspaceRoots(): void {
+    const allowedRoots = collectAllowedWorkspaceRoots({
+      defaultWorkspaceRoot: this.defaultWorkspaceRoot,
+      dbService: this.dbService,
+      engine: this.engine,
+      approvedWorkspaceRoots: this.approvedWorkspaceRoots,
+      configuredAllowedRoots: this.configuredAllowedRoots,
+    });
+    const isAllowed = (target: string): boolean =>
+      allowedRoots.some((allowed) => isPathWithinRoot(target, allowed));
+
+    for (const [sessionId, root] of Array.from(this.sessionWorkspaceRoots.entries())) {
+      if (!isAllowed(root)) {
+        this.sessionWorkspaceRoots.delete(sessionId);
+      }
+    }
+    for (const [ws, root] of Array.from(this.clientWorkspaceRoots.entries())) {
+      if (!isAllowed(root)) {
+        this.clientWorkspaceRoots.set(ws, this.defaultWorkspaceRoot);
+      }
+    }
+  }
+
+  private getAllowedWorkspaceRoots(_ws: WebSocket): string[] {
     return collectAllowedWorkspaceRoots({
       defaultWorkspaceRoot: this.defaultWorkspaceRoot,
       dbService: this.dbService,
       engine: this.engine,
       approvedWorkspaceRoots: this.approvedWorkspaceRoots,
       configuredAllowedRoots: this.configuredAllowedRoots,
-      extraRoots: [this.getClientWorkspaceRoot(ws), ...this.sessionWorkspaceRoots.values()],
     });
   }
 
@@ -421,7 +483,7 @@ export class WebSocketHandler {
 
             this.clientWorkspaceRoots.set(ws, resolvedPath);
             if (sessionId) {
-              this.sessionWorkspaceRoots.set(sessionId, resolvedPath);
+              this.setSessionWorkspaceRoot(sessionId, resolvedPath);
             }
 
             this.send(ws, 'workspace:info', info);
@@ -492,13 +554,28 @@ export class WebSocketHandler {
           }
         }
 
+        const allowedRoots = this.getAllowedWorkspaceRoots(ws);
+        const isRootStillAllowed = (candidate: string): boolean =>
+          allowedRoots.some((allowed) => isPathWithinRoot(candidate, allowed));
+
+        let cachedSessionRoot = sessionId ? this.sessionWorkspaceRoots.get(sessionId) : undefined;
+        if (cachedSessionRoot && !isRootStillAllowed(cachedSessionRoot)) {
+          this.sessionWorkspaceRoots.delete(sessionId!);
+          cachedSessionRoot = undefined;
+        }
+        let currentClientRoot = this.getClientWorkspaceRoot(ws);
+        if (!isRootStillAllowed(currentClientRoot)) {
+          currentClientRoot = this.defaultWorkspaceRoot;
+          this.clientWorkspaceRoots.set(ws, this.defaultWorkspaceRoot);
+        }
+
         const effectiveWorkspaceRoot =
           validatedRequestedRoot ||
-          (sessionId ? this.sessionWorkspaceRoots.get(sessionId) : undefined) ||
-          this.getClientWorkspaceRoot(ws);
+          cachedSessionRoot ||
+          currentClientRoot;
 
         if (sessionId && effectiveWorkspaceRoot) {
-          this.sessionWorkspaceRoots.set(sessionId, effectiveWorkspaceRoot);
+          this.setSessionWorkspaceRoot(sessionId, effectiveWorkspaceRoot);
         }
         if (validatedRequestedRoot) {
           this.clientWorkspaceRoots.set(ws, validatedRequestedRoot);
@@ -533,7 +610,7 @@ export class WebSocketHandler {
         const isBaseUrlOverride =
           Boolean(normalizedClientBaseUrl) && normalizedClientBaseUrl !== normalizedDbBaseUrl;
         const allowClientBaseUrl = !(usingDbApiKey && provider !== 'custom');
-        const effectiveBaseURL = (allowClientBaseUrl ? (baseURL || dbBaseUrl) : dbBaseUrl) || undefined;
+        let effectiveBaseURL = (allowClientBaseUrl ? (baseURL || dbBaseUrl) : dbBaseUrl) || undefined;
         if (provider === 'custom' && usingDbApiKey && isBaseUrlOverride) {
           effectiveApiKey = undefined;
         }
@@ -575,15 +652,18 @@ export class WebSocketHandler {
         let openaiOAuth = false;
         let openaiAccountId: string | undefined;
         let effectiveModel = model;
+        const isLocalOnly = this.engine.isLocalOnlyMode();
         if (provider === 'antigravity' && effectiveModel) {
           effectiveModel = composeAntigravityModel(effectiveModel, thinkingDepth);
         }
-        if (provider === 'anthropic' && !effectiveApiKey && this.dbService) {
+        if (!isLocalOnly && provider === 'anthropic' && !effectiveApiKey && this.dbService) {
           try {
             const session = await AnthropicAuthPage.ensureSession(this.dbService);
             if (session) {
               effectiveApiKey = session.accessToken;
               anthropicOAuth = true;
+              // Never send an OAuth subscription token to a client-overridden baseURL
+              effectiveBaseURL = undefined;
               console.log('[WS] Using Claude subscription (OAuth) for Anthropic provider.');
             }
           } catch (err) {
@@ -591,13 +671,15 @@ export class WebSocketHandler {
           }
         }
 
-        if (provider === 'openai' && !effectiveApiKey && this.dbService) {
+        if (!isLocalOnly && provider === 'openai' && !effectiveApiKey && this.dbService) {
           try {
             const session = await OpenAIAuthPage.ensureSession(this.dbService, effectiveLocale);
             if (session) {
               effectiveApiKey = session.accessToken;
               openaiAccountId = session.accountId;
               openaiOAuth = true;
+              // Never send an OAuth subscription token to a client-overridden baseURL
+              effectiveBaseURL = undefined;
               const subscriptionModels = await OpenAIAuthPage.fetchSubscriptionModels(
                 session,
                 effectiveLocale,
@@ -965,7 +1047,16 @@ export class WebSocketHandler {
         if (!this.ensureTerminalAccess(ws, terminalId)) {
           break;
         }
-        this.ptyService.resize(msg.payload.cols, msg.payload.rows, terminalId);
+        const safeCols = parseTerminalDimension(msg.payload.cols);
+        const safeRows = parseTerminalDimension(msg.payload.rows);
+        if (safeCols === null || safeRows === null) {
+          this.send(ws, 'error', {
+            code: 'TERMINAL_RESIZE_ERROR',
+            message: st(this.getClientLocale(ws), 'ws.invalidTerminalDimensions'),
+          });
+          break;
+        }
+        this.ptyService.resize(safeCols, safeRows, terminalId);
         break;
       }
 
@@ -1014,6 +1105,23 @@ export class WebSocketHandler {
             }
           }
 
+          let safeCols: number | undefined;
+          if ('cols' in msg.payload && msg.payload.cols !== undefined) {
+            const parsedCols = parseTerminalDimension(msg.payload.cols);
+            if (parsedCols === null) {
+              throw new Error(st(this.getClientLocale(ws), 'ws.invalidTerminalDimensions'));
+            }
+            safeCols = parsedCols;
+          }
+          let safeRows: number | undefined;
+          if ('rows' in msg.payload && msg.payload.rows !== undefined) {
+            const parsedRows = parseTerminalDimension(msg.payload.rows);
+            if (parsedRows === null) {
+              throw new Error(st(this.getClientLocale(ws), 'ws.invalidTerminalDimensions'));
+            }
+            safeRows = parsedRows;
+          }
+
           const requestedRoot =
             'workspaceRoot' in msg.payload && msg.payload.workspaceRoot
               ? msg.payload.workspaceRoot
@@ -1021,8 +1129,8 @@ export class WebSocketHandler {
           const root = this.resolveValidatedWorkspaceRoot(ws, requestedRoot);
           this.ptyService.createSession(terminalId, {
             workspaceRoot: root,
-            cols: 'cols' in msg.payload ? msg.payload.cols : undefined,
-            rows: 'rows' in msg.payload ? msg.payload.rows : undefined,
+            cols: safeCols,
+            rows: safeRows,
             shell: validatedShell,
           });
           this.subscribeTerminal(ws, terminalId);
@@ -1240,6 +1348,7 @@ export class WebSocketHandler {
       'worktree:status',
       'probe:result',
       'memory:learned',
+      'hook:executed',
       'error',
     ];
 
@@ -1285,21 +1394,20 @@ export class WebSocketHandler {
 
     this.ptyService.onData((data, terminalId) => {
       const subs = this.terminalSubscribers.get(terminalId);
-      if (subs && subs.size > 0) {
-        const message: ServerMessage = {
-          type: 'terminal:data',
-          payload: { data, terminalId },
-          timestamp: Date.now(),
-        } as ServerMessage;
-        const json = JSON.stringify(message);
-        for (const client of subs) {
-          if (client.readyState === client.OPEN) {
-            client.send(json);
-          }
-        }
+      if (!subs || subs.size === 0) {
         return;
       }
-      this.broadcast('terminal:data', { data, terminalId });
+      const message: ServerMessage = {
+        type: 'terminal:data',
+        payload: { data, terminalId },
+        timestamp: Date.now(),
+      } as ServerMessage;
+      const json = JSON.stringify(message);
+      for (const client of subs) {
+        if (client.readyState === client.OPEN) {
+          client.send(json);
+        }
+      }
     });
   }
 }

@@ -19,14 +19,33 @@ export class PayloadTooLargeError extends Error {
   }
 }
 
-export function setCorsHeaders(res: http.ServerResponse, req?: http.IncomingMessage): void {
+/** Error thrown when a JSON endpoint receives a non-JSON Content-Type */
+export class UnsupportedMediaTypeError extends Error {
+  readonly statusCode = 415;
+  readonly code = 'UNSUPPORTED_MEDIA_TYPE';
+  constructor(message = 'Unsupported Media Type: Expected application/json') {
+    super(message);
+    this.name = 'UnsupportedMediaTypeError';
+  }
+}
+
+function isJsonContentTypeHeader(rawContentType: string): boolean {
+  const mediaType = rawContentType.split(';')[0]?.trim().toLowerCase() ?? '';
+  return mediaType === 'application/json' || mediaType.endsWith('+json');
+}
+
+export function setCorsHeaders(
+  res: http.ServerResponse,
+  req?: http.IncomingMessage,
+  options?: { isLoopbackBinding?: boolean },
+): void {
   const origin = req?.headers.origin;
-  if (origin && isAllowedOrigin(origin, req?.headers.host)) {
+  if (origin && isAllowedOrigin(origin, req?.headers.host, options)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
   }
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-API-Key, X-Auth-Token, X-Harni-Locale, Accept-Language');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-API-Key, X-Auth-Token, X-Provider-Api-Key, X-Harni-Locale, Accept-Language');
 }
 
 export function sendJsonResponse(
@@ -59,9 +78,11 @@ export function sendJsonError(
   const errorMsg =
     err instanceof PayloadTooLargeError && locale
       ? st(locale, 'http.payloadTooLarge')
-      : err instanceof Error
-        ? err.message
-        : String(err);
+      : err instanceof UnsupportedMediaTypeError && locale
+        ? st(locale, 'http.unsupportedMediaType')
+        : err instanceof Error
+          ? err.message
+          : String(err);
 
   if (statusCode === 413) {
     res.setHeader('Connection', 'close');
@@ -103,7 +124,7 @@ export function readRequestBody(
   }
 
   return new Promise((resolve, reject) => {
-    let body = '';
+    const chunks: Buffer[] = [];
     let receivedBytes = 0;
     let limitExceeded = false;
 
@@ -116,8 +137,8 @@ export function readRequestBody(
 
     const onData = (chunk: Buffer | string) => {
       if (limitExceeded) return;
-      const chunkLen = Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(chunk);
-      receivedBytes += chunkLen;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8');
+      receivedBytes += buf.length;
       if (receivedBytes > maxBytes) {
         limitExceeded = true;
         cleanup();
@@ -126,12 +147,13 @@ export function readRequestBody(
         reject(new PayloadTooLargeError());
         return;
       }
-      body += chunk.toString();
+      chunks.push(buf);
     };
 
     const onEnd = () => {
       if (limitExceeded) return;
       cleanup();
+      const body = Buffer.concat(chunks).toString('utf8');
       if (!body.trim()) {
         resolve({});
         return;
@@ -179,8 +201,17 @@ export function readJsonBody<T = unknown>(
     }
   }
 
+  const rawContentType = req.headers['content-type'];
+  const contentTypeStr =
+    typeof rawContentType === 'string' ? rawContentType.trim() : '';
+  if (contentTypeStr && !isJsonContentTypeHeader(contentTypeStr)) {
+    req.pause();
+    req.resume();
+    return Promise.reject(new UnsupportedMediaTypeError());
+  }
+
   return new Promise((resolve, reject) => {
-    let body = '';
+    const chunks: Buffer[] = [];
     let receivedBytes = 0;
     let limitExceeded = false;
 
@@ -193,8 +224,8 @@ export function readJsonBody<T = unknown>(
 
     const onData = (chunk: Buffer | string) => {
       if (limitExceeded) return;
-      const chunkLen = Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(chunk);
-      receivedBytes += chunkLen;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8');
+      receivedBytes += buf.length;
       if (receivedBytes > maxBytes) {
         limitExceeded = true;
         cleanup();
@@ -203,14 +234,19 @@ export function readJsonBody<T = unknown>(
         reject(new PayloadTooLargeError());
         return;
       }
-      body += chunk.toString();
+      chunks.push(buf);
     };
 
     const onEnd = () => {
       if (limitExceeded) return;
       cleanup();
+      const body = Buffer.concat(chunks).toString('utf8');
       if (!body.trim()) {
         resolve({} as T);
+        return;
+      }
+      if (!contentTypeStr) {
+        reject(new UnsupportedMediaTypeError());
         return;
       }
       try {

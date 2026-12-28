@@ -628,4 +628,165 @@ describe('Server SQLite DB REST Endpoints', () => {
       svc.close();
     }
   });
+
+  it('POST /api/db/import syncs local_only_mode and plugin_enabled_* immediately to engine', async () => {
+    const prevLocalOnly = app.engine.localOnlyMode;
+    const pluginId = 'harni.experience-learning';
+    const prevPluginEnabled = app.engine.getPluginManager().isPluginEnabled(pluginId);
+
+    try {
+      const res = await fetch(`http://localhost:${port}/api/db/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          settings: {
+            local_only_mode: 'true',
+            [`plugin_enabled_${pluginId}`]: 'false',
+          },
+        }),
+      });
+      expect(res.ok).toBe(true);
+      expect(app.engine.localOnlyMode).toBe(true);
+      expect(app.engine.getPluginManager().isPluginEnabled(pluginId)).toBe(false);
+    } finally {
+      app.engine.setLocalOnlyMode(prevLocalOnly);
+      app.engine.setPluginEnabled(pluginId, prevPluginEnabled);
+    }
+  });
+
+  it('computes exact SQL production totals past 500 sessions while limiting bySession', () => {
+    const dbPath = path.join(tempDir, `usage-totals-${Date.now()}.db`);
+    const svc = new DBService({ dbPath });
+    try {
+      const totalSessions = 510;
+      for (let i = 1; i <= totalSessions; i += 1) {
+        svc.upsertSessionUsage({
+          sessionId: `sess_u_${i}`,
+          production: {
+            inputTokens: 10,
+            outputTokens: 5,
+            totalTokens: 15,
+            estimatedCostUsd: 0.001,
+            main: {
+              inputTokens: 6,
+              outputTokens: 3,
+              totalTokens: 9,
+              estimatedCostUsd: 0.0006,
+            },
+            subagents: {
+              inputTokens: 4,
+              outputTokens: 2,
+              totalTokens: 6,
+              estimatedCostUsd: 0.0004,
+            },
+            turns: 1,
+          },
+          decision: {
+            inputTokens: 0,
+            outputTokens: 0,
+            totalTokens: 0,
+            estimatedCostUsd: 0,
+            totalCalls: 0,
+            successCount: 0,
+            fallbackCount: 0,
+            failureCount: 0,
+            usageReportedCalls: 0,
+            byFeature: {
+              subagentIntent: { calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, estimatedCostUsd: 0 },
+              memoryRerank: { calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, estimatedCostUsd: 0 },
+            },
+          },
+          combinedTokens: 15,
+          combinedEstimatedCostUsd: 0.001,
+          decisionTokenShare: 0,
+          decisionCostShare: 0,
+          updatedAt: 1000 + i,
+        });
+      }
+
+      const totals = svc.getProductionUsageTotals();
+      expect(totals.taskCount).toBe(510);
+      expect(totals.totalTokens).toBe(510 * 15);
+      expect(totals.inputTokens).toBe(510 * 10);
+      expect(totals.outputTokens).toBe(510 * 5);
+      expect(totals.mainTokens).toBe(510 * 9);
+      expect(totals.subagentTokens).toBe(510 * 6);
+      expect(totals.estimatedCostUsd).toBeCloseTo(0.51, 4);
+
+      const prevAdapter = app.engine.getUsageLayerSummary;
+      expect(typeof prevAdapter).toBe('function');
+      app.engine.setSessionUsagePersistenceAdapter(svc);
+      try {
+        const summary = app.engine.getUsageLayerSummary({ limit: 10 });
+        expect(summary.production.totalTokens).toBe(510 * 15);
+        expect(summary.production.taskCount).toBe(510);
+        expect(summary.bySession).toHaveLength(10);
+      } finally {
+        app.engine.setSessionUsagePersistenceAdapter(app.dbService);
+      }
+    } finally {
+      svc.close();
+    }
+  });
+
+  it('POST /api/db/import validates and syncs memory_embedding_config and memory_reflection_config to engine', async () => {
+    const badRes = await fetch(`http://localhost:${port}/api/db/import`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        settings: {
+          memory_embedding_config: JSON.stringify({
+            enabled: true,
+            provider: 'custom',
+            baseURL: 'http://169.254.169.254/latest/meta-data',
+            model: 'text-embedding-3-small',
+          }),
+        },
+      }),
+    });
+    expect(badRes.status).toBe(400);
+
+    const okRes = await fetch(`http://localhost:${port}/api/db/import`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        settings: {
+          memory_embedding_config: JSON.stringify({
+            enabled: true,
+            provider: 'ollama',
+            baseURL: 'http://127.0.0.1:11434',
+            model: 'nomic-embed-text',
+          }),
+          memory_reflection_config: JSON.stringify({
+            provider: 'ollama',
+            model: 'llama3.3',
+          }),
+        },
+      }),
+    });
+    expect(okRes.status).toBe(200);
+    expect(app.engine.getMemoryEmbeddingConfig()).toMatchObject({
+      enabled: true,
+      provider: 'ollama',
+      baseURL: 'http://127.0.0.1:11434',
+      model: 'nomic-embed-text',
+    });
+    expect(app.engine.getMemoryReflectionConfig()).toEqual({
+      provider: 'ollama',
+      model: 'llama3.3',
+    });
+
+    // Clear reflection config via import
+    const clearRes = await fetch(`http://localhost:${port}/api/db/import`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        settings: {
+          memory_reflection_config: JSON.stringify({}),
+        },
+      }),
+    });
+    expect(clearRes.status).toBe(200);
+    expect(app.engine.getMemoryReflectionConfig()).toEqual({});
+  });
 });

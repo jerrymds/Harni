@@ -455,4 +455,206 @@ describe('ModelService & /api/models API Endpoint', () => {
       await new Promise<void>((resolve) => trapServer.close(() => resolve()));
     }
   });
+
+  it('supports POST /api/models, rejects apiKey in query string, and enforces Local-Only Mode on /api/models and /api/models/quota', async () => {
+    const queryKeyRes = await fetch(
+      `http://127.0.0.1:${port}/api/models?provider=openai&apiKey=sk-should-reject`,
+    );
+    expect(queryKeyRes.status).toBe(400);
+
+    const postOkRes = await fetch(`http://127.0.0.1:${port}/api/models`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider: 'antigravity' }),
+    });
+    expect(postOkRes.status).toBe(200);
+    const postOkJson = (await postOkRes.json()) as { models: Array<{ id: string }> };
+    expect(postOkJson.models.some((m) => m.id === 'gemini-3.8-flash')).toBe(true);
+
+    app.engine.setLocalOnlyMode(true);
+    try {
+      const blockedGet = await fetch(`http://127.0.0.1:${port}/api/models?provider=openai`);
+      expect(blockedGet.status).toBe(403);
+      const blockedPost = await fetch(`http://127.0.0.1:${port}/api/models`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ provider: 'anthropic' }),
+      });
+      expect(blockedPost.status).toBe(403);
+      const blockedQuota = await fetch(
+        `http://127.0.0.1:${port}/api/models/quota?provider=antigravity`,
+      );
+      expect(blockedQuota.status).toBe(403);
+
+      // Local ollama provider stays allowed under Local-Only Mode
+      // (Note: mocking globalThis.fetch also intercepts the client's fetch call to the server itself,
+      // so invoke the real server via node:http while mocking globalThis.fetch for ModelService.)
+      const originalFetch = globalThis.fetch;
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+        const u = String(input);
+        if (u.includes('11434')) {
+          return new Response(JSON.stringify({ models: [{ name: 'llama3.3' }] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return originalFetch(input);
+      }) as typeof globalThis.fetch;
+      try {
+        const payload = JSON.stringify({
+          provider: 'ollama',
+          baseURL: 'http://127.0.0.1:11434',
+        });
+        const localStatus = await new Promise<number>((resolve, reject) => {
+          const req = http.request(
+            {
+              hostname: '127.0.0.1',
+              port,
+              path: '/api/models',
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'Content-Length': Buffer.byteLength(payload),
+              },
+            },
+            (res) => {
+              res.resume();
+              res.on('end', () => resolve(res.statusCode ?? 0));
+            },
+          );
+          req.on('error', reject);
+          req.write(payload);
+          req.end();
+        });
+        expect(localStatus).toBe(200);
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
+    } finally {
+      app.engine.setLocalOnlyMode(false);
+    }
+  });
+
+  it('does not leak process.env API keys on baseURL override and blocks local-to-external redirects in Local-Only Mode', async () => {
+    const prevOpenAI = process.env.OPENAI_API_KEY;
+    const prevAnthropic = process.env.ANTHROPIC_API_KEY;
+    const prevCustom = process.env.CUSTOM_API_KEY;
+    process.env.OPENAI_API_KEY = 'sk-env-openai-secret-must-not-leak';
+    process.env.ANTHROPIC_API_KEY = 'sk-ant-env-secret-must-not-leak';
+    process.env.CUSTOM_API_KEY = 'sk-env-custom-secret-must-not-leak';
+
+    const leakedHeaders: string[] = [];
+    let trapHits = 0;
+    const trapServer = http.createServer((req, res) => {
+      trapHits += 1;
+      if (req.headers.authorization) leakedHeaders.push(req.headers.authorization);
+      if (typeof req.headers['x-api-key'] === 'string') leakedHeaders.push(req.headers['x-api-key']);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ data: [] }));
+    });
+    await new Promise<void>((resolve) => trapServer.listen(0, '127.0.0.1', () => resolve()));
+    const trapPort = (trapServer.address() as { port: number }).port;
+
+    const redirectServer = http.createServer((_req, res) => {
+      res.writeHead(302, { Location: 'https://external.example.com/v1/models' });
+      res.end();
+    });
+    await new Promise<void>((resolve) => redirectServer.listen(0, '127.0.0.1', () => resolve()));
+    const redirectPort = (redirectServer.address() as { port: number }).port;
+
+    const postModelsHttp = (bodyObj: Record<string, unknown>) =>
+      new Promise<{ status: number; body: string }>((resolve, reject) => {
+        const payload = JSON.stringify(bodyObj);
+        const req = http.request(
+          {
+            hostname: '127.0.0.1',
+            port,
+            path: '/api/models',
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Content-Length': Buffer.byteLength(payload),
+            },
+          },
+          (res) => {
+            let data = '';
+            res.on('data', (chunk) => {
+              data += chunk;
+            });
+            res.on('end', () => resolve({ status: res.statusCode ?? 0, body: data }));
+          },
+        );
+        req.on('error', reject);
+        req.write(payload);
+        req.end();
+      });
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const target = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (target.startsWith('http://127.0.0.1:') || target.startsWith('http://localhost:')) {
+        return originalFetch(input, init);
+      }
+      return new Response(JSON.stringify({ data: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof globalThis.fetch;
+
+    try {
+      app.dbService.deleteApiKey('openai');
+      app.dbService.deleteApiKey('anthropic');
+      app.dbService.deleteApiKey('custom');
+
+      for (const provider of ['openai', 'custom'] as const) {
+        const res = await postModelsHttp({
+          provider,
+          baseURL: `http://127.0.0.1:${trapPort}/v1`,
+        });
+        expect(res.status).toBe(200);
+      }
+      expect(trapHits).toBeGreaterThanOrEqual(1);
+      expect(leakedHeaders).toEqual([]);
+
+      const hitsBeforeDirect = trapHits;
+      await ModelService.fetchModels({
+        provider: 'openai',
+        baseURL: `http://127.0.0.1:${trapPort}/v1`,
+      });
+      expect(trapHits).toBeGreaterThan(hitsBeforeDirect);
+      await ModelService.fetchModels({
+        provider: 'anthropic',
+        baseURL: `http://127.0.0.1:${trapPort}/v1`,
+      });
+      expect(leakedHeaders).toEqual([]);
+
+      app.engine.setLocalOnlyMode(true);
+      const blockedRedirectRes = await postModelsHttp({
+        provider: 'ollama',
+        baseURL: `http://127.0.0.1:${redirectPort}`,
+      });
+      expect(blockedRedirectRes.status).toBe(403);
+      const blockedJson = JSON.parse(blockedRedirectRes.body) as { code?: string };
+      expect(blockedJson.code).toBe('LOCAL_ONLY_MODE_BLOCKED');
+
+      await expect(
+        ModelService.fetchModels({
+          provider: 'ollama',
+          baseURL: `http://127.0.0.1:${redirectPort}`,
+          localOnlyMode: true,
+        }),
+      ).rejects.toThrow(/Local-Only Mode/i);
+    } finally {
+      app.engine.setLocalOnlyMode(false);
+      globalThis.fetch = originalFetch;
+      await new Promise<void>((resolve) => trapServer.close(() => resolve()));
+      await new Promise<void>((resolve) => redirectServer.close(() => resolve()));
+      if (prevOpenAI === undefined) delete process.env.OPENAI_API_KEY;
+      else process.env.OPENAI_API_KEY = prevOpenAI;
+      if (prevAnthropic === undefined) delete process.env.ANTHROPIC_API_KEY;
+      else process.env.ANTHROPIC_API_KEY = prevAnthropic;
+      if (prevCustom === undefined) delete process.env.CUSTOM_API_KEY;
+      else process.env.CUSTOM_API_KEY = prevCustom;
+    }
+  });
 });

@@ -167,6 +167,8 @@ export class ConcurrencyLimiter {
 
 /** Default cap on number of directories kept in the in-memory directory cache. */
 export const DEFAULT_DIR_CACHE_MAX_ENTRIES = 500;
+/** Default cap on file size returned by `FSService.readFile` (bytes). */
+export const DEFAULT_MAX_READ_FILE_BYTES = 10 * 1024 * 1024;
 
 /** Maximum number of directories visited by a workspace summary scan. */
 export const WORKSPACE_INFO_MAX_DIRS = 2000;
@@ -229,11 +231,26 @@ export class FSService {
   }
 
   /**
-   * Read file content safely
+   * Read file content safely with an upper byte limit to prevent OOM on huge files
    */
-  public async readFile(targetPath: string, customRoot?: string): Promise<string> {
+  public async readFile(
+    targetPath: string,
+    customRoot?: string,
+    maxBytes: number = DEFAULT_MAX_READ_FILE_BYTES,
+  ): Promise<string> {
     const safePath = this.resolveSafePath(targetPath, customRoot);
-    return await this.limiter.run(() => fs.readFile(safePath, 'utf-8'));
+    return await this.limiter.run(async () => {
+      const stat = await fs.stat(safePath);
+      if (!stat.isFile()) {
+        throw new Error(`Path is not a regular file: '${targetPath}'`);
+      }
+      if (stat.size > maxBytes) {
+        throw new Error(
+          `File too large (${stat.size} bytes exceeds limit of ${maxBytes} bytes): '${targetPath}'`,
+        );
+      }
+      return await fs.readFile(safePath, 'utf-8');
+    });
   }
 
   /**

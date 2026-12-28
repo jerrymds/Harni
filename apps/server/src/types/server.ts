@@ -46,6 +46,7 @@ export interface ServerContext {
   approvedWorkspaceRoots: Set<string>;
   configuredAllowedRoots: string[];
   authToken?: string;
+  isLoopbackBinding: boolean;
   maxBodySize: number;
   readBodyOpts: ReadBodyOptions;
   engine: AgentCoreEngine;

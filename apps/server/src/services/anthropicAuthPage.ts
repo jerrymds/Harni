@@ -231,15 +231,25 @@ export class AnthropicAuthPage {
     organization?: string;
     plan?: string;
   } {
-    const account = (raw.account as Record<string, any> | undefined) || {};
-    const org = (raw.organization as Record<string, any> | undefined) || {};
-    return {
-      email: account.email_address || account.email || undefined,
-      organization: org.name || undefined,
-      plan:
-        (raw.subscription_type as string | undefined) ||
-        org.billing_type ||
-        undefined,
-    };
+    const asRecord = (value: unknown): Record<string, unknown> =>
+      value && typeof value === 'object' && !Array.isArray(value)
+        ? (value as Record<string, unknown>)
+        : {};
+    const account = asRecord(raw.account);
+    const org = asRecord(raw.organization);
+    const email =
+      typeof account.email_address === 'string'
+        ? account.email_address
+        : typeof account.email === 'string'
+          ? account.email
+          : undefined;
+    const organization = typeof org.name === 'string' ? org.name : undefined;
+    const plan =
+      typeof raw.subscription_type === 'string'
+        ? raw.subscription_type
+        : typeof org.billing_type === 'string'
+          ? org.billing_type
+          : undefined;
+    return { email, organization, plan };
   }
 }

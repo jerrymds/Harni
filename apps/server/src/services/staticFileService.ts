@@ -182,12 +182,19 @@ export class StaticFileService {
       sendJson(res, 500, { error: 'Internal Server Error' });
       return;
     }
-    res.writeHead(status, {
+    const headers: Record<string, string | number> = {
       'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
       'Content-Length': data.length,
       'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=3600',
       'X-Content-Type-Options': 'nosniff',
-    });
+      'Referrer-Policy': 'no-referrer',
+    };
+    if (ext === '.html') {
+      headers['X-Frame-Options'] = 'DENY';
+      headers['Content-Security-Policy'] =
+        "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.jsdelivr.net blob:; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; img-src 'self' data: blob: https: http:; font-src 'self' data: https://cdn.jsdelivr.net; connect-src 'self' ws: wss: http://localhost:* http://127.0.0.1:* https://cdn.jsdelivr.net; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
+    }
+    res.writeHead(status, headers);
     res.end(data);
   }
 

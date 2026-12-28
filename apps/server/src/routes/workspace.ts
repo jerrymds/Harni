@@ -23,6 +23,7 @@ interface WorkspaceFilesCacheEntry {
 const WORKSPACE_FILES_CACHE_TTL_MS = 10_000;
 const WORKSPACE_FILES_MAX_DEPTH = 8;
 const WORKSPACE_FILES_MAX_ENTRIES = 5000;
+const MAX_WORKSPACE_FILES_CACHE_ENTRIES = 32;
 
 const IGNORED_WORKSPACE_DIRS = new Set<string>([
   '.git',
@@ -48,7 +49,13 @@ async function scanWorkspaceFiles(
   const now = Date.now();
   const cached = workspaceFilesCache.get(rootDir);
   if (cached && cached.expiresAt > now) {
+    // Refresh LRU order
+    workspaceFilesCache.delete(rootDir);
+    workspaceFilesCache.set(rootDir, cached);
     return { files: cached.files, truncated: cached.truncated };
+  }
+  if (cached) {
+    workspaceFilesCache.delete(rootDir);
   }
 
   const files: WorkspaceFileEntry[] = [];
@@ -98,6 +105,17 @@ async function scanWorkspaceFiles(
         });
       }
     }
+  }
+
+  for (const [key, entry] of workspaceFilesCache) {
+    if (entry.expiresAt <= now) {
+      workspaceFilesCache.delete(key);
+    }
+  }
+  while (workspaceFilesCache.size >= MAX_WORKSPACE_FILES_CACHE_ENTRIES) {
+    const oldestKey = workspaceFilesCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    workspaceFilesCache.delete(oldestKey);
   }
 
   workspaceFilesCache.set(rootDir, {
@@ -183,54 +201,67 @@ export function registerWorkspaceRoutes(router: Router): void {
 
   router.get('/api/workspace/browse-directory', async ({ res, ctx, locale }) => {
     try {
-      const { exec } = await import('node:child_process');
+      const { execFile } = await import('node:child_process');
       const isWin = process.platform === 'win32';
       const isMac = process.platform === 'darwin';
-      const dialogPrompt = st(locale, 'workspace.browseDialogPrompt').replace(/["']/g, '');
+      const dialogPrompt = st(locale, 'workspace.browseDialogPrompt').replace(/[\r\n\0]/g, ' ');
+
+      const handleResult = (stdout: string) => {
+        if (res.writableEnded || res.destroyed) return;
+        const selectedPath = (stdout || '').trim().split(/\r?\n/)[0] || '';
+        if (selectedPath) {
+          recordApprovedWorkspaceRoot(ctx.approvedWorkspaceRoots, selectedPath);
+          const name = path.basename(selectedPath) || selectedPath;
+          sendJsonResponse(res, 200, { path: selectedPath, name });
+        } else {
+          sendJsonResponse(res, 200, { cancelled: true });
+        }
+      };
 
       if (isWin) {
-        const psCommand = `powershell -NoProfile -Command "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.FolderBrowserDialog; $f.Description = '${dialogPrompt}'; $f.ShowNewFolderButton = $true; if ($f.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::WriteLine($f.SelectedPath) }"`;
-        exec(psCommand, { timeout: 60000 }, (_error, stdout) => {
-          const selectedPath = (stdout || '').trim().split('\r\n')[0] || '';
-          if (selectedPath) {
-            recordApprovedWorkspaceRoot(ctx.approvedWorkspaceRoots, selectedPath);
-            const name = path.basename(selectedPath) || selectedPath;
-            sendJsonResponse(res, 200, { path: selectedPath, name });
-          } else {
-            sendJsonResponse(res, 200, { cancelled: true });
-          }
-        });
+        const escapedWinPrompt = dialogPrompt.replace(/'/g, "''");
+        const psScript =
+          `Add-Type -AssemblyName System.Windows.Forms; ` +
+          `$f = New-Object System.Windows.Forms.FolderBrowserDialog; ` +
+          `$f.Description = '${escapedWinPrompt}'; ` +
+          `$f.ShowNewFolderButton = $true; ` +
+          `if ($f.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::WriteLine($f.SelectedPath) }`;
+        execFile(
+          'powershell.exe',
+          ['-NoProfile', '-Command', psScript],
+          { timeout: 60000, windowsHide: true },
+          (_error, stdout) => handleResult(stdout),
+        );
         return;
       } else if (isMac) {
-        const macCommand = `osascript -e 'POSIX path of (choose folder with prompt "${dialogPrompt}")'`;
-        exec(macCommand, { timeout: 60000 }, (_error, stdout) => {
-          const selectedPath = (stdout || '').trim();
-          if (selectedPath) {
-            recordApprovedWorkspaceRoot(ctx.approvedWorkspaceRoots, selectedPath);
-            const name = path.basename(selectedPath) || selectedPath;
-            sendJsonResponse(res, 200, { path: selectedPath, name });
-          } else {
-            sendJsonResponse(res, 200, { cancelled: true });
-          }
-        });
+        const macScript = [
+          'on run argv',
+          '  set promptText to item 1 of argv',
+          '  return POSIX path of (choose folder with prompt promptText)',
+          'end run',
+        ].join('\n');
+        execFile(
+          'osascript',
+          ['-e', macScript, '--', dialogPrompt],
+          { timeout: 60000 },
+          (_error, stdout) => handleResult(stdout),
+        );
         return;
       } else {
         // Linux (zenity)
-        exec(`zenity --file-selection --directory --title="${dialogPrompt}"`, { timeout: 60000 }, (_error, stdout) => {
-          const selectedPath = (stdout || '').trim();
-          if (selectedPath) {
-            recordApprovedWorkspaceRoot(ctx.approvedWorkspaceRoots, selectedPath);
-            const name = path.basename(selectedPath) || selectedPath;
-            sendJsonResponse(res, 200, { path: selectedPath, name });
-          } else {
-            sendJsonResponse(res, 200, { cancelled: true });
-          }
-        });
+        execFile(
+          'zenity',
+          ['--file-selection', '--directory', `--title=${dialogPrompt}`],
+          { timeout: 60000 },
+          (_error, stdout) => handleResult(stdout),
+        );
         return;
       }
     } catch (err: unknown) {
-      const errorMsg = err instanceof Error ? err.message : String(err);
-      sendJsonResponse(res, 500, { error: errorMsg });
+      if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+        const errorMsg = err instanceof Error ? err.message : String(err);
+        sendJsonResponse(res, 500, { error: errorMsg });
+      }
     }
   });
 }

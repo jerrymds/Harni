@@ -1,6 +1,7 @@
 import { createDefaultDecisionModelConfig, type AgentCoreEngine } from '@harni/agent-core';
 import {
   MAX_DECISION_RECENT_EVENTS_LIMIT,
+  MAX_USAGE_SESSIONS_LIMIT,
   doesDecisionProviderRequireApiKey,
   getDecisionProviderPreset,
   isDecisionAuthMode,
@@ -87,7 +88,7 @@ function validateOptionalHttpBaseUrl(
   return { ok: true, value: trimmed };
 }
 
-function readStoredDecisionConfig(dbService: DBService): DecisionModelConfig {
+export function readStoredDecisionConfig(dbService: DBService): DecisionModelConfig {
   const defaults = createDefaultDecisionModelConfig();
   const raw = dbService.getSetting(DECISION_SETTINGS_KEY);
   if (!raw) {
@@ -155,6 +156,159 @@ function readStoredDecisionConfig(dbService: DBService): DecisionModelConfig {
   } catch {
     return defaults;
   }
+}
+
+export function validateStoredDecisionSettingsPayload(
+  rawBody: unknown,
+  current: DecisionModelConfig,
+  locale: AppLocale,
+): { ok: true; config: DecisionModelConfig } | { ok: false; error: string } {
+  if (!isPlainRecord(rawBody)) {
+    return { ok: false, error: st(locale, 'http.bodyMustBeJsonObject') };
+  }
+
+  let nextEnabled = current.enabled;
+  if (rawBody.enabled !== undefined) {
+    if (typeof rawBody.enabled !== 'boolean') {
+      return { ok: false, error: st(locale, 'decision.enabledBoolean') };
+    }
+    nextEnabled = rawBody.enabled;
+  }
+
+  let nextProvider: DecisionProviderType = current.provider;
+  if (rawBody.provider !== undefined) {
+    if (!isDecisionProviderType(rawBody.provider)) {
+      return { ok: false, error: st(locale, 'decision.invalidProvider') };
+    }
+    nextProvider = rawBody.provider;
+  }
+
+  const nextPreset = getDecisionProviderPreset(nextProvider);
+  const providerChanged = nextProvider !== current.provider;
+
+  let nextBaseURL = providerChanged ? nextPreset.defaultBaseURL : current.baseURL;
+  if (rawBody.baseURL !== undefined) {
+    if (typeof rawBody.baseURL !== 'string') {
+      return { ok: false, error: st(locale, 'decision.baseUrlString') };
+    }
+    const urlCheck = validateOptionalHttpBaseUrl(rawBody.baseURL, locale);
+    if (!urlCheck.ok) {
+      return urlCheck;
+    }
+    nextBaseURL = urlCheck.value || nextPreset.defaultBaseURL;
+  }
+  if (nextEnabled && !nextBaseURL) {
+    return { ok: false, error: st(locale, 'decision.baseUrlRequired') };
+  }
+
+  let nextModel = providerChanged ? nextPreset.defaultModel : current.model;
+  if (rawBody.model !== undefined) {
+    if (typeof rawBody.model !== 'string') {
+      return { ok: false, error: st(locale, 'decision.modelString') };
+    }
+    nextModel = rawBody.model.trim();
+  }
+  if (nextEnabled && !nextModel) {
+    return { ok: false, error: st(locale, 'decision.modelRequired') };
+  }
+
+  let nextAuthMode: DecisionAuthMode = providerChanged
+    ? resolveDefaultDecisionAuthMode(nextProvider, nextBaseURL)
+    : current.authMode ?? resolveDefaultDecisionAuthMode(nextProvider, nextBaseURL);
+  if (rawBody.authMode !== undefined) {
+    if (!isDecisionAuthMode(rawBody.authMode)) {
+      return { ok: false, error: st(locale, 'decision.invalidAuthMode') };
+    }
+    nextAuthMode = rawBody.authMode;
+  }
+
+  if (
+    rawBody.useSharedGeminiKey !== undefined &&
+    typeof rawBody.useSharedGeminiKey !== 'boolean'
+  ) {
+    return { ok: false, error: st(locale, 'decision.useSharedGeminiKeyBoolean') };
+  }
+  if (
+    rawBody.useSharedProviderKey !== undefined &&
+    typeof rawBody.useSharedProviderKey !== 'boolean'
+  ) {
+    return { ok: false, error: st(locale, 'decision.useSharedProviderKeyBoolean') };
+  }
+
+  let nextUseSharedProviderKey = providerChanged
+    ? nextPreset.sharedKeyProvider !== null
+    : Boolean(current.useSharedProviderKey ?? current.useSharedGeminiKey);
+  if (typeof rawBody.useSharedProviderKey === 'boolean') {
+    nextUseSharedProviderKey = rawBody.useSharedProviderKey;
+  } else if (typeof rawBody.useSharedGeminiKey === 'boolean') {
+    nextUseSharedProviderKey = rawBody.useSharedGeminiKey;
+  }
+  if (!nextPreset.sharedKeyProvider) {
+    nextUseSharedProviderKey = false;
+  }
+  const nextUseSharedGeminiKey =
+    nextProvider === 'gemini' ? nextUseSharedProviderKey : false;
+
+  let nextTimeoutMs = current.timeoutMs;
+  if (rawBody.timeoutMs !== undefined) {
+    if (!isValidTimeoutMs(rawBody.timeoutMs)) {
+      return { ok: false, error: st(locale, 'decision.timeoutRange') };
+    }
+    nextTimeoutMs = rawBody.timeoutMs;
+  }
+
+  let nextMinConfidence = current.minConfidence;
+  if (rawBody.minConfidence !== undefined) {
+    if (!isValidMinConfidence(rawBody.minConfidence)) {
+      return { ok: false, error: st(locale, 'decision.minConfidenceRange') };
+    }
+    nextMinConfidence = rawBody.minConfidence;
+  }
+
+  let nextFeatures: DecisionFeatureFlags = { ...current.features };
+  if (rawBody.features !== undefined) {
+    if (!isPlainRecord(rawBody.features)) {
+      return { ok: false, error: st(locale, 'decision.featuresObject') };
+    }
+    if (
+      rawBody.features.subagentIntent !== undefined &&
+      typeof rawBody.features.subagentIntent !== 'boolean'
+    ) {
+      return { ok: false, error: st(locale, 'decision.featuresObject') };
+    }
+    if (
+      rawBody.features.memoryRerank !== undefined &&
+      typeof rawBody.features.memoryRerank !== 'boolean'
+    ) {
+      return { ok: false, error: st(locale, 'decision.featuresObject') };
+    }
+    nextFeatures = {
+      subagentIntent:
+        typeof rawBody.features.subagentIntent === 'boolean'
+          ? rawBody.features.subagentIntent
+          : current.features.subagentIntent,
+      memoryRerank:
+        typeof rawBody.features.memoryRerank === 'boolean'
+          ? rawBody.features.memoryRerank
+          : current.features.memoryRerank,
+    };
+  }
+
+  return {
+    ok: true,
+    config: {
+      enabled: nextEnabled,
+      provider: nextProvider,
+      baseURL: nextBaseURL,
+      model: nextModel,
+      authMode: nextAuthMode,
+      useSharedProviderKey: nextUseSharedProviderKey,
+      useSharedGeminiKey: nextUseSharedGeminiKey,
+      timeoutMs: nextTimeoutMs,
+      minConfidence: nextMinConfidence,
+      features: nextFeatures,
+    },
+  };
 }
 
 function resolveDecisionKeys(
@@ -241,146 +395,12 @@ export function registerDecisionRoutes(router: Router): void {
       }
 
       const current = readStoredDecisionConfig(ctx.dbService);
-
-      let nextEnabled = current.enabled;
-      if (rawBody.enabled !== undefined) {
-        if (typeof rawBody.enabled !== 'boolean') {
-          sendJsonResponse(res, 400, { error: st(locale, 'decision.enabledBoolean') });
-          return;
-        }
-        nextEnabled = rawBody.enabled;
-      }
-
-      let nextProvider: DecisionProviderType = current.provider;
-      if (rawBody.provider !== undefined) {
-        if (!isDecisionProviderType(rawBody.provider)) {
-          sendJsonResponse(res, 400, { error: st(locale, 'decision.invalidProvider') });
-          return;
-        }
-        nextProvider = rawBody.provider;
-      }
-
-      const nextPreset = getDecisionProviderPreset(nextProvider);
-      const providerChanged = nextProvider !== current.provider;
-
-      let nextBaseURL = providerChanged ? nextPreset.defaultBaseURL : current.baseURL;
-      if (rawBody.baseURL !== undefined) {
-        if (typeof rawBody.baseURL !== 'string') {
-          sendJsonResponse(res, 400, { error: st(locale, 'decision.baseUrlString') });
-          return;
-        }
-        const urlCheck = validateOptionalHttpBaseUrl(rawBody.baseURL, locale);
-        if (!urlCheck.ok) {
-          sendJsonResponse(res, 400, { error: urlCheck.error });
-          return;
-        }
-        nextBaseURL = urlCheck.value || nextPreset.defaultBaseURL;
-      }
-      if (nextEnabled && !nextBaseURL) {
-        sendJsonResponse(res, 400, { error: st(locale, 'decision.baseUrlRequired') });
+      const validated = validateStoredDecisionSettingsPayload(rawBody, current, locale);
+      if (!validated.ok) {
+        sendJsonResponse(res, 400, { error: validated.error });
         return;
       }
-
-      let nextModel = providerChanged ? nextPreset.defaultModel : current.model;
-      if (rawBody.model !== undefined) {
-        if (typeof rawBody.model !== 'string') {
-          sendJsonResponse(res, 400, { error: st(locale, 'decision.modelString') });
-          return;
-        }
-        nextModel = rawBody.model.trim();
-      }
-      if (nextEnabled && !nextModel) {
-        sendJsonResponse(res, 400, { error: st(locale, 'decision.modelRequired') });
-        return;
-      }
-
-      let nextAuthMode: DecisionAuthMode = providerChanged
-        ? resolveDefaultDecisionAuthMode(nextProvider, nextBaseURL)
-        : current.authMode ?? resolveDefaultDecisionAuthMode(nextProvider, nextBaseURL);
-      if (rawBody.authMode !== undefined) {
-        if (!isDecisionAuthMode(rawBody.authMode)) {
-          sendJsonResponse(res, 400, { error: st(locale, 'decision.invalidAuthMode') });
-          return;
-        }
-        nextAuthMode = rawBody.authMode;
-      }
-
-      if (rawBody.useSharedGeminiKey !== undefined && typeof rawBody.useSharedGeminiKey !== 'boolean') {
-        sendJsonResponse(res, 400, {
-          error: st(locale, 'decision.useSharedGeminiKeyBoolean'),
-        });
-        return;
-      }
-      if (rawBody.useSharedProviderKey !== undefined && typeof rawBody.useSharedProviderKey !== 'boolean') {
-        sendJsonResponse(res, 400, {
-          error: st(locale, 'decision.useSharedProviderKeyBoolean'),
-        });
-        return;
-      }
-
-      let nextUseSharedProviderKey = providerChanged
-        ? nextPreset.sharedKeyProvider !== null
-        : Boolean(current.useSharedProviderKey ?? current.useSharedGeminiKey);
-      if (typeof rawBody.useSharedProviderKey === 'boolean') {
-        nextUseSharedProviderKey = rawBody.useSharedProviderKey;
-      } else if (typeof rawBody.useSharedGeminiKey === 'boolean') {
-        nextUseSharedProviderKey = rawBody.useSharedGeminiKey;
-      }
-      if (!nextPreset.sharedKeyProvider) {
-        nextUseSharedProviderKey = false;
-      }
-      const nextUseSharedGeminiKey =
-        nextProvider === 'gemini' ? nextUseSharedProviderKey : false;
-
-      let nextTimeoutMs = current.timeoutMs;
-      if (rawBody.timeoutMs !== undefined) {
-        if (!isValidTimeoutMs(rawBody.timeoutMs)) {
-          sendJsonResponse(res, 400, { error: st(locale, 'decision.timeoutRange') });
-          return;
-        }
-        nextTimeoutMs = rawBody.timeoutMs;
-      }
-
-      let nextMinConfidence = current.minConfidence;
-      if (rawBody.minConfidence !== undefined) {
-        if (!isValidMinConfidence(rawBody.minConfidence)) {
-          sendJsonResponse(res, 400, { error: st(locale, 'decision.minConfidenceRange') });
-          return;
-        }
-        nextMinConfidence = rawBody.minConfidence;
-      }
-
-      let nextFeatures: DecisionFeatureFlags = { ...current.features };
-      if (rawBody.features !== undefined) {
-        if (!isPlainRecord(rawBody.features)) {
-          sendJsonResponse(res, 400, { error: st(locale, 'decision.featuresObject') });
-          return;
-        }
-        if (
-          rawBody.features.subagentIntent !== undefined &&
-          typeof rawBody.features.subagentIntent !== 'boolean'
-        ) {
-          sendJsonResponse(res, 400, { error: st(locale, 'decision.featuresObject') });
-          return;
-        }
-        if (
-          rawBody.features.memoryRerank !== undefined &&
-          typeof rawBody.features.memoryRerank !== 'boolean'
-        ) {
-          sendJsonResponse(res, 400, { error: st(locale, 'decision.featuresObject') });
-          return;
-        }
-        nextFeatures = {
-          subagentIntent:
-            typeof rawBody.features.subagentIntent === 'boolean'
-              ? rawBody.features.subagentIntent
-              : current.features.subagentIntent,
-          memoryRerank:
-            typeof rawBody.features.memoryRerank === 'boolean'
-              ? rawBody.features.memoryRerank
-              : current.features.memoryRerank,
-        };
-      }
+      const persisted = validated.config;
 
       if (rawBody.apiKey !== undefined && typeof rawBody.apiKey !== 'string') {
         sendJsonResponse(res, 400, { error: st(locale, 'decision.apiKeyString') });
@@ -388,7 +408,7 @@ export function registerDecisionRoutes(router: Router): void {
       }
 
       if (typeof rawBody.apiKey === 'string') {
-        const credentialKey = getDecisionCredentialKey(nextProvider);
+        const credentialKey = getDecisionCredentialKey(persisted.provider);
         if (rawBody.apiKey === '') {
           ctx.dbService.deleteApiKey(credentialKey);
         } else if (!isMaskedApiKey(rawBody.apiKey)) {
@@ -398,19 +418,6 @@ export function registerDecisionRoutes(router: Router): void {
           }
         }
       }
-
-      const persisted: DecisionModelConfig = {
-        enabled: nextEnabled,
-        provider: nextProvider,
-        baseURL: nextBaseURL,
-        model: nextModel,
-        authMode: nextAuthMode,
-        useSharedProviderKey: nextUseSharedProviderKey,
-        useSharedGeminiKey: nextUseSharedGeminiKey,
-        timeoutMs: nextTimeoutMs,
-        minConfidence: nextMinConfidence,
-        features: nextFeatures,
-      };
 
       ctx.dbService.saveSettings({
         [DECISION_SETTINGS_KEY]: JSON.stringify(persisted),
@@ -642,6 +649,57 @@ export function registerDecisionRoutes(router: Router): void {
     try {
       ctx.engine.resetDecisionStats();
       sendJsonResponse(res, 200, ctx.engine.getDecisionStats());
+    } catch (err: unknown) {
+      sendJsonError(res, err, 500, undefined, locale);
+    }
+  });
+
+  // GET /api/decision/usage
+  router.get('/api/decision/usage', ({ res, url, ctx, locale }) => {
+    try {
+      const limitParam = url.searchParams.get('limit');
+      let limit: number | undefined;
+      if (limitParam !== null && limitParam.trim() !== '') {
+        const trimmed = limitParam.trim();
+        if (!/^\d+$/.test(trimmed)) {
+          sendJsonResponse(res, 400, { error: st(locale, 'decision.usageLimitRange') });
+          return;
+        }
+        const parsed = Number(trimmed);
+        if (!Number.isInteger(parsed) || parsed < 1 || parsed > MAX_USAGE_SESSIONS_LIMIT) {
+          sendJsonResponse(res, 400, { error: st(locale, 'decision.usageLimitRange') });
+          return;
+        }
+        limit = parsed;
+      }
+
+      const summary = ctx.engine.getUsageLayerSummary(
+        limit !== undefined ? { limit } : undefined,
+      );
+      if (summary.bySession.length > 0) {
+        const sessionTitles = new Map<string, string>();
+        for (const s of ctx.dbService.getSessions({ includeMessages: false })) {
+          if (s.title && s.title.trim()) {
+            sessionTitles.set(s.id, s.title.trim());
+          }
+        }
+        summary.bySession = summary.bySession.map((item) => {
+          const title = sessionTitles.get(item.sessionId) ?? item.title;
+          return title ? { ...item, title } : item;
+        });
+      }
+
+      sendJsonResponse(res, 200, summary);
+    } catch (err: unknown) {
+      sendJsonError(res, err, 500, undefined, locale);
+    }
+  });
+
+  // POST /api/decision/usage/reset
+  router.post('/api/decision/usage/reset', ({ res, ctx, locale }) => {
+    try {
+      const summary = ctx.engine.resetUsageStats();
+      sendJsonResponse(res, 200, summary);
     } catch (err: unknown) {
       sendJsonError(res, err, 500, undefined, locale);
     }

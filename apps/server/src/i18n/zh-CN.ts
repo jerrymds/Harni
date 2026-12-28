@@ -10,6 +10,10 @@ export const zhCN: ServerMessageCatalog = {
   'http.payloadTooLarge': '请求体过大：超出允许的最大限制',
   'http.invalidJsonBody': '无效的 JSON 请求体',
   'http.bodyMustBeJsonObject': '请求体必须为 JSON 对象',
+  'http.forbiddenHost': '禁止访问：无效的 Host 请求头',
+  'http.forbiddenOrigin': '禁止访问：已拦截跨来源请求',
+  'http.forbiddenCrossSite': '禁止访问：已拦截跨站请求',
+  'http.unsupportedMediaType': '不支持的媒体类型：请使用 application/json',
 
   // Common
   'common.missingSessionId': '缺少 sessionId',
@@ -23,6 +27,7 @@ export const zhCN: ServerMessageCatalog = {
   'auth.google.networkError': '无法连接到 Google OAuth 服务，请稍后再试。',
   'auth.google.missingCodeOrAccount': '缺少 Google 授权码 (code) 或账号信息，请重新登录。',
   'auth.google.missingEmail': '无法获取 Google 账号 Email，请确认授权范围后重新登录。',
+  'auth.google.invalidConfigField': 'clientId 与 clientSecret 必须为字符串',
   'auth.anthropic.missingCode': '缺少授权码',
   'auth.anthropic.invalidState': '登录会话已过期或 state 不匹配，请重新点击“使用 Claude 登录”。',
 
@@ -59,15 +64,21 @@ export const zhCN: ServerMessageCatalog = {
   'checkpoint.missingBranchName': '缺少分支名称',
   'checkpoint.missingPathQuery': '缺少 path 查询参数',
   'checkpoint.missingFilePath': '缺少文件路径',
+  'checkpoint.invalidRequestField': '无效的请求字段类型',
 
   // Credentials routes
   'credentials.providerRequired': '必须指定模型提供商 (provider)',
+  'credentials.apiKeyString': 'apiKey 必须为字符串',
 
   // DB routes
   'db.sessionNotFound': '未找到对话会话',
 
   // Models routes
   'models.openaiSessionInvalid': 'OpenAI 订阅登录已失效，请重新登录。',
+  'models.localOnlyBlocked':
+    "纯本地隐私模式已拦截非本地提供商 '{provider}' 的模型发现请求。",
+  'models.apiKeyInQueryDisallowed':
+    '不允许在 URL 查询参数中传递 apiKey，请改用 POST /api/models（JSON Body）或 x-provider-api-key 请求头。',
 
   // Plugins routes
   'plugins.invalidTogglePayload': '无效的插件 ID 或启用状态',
@@ -144,6 +155,7 @@ export const zhCN: ServerMessageCatalog = {
   'decision.apiKeyString': 'apiKey 必须为字符串',
   'decision.missingApiKey': '测试所选的决策模型连接需要提供 API 密钥',
   'decision.statsLimitRange': 'limit 必须为介于 1 与 200 之间的整数',
+  'decision.usageLimitRange': 'limit 必须为介于 1 与 100 之间的整数',
 
   // Workspace routes
   'workspace.browseDialogPrompt': '请选择项目工作目录',
@@ -157,6 +169,8 @@ export const zhCN: ServerMessageCatalog = {
   'mcp.oauth.failureHeading': 'MCP 服务器授权失败',
   'mcp.oauth.successBody': "已完成 '{serverName}' 的授权，凭证已加密保存。",
   'mcp.oauth.closeWindowHint': '此窗口将自动关闭，您也可以立即手动关闭。',
+  'mcp.oauth.localOnlyBlocked':
+    "纯本地隐私模式已拦截非本地 MCP 服务器 '{serverName}' 的 OAuth 授权请求。",
 
   // WebSocket errors
   'ws.terminalUnauthorized': "无权限访问终端 '{terminalId}'",
@@ -175,4 +189,43 @@ export const zhCN: ServerMessageCatalog = {
   'ws.invalidShellParam': '无效的 shell 参数',
   'ws.invalidShellPath': "无效的 shell 路径：'{shell}'",
   'ws.shellNotAllowed': "Shell '{shell}' 不在允许的列表内",
+  'ws.invalidTerminalDimensions':
+    '无效的终端尺寸：cols 与 rows 必须为介于 1 到 500 的整数',
+
+  // OS Sandbox routes
+  'sandbox.enabledBoolean': 'enabled 必须为布尔值',
+  'sandbox.invalidBackend': '无效的 backend，应为 auto、bubblewrap 或 seatbelt',
+  'sandbox.invalidOnUnavailable': '无效的 onUnavailable，应为 fail 或 unsandboxed',
+  'sandbox.invalidNetworkMode': '无效的 networkMode，应为 disabled、allowlist 或 unrestricted',
+  'sandbox.allowedDomainsArray': 'allowedDomains 必须为域名字符串数组',
+  'sandbox.invalidAllowedDomain': "无效的 allowedDomains 项目：'{domain}'",
+  'sandbox.allowLocalhostBoolean': 'allowLocalhostNetwork 必须为布尔值',
+  'sandbox.writablePathsArray': 'additionalWritablePaths 必须为路径字符串数组',
+  'sandbox.deniedReadPathsArray': 'deniedReadPaths 必须为路径字符串数组',
+  'sandbox.invalidPathEntry': '路径项目必须为不包含换行或 NUL 字符的字符串',
+  'sandbox.denyDefaultSensitiveBoolean': 'denyDefaultSensitiveReadPaths 必须为布尔值',
+  'sandbox.isolateTmpBoolean': 'isolateTmp 必须为布尔值',
+  'sandbox.binaryPathDisallowed':
+    '出于安全考虑，不允许通过 HTTP 设置 binaryPath，请改在主机设置 HARNI_SANDBOX_BINARY 环境变量。',
+  'sandbox.blockedPortsDisallowed':
+    '出于安全考虑，不允许通过 HTTP 设置 blockedLocalhostPorts，受保护的服务器端口由主机自动管理。',
+
+  // User Lifecycle Hooks routes
+  'hooks.enabledBoolean': 'enabled 必须为布尔值',
+  'hooks.allowWorkspaceHooksBoolean': 'allowWorkspaceHooks 必须为布尔值',
+  'hooks.runInOsSandboxBoolean': 'runInOsSandbox 必须为布尔值',
+  'hooks.failClosedBoolean': 'failClosed 必须为布尔值',
+  'hooks.applyToSubagentsBoolean': 'applyToSubagents 必须为布尔值',
+  'hooks.timeoutRange': 'timeoutMs 必须为介于 {min} 到 {max} 的整数',
+  'hooks.maxStopContinuationsRange': 'maxStopContinuations 必须为介于 0 到 {max} 的整数',
+  'hooks.hooksMustBeArray': 'hooks 必须为 Hook 规则数组',
+  'hooks.tooManyRules': 'Hook 规则数量超过上限（最多 {max} 条）',
+  'hooks.ruleMustBeObject': '每条 Hook 规则必须为 JSON 对象',
+  'hooks.invalidEvent':
+    '无效的 Hook 事件，应为 PreToolUse、PostToolUse、UserPromptSubmit 或 Stop',
+  'hooks.commandRequired': 'command 必须为非空且不包含 NUL 字符的字符串',
+  'hooks.idString': 'id 必须为字符串',
+  'hooks.nameString': 'name 必须为字符串',
+  'hooks.matcherInvalid': 'matcher 必须为不超过 {max} 个字符的字符串',
+  'hooks.envInvalid': 'env 必须为合法环境变量名称映射至字符串（不含 NUL 字符）的对象',
 };

@@ -214,4 +214,44 @@ describe('Server Local-Only Mode Persistence & Live Sync', () => {
       await fs.rm(reflectDir, { recursive: true, force: true });
     }
   });
+
+  it('blocks POST /api/worktrees/create-pr with 403 in Local-Only Mode and validates POST /api/credentials payload types', async () => {
+    const enableRes = await fetch(`http://localhost:${port}/api/db/settings`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ local_only_mode: 'true' }),
+    });
+    expect(enableRes.status).toBe(200);
+
+    try {
+      const prRes = await fetch(`http://localhost:${port}/api/worktrees/create-pr`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Blocked PR' }),
+      });
+      expect(prRes.status).toBe(403);
+      const prBody = (await prRes.json()) as { code?: string };
+      expect(prBody.code).toBe('LOCAL_ONLY_MODE_BLOCKED');
+
+      const badProviderRes = await fetch(`http://localhost:${port}/api/credentials`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ provider: 123, apiKey: 'sk-test' }),
+      });
+      expect(badProviderRes.status).toBe(400);
+
+      const badKeyRes = await fetch(`http://localhost:${port}/api/credentials`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ provider: 'openai', apiKey: { nested: true } }),
+      });
+      expect(badKeyRes.status).toBe(400);
+    } finally {
+      await fetch(`http://localhost:${port}/api/db/settings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ local_only_mode: 'false' }),
+      });
+    }
+  });
 });

@@ -185,4 +185,15 @@ describe('StaticFileService', () => {
     expect(res.status).toBe(404);
     expect(JSON.parse(res.body).error).toBe('Not Found');
   });
+
+  it('sets defensive security headers including CSP and X-Frame-Options on HTML responses', async () => {
+    const svc = new StaticFileService(root);
+    const res = makeResponse();
+    await svc.handle(makeRequest('/'), res);
+    expect(res.status).toBe(200);
+    expect(res.headers['X-Content-Type-Options']).toBe('nosniff');
+    expect(res.headers['Referrer-Policy']).toBe('no-referrer');
+    expect(res.headers['X-Frame-Options']).toBe('DENY');
+    expect(res.headers['Content-Security-Policy']).toContain("frame-ancestors 'none'");
+  });
 });

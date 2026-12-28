@@ -4,6 +4,7 @@ import type { MemoryReflectionModelConfig } from '@harni/types';
 import type { DBService } from './dbService.js';
 import { AnthropicAuthPage } from './anthropicAuthPage.js';
 import { OpenAIAuthPage } from './openaiAuthPage.js';
+import { assertSafeProviderBaseUrl } from './modelService.js';
 
 const REFLECTION_TIMEOUT_MS = 45_000;
 
@@ -55,7 +56,11 @@ export function resolveReflectionBaseUrl(provider: string, dbService: DBService)
     }
   }
 
-  return normalizeReflectionBaseUrl(provider, rawBaseUrl);
+  const normalized = normalizeReflectionBaseUrl(provider, rawBaseUrl);
+  if (normalized) {
+    assertSafeProviderBaseUrl(normalized, provider);
+  }
+  return normalized;
 }
 
 /**
@@ -65,6 +70,7 @@ export function createReflectionLlmCallerFromConfig(
   config: MemoryReflectionModelConfig,
   dbService: DBService,
   workspaceRoot: string,
+  isLocalOnlyMode?: () => boolean,
 ): ReflectionLlmCaller | undefined {
   const provider = config.provider?.trim();
   const model = config.model?.trim();
@@ -74,32 +80,35 @@ export function createReflectionLlmCallerFromConfig(
   }
 
   return async (prompt: string, systemPrompt: string): Promise<string> => {
+    const localOnly = Boolean(isLocalOnlyMode?.());
     let apiKey = dbService.getApiKey(provider, { oauthFallback: false }) || undefined;
-    const baseURL = resolveReflectionBaseUrl(provider, dbService);
+    let baseURL = resolveReflectionBaseUrl(provider, dbService);
 
     let anthropicOAuth = false;
     let openaiOAuth = false;
     let openaiAccountId: string | undefined;
 
-    if (provider === 'anthropic' && !apiKey) {
+    if (!localOnly && provider === 'anthropic' && !apiKey) {
       try {
         const session = await AnthropicAuthPage.ensureSession(dbService);
         if (session) {
           apiKey = session.accessToken;
           anthropicOAuth = true;
+          baseURL = undefined;
         }
       } catch (err) {
         console.warn('[ReflectionLLM] Failed to resolve Claude OAuth session:', err);
       }
     }
 
-    if (provider === 'openai' && !apiKey) {
+    if (!localOnly && provider === 'openai' && !apiKey) {
       try {
         const session = await OpenAIAuthPage.ensureSession(dbService);
         if (session) {
           apiKey = session.accessToken;
           openaiAccountId = session.accountId;
           openaiOAuth = true;
+          baseURL = undefined;
         }
       } catch (err) {
         console.warn('[ReflectionLLM] Failed to resolve OpenAI OAuth session:', err);
@@ -115,6 +124,7 @@ export function createReflectionLlmCallerFromConfig(
       anthropicOAuth,
       openaiOAuth,
       openaiAccountId,
+      localOnlyMode: localOnly,
       workspaceRoot,
       sessionId: `__reflection_llm_${crypto.randomUUID()}`,
     });

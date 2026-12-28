@@ -180,5 +180,17 @@ describe('reflectionLlmService', () => {
         openaiAccountId: 'acct_123',
       });
     });
+
+    it('blocks unsafe metadata baseURL stored in DB settings via assertSafeProviderBaseUrl', async () => {
+      dbService.saveSettings({
+        base_url_custom: 'http://169.254.169.254/latest/meta-data',
+      });
+      const caller = createReflectionLlmCallerFromConfig(
+        { provider: 'custom', model: 'some-model' },
+        dbService,
+        tempDir,
+      );
+      await expect(caller!('p', 's')).rejects.toThrow(/Unsafe baseURL/i);
+    });
   });
 });

@@ -149,4 +149,11 @@ describe('FSService & ConcurrencyLimiter', () => {
     // node_modules and .git are skipped; the dotfile .env is still counted
     expect(info.totalFiles).toBe(4);
   });
+
+  it('rejects reading files exceeding maxBytes limit', async () => {
+    await fs.writeFile(path.join(tempDir, 'big.txt'), 'x'.repeat(200), 'utf-8');
+    await expect(fsService.readFile('big.txt', tempDir, 50)).rejects.toThrow(/exceeds limit/i);
+    const small = await fsService.readFile('big.txt', tempDir, 500);
+    expect(small.length).toBe(200);
+  });
 });

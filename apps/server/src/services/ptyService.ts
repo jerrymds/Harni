@@ -1,5 +1,20 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import * as path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
+import {
+  stripHarniInternalSecretsEnv,
+  stripSensitiveChildEnv,
+} from '@harni/agent-core';
+
+const MIN_TERMINAL_DIM = 1;
+const MAX_TERMINAL_DIM = 500;
+
+function clampTerminalDimension(value: number | undefined, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.min(MAX_TERMINAL_DIM, Math.max(MIN_TERMINAL_DIM, Math.floor(value)));
+}
 
 interface NodePtyProcess {
   pid?: number;
@@ -152,7 +167,7 @@ export class PTYService {
           cols,
           rows,
           cwd: workspaceRoot,
-          env: process.env as Record<string, string>,
+          env: stripHarniInternalSecretsEnv(process.env),
           useConpty: false,
         });
 
@@ -177,15 +192,38 @@ export class PTYService {
 
     const child = spawn(shell, shellArgs, {
       cwd: workspaceRoot,
-      env: { ...process.env, TERM: 'xterm-256color' },
+      env: { ...stripHarniInternalSecretsEnv(process.env), TERM: 'xterm-256color' },
+    });
+    const stdoutDecoder = new StringDecoder('utf8');
+    const stderrDecoder = new StringDecoder('utf8');
+
+    child.stdin?.on('error', () => {
+      // Ignore async EPIPE if fallback shell exits before input flush
     });
 
     child.stdout.on('data', (chunk: Buffer) => {
-      this.emitSessionData(terminalId, chunk.toString());
+      const text = stdoutDecoder.write(chunk);
+      if (text) this.emitSessionData(terminalId, text);
+    });
+    child.stdout.on('end', () => {
+      const tail = stdoutDecoder.end();
+      if (tail) this.emitSessionData(terminalId, tail);
     });
 
     child.stderr.on('data', (chunk: Buffer) => {
-      this.emitSessionData(terminalId, chunk.toString());
+      const text = stderrDecoder.write(chunk);
+      if (text) this.emitSessionData(terminalId, text);
+    });
+    child.stderr.on('end', () => {
+      const tail = stderrDecoder.end();
+      if (tail) this.emitSessionData(terminalId, tail);
+    });
+
+    child.on('error', (err) => {
+      console.error(`[PTY] Failed to spawn fallback shell '${shell}':`, err);
+      if (this.sessions.get(terminalId)?.proc === child) {
+        this.sessions.delete(terminalId);
+      }
     });
 
     child.on('close', () => {
@@ -215,8 +253,8 @@ export class PTYService {
       ? path.resolve(options.workspaceRoot)
       : this.defaultWorkspaceRoot;
     const shell = this.resolveShell(options.shell || this.defaultShell);
-    const cols = options.cols ?? this.defaultCols;
-    const rows = options.rows ?? this.defaultRows;
+    const cols = clampTerminalDimension(options.cols, this.defaultCols);
+    const rows = clampTerminalDimension(options.rows, this.defaultRows);
 
     const { proc, isNodePty } = this.spawnSessionProcess(
       terminalId,
@@ -239,18 +277,31 @@ export class PTYService {
       write: (data: string) => {
         if (!session.proc) return;
         if (session.isNodePty && 'write' in session.proc) {
-          session.proc.write(data);
+          try {
+            session.proc.write(data);
+          } catch {
+            // ignore write error on closing PTY
+          }
         } else if ('stdin' in session.proc && session.proc.stdin) {
+          if (!session.proc.stdin.writable || session.proc.stdin.destroyed) {
+            return;
+          }
           const formatted = isWindows && data.endsWith('\r') && !data.endsWith('\r\n') ? data + '\n' : data;
-          session.proc.stdin.write(formatted);
+          try {
+            session.proc.stdin.write(formatted);
+          } catch {
+            // ignore write error on closing fallback shell
+          }
         }
       },
       resize: (newCols: number, newRows: number) => {
-        session.cols = newCols;
-        session.rows = newRows;
+        const safeCols = clampTerminalDimension(newCols, session.cols);
+        const safeRows = clampTerminalDimension(newRows, session.rows);
+        session.cols = safeCols;
+        session.rows = safeRows;
         if (session.isNodePty && session.proc && 'resize' in session.proc && session.proc.resize) {
           try {
-            session.proc.resize(newCols, newRows);
+            session.proc.resize(safeCols, safeRows);
           } catch {}
         }
       },
@@ -423,10 +474,13 @@ export class PTYService {
       let timeoutTimer: NodeJS.Timeout | null = null;
       let hardTimeoutTimer: NodeJS.Timeout | null = null;
 
+      const stdoutDecoder = new StringDecoder('utf8');
+      const stderrDecoder = new StringDecoder('utf8');
+
       const child = spawn(shell, shellArgs, {
         cwd: workingDir,
         env: {
-          ...process.env,
+          ...stripSensitiveChildEnv(process.env),
           TERM: 'dumb',
           PAGER: 'cat',
           GIT_PAGER: 'cat',
@@ -437,6 +491,9 @@ export class PTYService {
       });
 
       // Close stdin immediately so command never hangs waiting for interactive keyboard input
+      child.stdin?.on('error', () => {
+        // Ignore async EPIPE
+      });
       try {
         child.stdin?.end();
       } catch {}
@@ -456,9 +513,14 @@ export class PTYService {
         try {
           if (isWindows && child.pid) {
             // Kill entire process tree on Windows
-            spawn('taskkill', ['/pid', String(child.pid), '/f', '/t'], {
+            const killer = spawn('taskkill', ['/pid', String(child.pid), '/f', '/t'], {
               stdio: 'ignore',
               windowsHide: true,
+            });
+            killer.on('error', () => {
+              try {
+                child.kill();
+              } catch {}
             });
           } else {
             child.kill('SIGKILL');
@@ -527,18 +589,24 @@ export class PTYService {
 
       child.stdout?.on('data', (chunk: Buffer) => {
         resetTimeout();
-        appendOutput(chunk.toString());
+        const text = stdoutDecoder.write(chunk);
+        if (text) appendOutput(text);
       });
 
       child.stderr?.on('data', (chunk: Buffer) => {
         resetTimeout();
-        appendOutput(chunk.toString());
+        const text = stderrDecoder.write(chunk);
+        if (text) appendOutput(text);
       });
 
       child.on('close', (code) => {
         if (!isSettled) {
           isSettled = true;
           cleanupTimers();
+          const tailOut = stdoutDecoder.end();
+          if (tailOut) appendOutput(tailOut);
+          const tailErr = stderrDecoder.end();
+          if (tailErr) appendOutput(tailErr);
           resolve({
             exitCode: code ?? 0,
             output: fullOutput ? fullOutput + getTruncationSuffix() : '(指令執行完成，無終端輸出)',

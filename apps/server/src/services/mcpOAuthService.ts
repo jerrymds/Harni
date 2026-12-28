@@ -1,7 +1,14 @@
 import * as crypto from 'node:crypto';
-import { isUnsafeMetadataHost, stripTrailingChars, type AppLocale } from '@harni/types';
+import {
+  isLocalHostname,
+  isLocalUrl,
+  isUnsafeMetadataHost,
+  stripTrailingChars,
+  type AppLocale,
+} from '@harni/types';
 import {
   fetchWithSafeRedirects,
+  LocalOnlyModeError,
   parseWwwAuthenticateHeader,
   resolveMcpServerUrl,
   validateRemoteMcpUrl,
@@ -89,6 +96,7 @@ export interface McpOAuthPublicStatus {
   expiresAt?: number;
   scope?: string;
   hasRefreshToken: boolean;
+  updatedAt?: number;
 }
 
 export interface McpOAuthCallbackPageOptions {
@@ -150,16 +158,6 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 function toCredentialKey(serverName: string): string {
   return `${MCP_OAUTH_CREDENTIAL_PREFIX}${serverName}`;
-}
-
-function isLocalHostname(hostname: string): boolean {
-  const normalized = hostname.toLowerCase();
-  return (
-    normalized === 'localhost' ||
-    normalized === '127.0.0.1' ||
-    normalized === '[::1]' ||
-    normalized === '::1'
-  );
 }
 
 /**
@@ -298,9 +296,25 @@ export class McpOAuthService {
   private readonly dbService: DBService;
   private readonly pendingFlows = new Map<string, PendingMcpOAuthFlow>();
   private readonly refreshInFlight = new Map<string, Promise<string | null>>();
+  private localOnlyModeGetter?: () => boolean;
 
   constructor(dbService: DBService) {
     this.dbService = dbService;
+  }
+
+  public setLocalOnlyModeGetter(getter: (() => boolean) | undefined): void {
+    this.localOnlyModeGetter = getter;
+  }
+
+  private assertLocalOnlyUrl(rawUrl: string, serverName?: string): void {
+    if (this.localOnlyModeGetter?.() && !isLocalUrl(rawUrl)) {
+      const err = new LocalOnlyModeError({
+        provider: serverName ? `mcp:${serverName}` : 'mcp-oauth',
+        baseURL: rawUrl,
+        purpose: 'MCP OAuth',
+      });
+      throw Object.assign(err, { statusCode: 403, code: 'LOCAL_ONLY_MODE_BLOCKED' });
+    }
   }
 
   private prunePendingFlows(now = Date.now()): void {
@@ -329,7 +343,30 @@ export class McpOAuthService {
       ) {
         return null;
       }
-      return parsed as unknown as StoredMcpOAuthRecord;
+      const record: StoredMcpOAuthRecord = {
+        serverName: typeof parsed.serverName === 'string' ? parsed.serverName : serverName,
+        serverUrl: typeof parsed.serverUrl === 'string' ? parsed.serverUrl : '',
+        accessToken: parsed.accessToken,
+        clientId: parsed.clientId,
+        tokenEndpoint: parsed.tokenEndpoint,
+        updatedAt:
+          typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt)
+            ? parsed.updatedAt
+            : 0,
+      };
+      if (typeof parsed.refreshToken === 'string') record.refreshToken = parsed.refreshToken;
+      if (typeof parsed.tokenType === 'string') record.tokenType = parsed.tokenType;
+      if (typeof parsed.expiresAt === 'number' && Number.isFinite(parsed.expiresAt)) {
+        record.expiresAt = parsed.expiresAt;
+      }
+      if (typeof parsed.scope === 'string') record.scope = parsed.scope;
+      if (typeof parsed.clientSecret === 'string') record.clientSecret = parsed.clientSecret;
+      if (typeof parsed.authorizationEndpoint === 'string') {
+        record.authorizationEndpoint = parsed.authorizationEndpoint;
+      }
+      if (typeof parsed.issuer === 'string') record.issuer = parsed.issuer;
+      if (typeof parsed.resource === 'string') record.resource = parsed.resource;
+      return record;
     } catch {
       return null;
     }
@@ -341,6 +378,7 @@ export class McpOAuthService {
 
   private async fetchJsonSafe(url: string): Promise<Record<string, unknown> | null> {
     try {
+      this.assertLocalOnlyUrl(url);
       const res = await fetchWithSafeRedirects(
         url,
         {
@@ -351,6 +389,7 @@ export class McpOAuthService {
         {
           validateUrl: (u) => {
             validateOAuthEndpointUrl(u, 'OAuth redirect');
+            this.assertLocalOnlyUrl(u);
           },
         },
       );
@@ -364,6 +403,7 @@ export class McpOAuthService {
 
   private async probeServerChallenge(serverUrl: string): Promise<McpAuthChallenge | undefined> {
     try {
+      this.assertLocalOnlyUrl(serverUrl);
       const res = await fetchWithSafeRedirects(
         serverUrl,
         {
@@ -387,6 +427,7 @@ export class McpOAuthService {
         {
           validateUrl: (u) => {
             validateOAuthEndpointUrl(u, 'OAuth redirect');
+            this.assertLocalOnlyUrl(u);
           },
         },
       );
@@ -407,6 +448,7 @@ export class McpOAuthService {
     initialChallenge?: McpAuthChallenge,
   ): Promise<McpOAuthMetadata> {
     const parsedServerUrl = validateOAuthEndpointUrl(serverUrl, 'serverUrl');
+    this.assertLocalOnlyUrl(parsedServerUrl.toString());
 
     if (oauthConfig?.authorizationUrl && oauthConfig?.tokenUrl) {
       const authUrl = validateOAuthEndpointUrl(oauthConfig.authorizationUrl, 'authorizationUrl');
@@ -557,6 +599,7 @@ export class McpOAuthService {
     }
 
     const validatedRegUrl = validateOAuthEndpointUrl(registrationEndpoint, 'registration_endpoint');
+    this.assertLocalOnlyUrl(validatedRegUrl.toString());
     const regRes = await fetchWithSafeRedirects(
       validatedRegUrl.toString(),
       {
@@ -577,6 +620,7 @@ export class McpOAuthService {
       {
         validateUrl: (u) => {
           validateOAuthEndpointUrl(u, 'OAuth redirect');
+          this.assertLocalOnlyUrl(u);
         },
       },
     );
@@ -613,6 +657,7 @@ export class McpOAuthService {
 
     const rawServerUrl = resolveMcpServerUrl(options.serverConfig) ?? '';
     validateRemoteMcpUrl(rawServerUrl);
+    this.assertLocalOnlyUrl(rawServerUrl, serverName);
 
     const metadata = await this.discoverMetadata(
       rawServerUrl,
@@ -734,6 +779,7 @@ export class McpOAuthService {
 
     try {
       const tokenUrl = validateOAuthEndpointUrl(flow.tokenEndpoint, 'tokenEndpoint');
+      this.assertLocalOnlyUrl(tokenUrl.toString(), flow.serverName);
       const form = new URLSearchParams({
         grant_type: 'authorization_code',
         code,
@@ -762,6 +808,7 @@ export class McpOAuthService {
         {
           validateUrl: (u) => {
             validateOAuthEndpointUrl(u, 'OAuth redirect');
+            this.assertLocalOnlyUrl(u, flow.serverName);
           },
         },
       );
@@ -858,6 +905,7 @@ export class McpOAuthService {
 
     try {
       const tokenUrl = validateOAuthEndpointUrl(record.tokenEndpoint, 'tokenEndpoint');
+      this.assertLocalOnlyUrl(tokenUrl.toString(), serverName);
       const form = new URLSearchParams({
         grant_type: 'refresh_token',
         refresh_token: record.refreshToken,
@@ -884,6 +932,7 @@ export class McpOAuthService {
         {
           validateUrl: (u) => {
             validateOAuthEndpointUrl(u, 'OAuth redirect');
+            this.assertLocalOnlyUrl(u, serverName);
           },
         },
       );
@@ -1008,6 +1057,7 @@ export class McpOAuthService {
       ...(record?.expiresAt !== undefined ? { expiresAt: record.expiresAt } : {}),
       ...(record?.scope !== undefined ? { scope: record.scope } : {}),
       hasRefreshToken: Boolean(record?.refreshToken),
+      ...(record?.updatedAt !== undefined ? { updatedAt: record.updatedAt } : {}),
     };
   }
 

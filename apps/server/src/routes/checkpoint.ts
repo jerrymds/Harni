@@ -1,6 +1,6 @@
 import type { Router } from './router.js';
 import type { VerificationStageName } from '@harni/types';
-import { VALID_VERIFICATION_STAGES } from '@harni/agent-core';
+import { LocalOnlyModeError, VALID_VERIFICATION_STAGES } from '@harni/agent-core';
 import { readJsonBody, sendJsonError, sendJsonResponse } from '../utils/http.js';
 import { resolveContextWorkspaceRoot } from '../utils/workspaceSecurity.js';
 import { st } from '../i18n/index.js';
@@ -28,7 +28,7 @@ export function registerCheckpointRoutes(router: Router): void {
   });
 
   // POST /api/checkpoints/rollback - One-click rollback to checkpoint
-  router.post('/api/checkpoints/rollback', async ({ req, res, ctx }) => {
+  router.post('/api/checkpoints/rollback', async ({ req, res, ctx, locale }) => {
     try {
       const body = await readJsonBody<{ sessionId?: string; checkpointId?: string }>(
         req,
@@ -37,8 +37,17 @@ export function registerCheckpointRoutes(router: Router): void {
       const result = await ctx.engine.rollbackCheckpoint(body?.sessionId, body?.checkpointId);
       sendJsonResponse(res, result.success ? 200 : 400, result);
     } catch (err: unknown) {
+      if (err instanceof LocalOnlyModeError) {
+        sendJsonResponse(res, 403, {
+          success: false,
+          code: 'LOCAL_ONLY_MODE_BLOCKED',
+          error: err.message,
+          message: err.message,
+        });
+        return;
+      }
       const errorMsg = err instanceof Error ? err.message : String(err);
-      sendJsonResponse(res, 500, { success: false, message: errorMsg });
+      sendJsonError(res, err, 500, { success: false, message: errorMsg }, locale);
     }
   });
 
@@ -56,6 +65,15 @@ export function registerCheckpointRoutes(router: Router): void {
       );
       sendJsonResponse(res, 200, { success: true, ...result });
     } catch (err: unknown) {
+      if (err instanceof LocalOnlyModeError) {
+        sendJsonResponse(res, 403, {
+          success: false,
+          code: 'LOCAL_ONLY_MODE_BLOCKED',
+          error: err.message,
+          message: err.message,
+        });
+        return;
+      }
       const errorMsg = err instanceof Error ? err.message : String(err);
       sendJsonError(res, err, 500, { success: false, message: errorMsg }, locale);
     }
@@ -113,60 +131,98 @@ export function registerCheckpointRoutes(router: Router): void {
   router.post('/api/worktrees/merge', async ({ req, res, ctx, locale }) => {
     try {
       const body = await readJsonBody<{
-        sessionId: string;
-        commitMessage?: string;
-        verifyBeforeMerge?: boolean;
-        force?: boolean;
+        sessionId?: unknown;
+        commitMessage?: unknown;
+        verifyBeforeMerge?: unknown;
+        force?: unknown;
         stages?: unknown;
       }>(req, ctx.readBodyOpts);
-      if (!body?.sessionId) {
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        sendJsonResponse(res, 400, { success: false, message: st(locale, 'http.bodyMustBeJsonObject') });
+        return;
+      }
+      if (typeof body.sessionId !== 'string' || !body.sessionId.trim()) {
         sendJsonResponse(res, 400, { success: false, message: st(locale, 'common.missingSessionId') });
         return;
       }
+      if (
+        (body.commitMessage !== undefined && typeof body.commitMessage !== 'string') ||
+        (body.verifyBeforeMerge !== undefined && typeof body.verifyBeforeMerge !== 'boolean') ||
+        (body.force !== undefined && typeof body.force !== 'boolean')
+      ) {
+        sendJsonResponse(res, 400, {
+          success: false,
+          message: st(locale, 'checkpoint.invalidRequestField'),
+        });
+        return;
+      }
+      const sessionId = body.sessionId.trim();
+      const commitMessage = typeof body.commitMessage === 'string' ? body.commitMessage : undefined;
       const stages = parseVerificationStages(body.stages);
       const hasMergeOptions =
         body.verifyBeforeMerge !== undefined ||
         body.force !== undefined ||
         stages !== undefined;
       const result = hasMergeOptions
-        ? await ctx.engine.mergeWorktree(body.sessionId, body.commitMessage, {
+        ? await ctx.engine.mergeWorktree(sessionId, commitMessage, {
             verifyBeforeMerge: body.verifyBeforeMerge,
             force: body.force,
             stages,
           })
-        : await ctx.engine.mergeWorktree(body.sessionId, body.commitMessage);
+        : await ctx.engine.mergeWorktree(sessionId, commitMessage);
       const statusCode = result.success ? 200 : result.blockedByVerification ? 422 : 400;
       sendJsonResponse(res, statusCode, result);
     } catch (err: unknown) {
+      if (err instanceof LocalOnlyModeError) {
+        sendJsonResponse(res, 403, {
+          success: false,
+          code: 'LOCAL_ONLY_MODE_BLOCKED',
+          error: err.message,
+          message: err.message,
+        });
+        return;
+      }
       const errorMsg = err instanceof Error ? err.message : String(err);
-      sendJsonResponse(res, 500, { success: false, message: errorMsg });
+      sendJsonError(res, err, 500, { success: false, message: errorMsg }, locale);
     }
   });
 
   // POST /api/worktrees/discard - Discard isolated worktree
   router.post('/api/worktrees/discard', async ({ req, res, ctx, locale }) => {
     try {
-      const body = await readJsonBody<{ sessionId: string }>(req, ctx.readBodyOpts);
-      if (!body?.sessionId) {
+      const body = await readJsonBody<{ sessionId?: unknown }>(req, ctx.readBodyOpts);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        sendJsonResponse(res, 400, { success: false, message: st(locale, 'http.bodyMustBeJsonObject') });
+        return;
+      }
+      if (typeof body.sessionId !== 'string' || !body.sessionId.trim()) {
         sendJsonResponse(res, 400, { success: false, message: st(locale, 'common.missingSessionId') });
         return;
       }
-      const result = await ctx.engine.discardWorktree(body.sessionId);
+      const result = await ctx.engine.discardWorktree(body.sessionId.trim());
       sendJsonResponse(res, result.success ? 200 : 400, result);
     } catch (err: unknown) {
+      if (err instanceof LocalOnlyModeError) {
+        sendJsonResponse(res, 403, {
+          success: false,
+          code: 'LOCAL_ONLY_MODE_BLOCKED',
+          error: err.message,
+          message: err.message,
+        });
+        return;
+      }
       const errorMsg = err instanceof Error ? err.message : String(err);
-      sendJsonResponse(res, 500, { success: false, message: errorMsg });
+      sendJsonError(res, err, 500, { success: false, message: errorMsg }, locale);
     }
   });
 
   // GET /api/worktrees - List all active session and swarm worktrees
-  router.get('/api/worktrees', ({ res, ctx }) => {
+  router.get('/api/worktrees', ({ res, ctx, locale }) => {
     try {
       const worktrees = ctx.engine.listActiveWorktrees();
       sendJsonResponse(res, 200, { worktrees });
     } catch (err: unknown) {
-      const errorMsg = err instanceof Error ? err.message : String(err);
-      sendJsonResponse(res, 500, { worktrees: [], error: errorMsg });
+      sendJsonError(res, err, 500, { worktrees: [] }, locale);
     }
   });
 
@@ -221,19 +277,27 @@ export function registerCheckpointRoutes(router: Router): void {
 
       sendJsonResponse(res, result.success ? 200 : 400, result);
     } catch (err: unknown) {
+      if (err instanceof LocalOnlyModeError) {
+        sendJsonResponse(res, 403, {
+          success: false,
+          code: 'LOCAL_ONLY_MODE_BLOCKED',
+          error: err.message,
+          message: err.message,
+        });
+        return;
+      }
       const errorMsg = err instanceof Error ? err.message : String(err);
       sendJsonError(res, err, 500, { success: false, message: errorMsg }, locale);
     }
   });
 
   // GET /api/worktrees/:sessionId - Get active worktree info
-  router.get('/api/worktrees/:sessionId', ({ res, params, ctx }) => {
+  router.get('/api/worktrees/:sessionId', ({ res, params, ctx, locale }) => {
     try {
       const info = ctx.engine.getActiveWorktree(params.sessionId);
       sendJsonResponse(res, 200, { worktree: info });
     } catch (err: unknown) {
-      const errorMsg = err instanceof Error ? err.message : String(err);
-      sendJsonResponse(res, 500, { error: errorMsg });
+      sendJsonError(res, err, 500, undefined, locale);
     }
   });
 
@@ -263,11 +327,19 @@ export function registerCheckpointRoutes(router: Router): void {
   router.post('/api/git/branches/switch', async ({ req, res, ctx, locale }) => {
     try {
       const body = await readJsonBody<{
-        workspaceRoot?: string;
-        branch?: string;
-        create?: boolean;
+        workspaceRoot?: unknown;
+        branch?: unknown;
+        create?: unknown;
       }>(req, ctx.readBodyOpts);
-      if (!body?.branch?.trim()) {
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        sendJsonResponse(res, 400, {
+          success: false,
+          currentBranch: '',
+          message: st(locale, 'http.bodyMustBeJsonObject'),
+        });
+        return;
+      }
+      if (typeof body.branch !== 'string' || !body.branch.trim()) {
         sendJsonResponse(res, 400, {
           success: false,
           currentBranch: '',
@@ -275,10 +347,24 @@ export function registerCheckpointRoutes(router: Router): void {
         });
         return;
       }
-      const targetRoot = resolveContextWorkspaceRoot(ctx, body.workspaceRoot);
+      if (
+        (body.workspaceRoot !== undefined && typeof body.workspaceRoot !== 'string') ||
+        (body.create !== undefined && typeof body.create !== 'boolean')
+      ) {
+        sendJsonResponse(res, 400, {
+          success: false,
+          currentBranch: '',
+          message: st(locale, 'checkpoint.invalidRequestField'),
+        });
+        return;
+      }
+      const targetRoot = resolveContextWorkspaceRoot(
+        ctx,
+        typeof body.workspaceRoot === 'string' ? body.workspaceRoot : undefined,
+      );
       const result = await ctx.engine.switchBranch(body.branch, {
         workspaceRoot: targetRoot,
-        create: body.create,
+        create: typeof body.create === 'boolean' ? body.create : undefined,
       });
       if (result.success) {
         ctx.fsService.invalidateCache(targetRoot);
@@ -351,10 +437,18 @@ export function registerCheckpointRoutes(router: Router): void {
   router.post('/api/git/revert-file', async ({ req, res, ctx, locale }) => {
     try {
       const body = await readJsonBody<{
-        workspaceRoot?: string;
-        path?: string;
+        workspaceRoot?: unknown;
+        path?: unknown;
       }>(req, ctx.readBodyOpts);
-      if (!body?.path?.trim()) {
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        sendJsonResponse(res, 400, {
+          success: false,
+          path: '',
+          message: st(locale, 'http.bodyMustBeJsonObject'),
+        });
+        return;
+      }
+      if (typeof body.path !== 'string' || !body.path.trim()) {
         sendJsonResponse(res, 400, {
           success: false,
           path: '',
@@ -362,7 +456,18 @@ export function registerCheckpointRoutes(router: Router): void {
         });
         return;
       }
-      const targetRoot = resolveContextWorkspaceRoot(ctx, body.workspaceRoot);
+      if (body.workspaceRoot !== undefined && typeof body.workspaceRoot !== 'string') {
+        sendJsonResponse(res, 400, {
+          success: false,
+          path: '',
+          message: st(locale, 'checkpoint.invalidRequestField'),
+        });
+        return;
+      }
+      const targetRoot = resolveContextWorkspaceRoot(
+        ctx,
+        typeof body.workspaceRoot === 'string' ? body.workspaceRoot : undefined,
+      );
       const result = await ctx.engine.revertSingleFile(body.path, targetRoot);
       if (result.success) {
         ctx.fsService.invalidateCache(targetRoot);

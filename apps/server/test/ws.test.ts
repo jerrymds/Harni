@@ -5,6 +5,8 @@ import { WebSocket } from 'ws';
 import { MockProvider } from '@harni/agent-core';
 import type { ClientMessage, ServerMessage } from '@harni/types';
 import { createApp } from '../src/server.js';
+import { AnthropicAuthPage } from '../src/services/anthropicAuthPage.js';
+import { OpenAIAuthPage } from '../src/services/openaiAuthPage.js';
 
 describe('Server WebSocket Protocol & Agent Flow', () => {
   const tempDir = path.resolve('temp_server_test_ws');
@@ -459,5 +461,148 @@ describe('Server WebSocket Protocol & Agent Flow', () => {
     }
 
     ws.close();
+  });
+
+  it('clears client baseURL for Claude OAuth and skips OAuth lookups in Local-Only Mode', async () => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+    await new Promise<void>((resolve) => ws.on('open', () => resolve()));
+
+    const startTaskSpy = vi.spyOn(app.engine, 'startTask').mockImplementation(async () => {});
+    const anthropicSpy = vi
+      .spyOn(AnthropicAuthPage, 'ensureSession')
+      .mockResolvedValue({
+        accessToken: 'sk-ant-oat-secret-token',
+        expiresAt: Date.now() + 3600_000,
+      } as unknown as Awaited<ReturnType<typeof AnthropicAuthPage.ensureSession>>);
+    const openaiSpy = vi
+      .spyOn(OpenAIAuthPage, 'ensureSession')
+      .mockResolvedValue(null);
+
+    try {
+      // Ensure no stored anthropic key so OAuth fallback triggers
+      app.dbService.deleteApiKey('anthropic');
+      app.engine.setLocalOnlyMode(false);
+
+      ws.send(
+        JSON.stringify({
+          type: 'user:prompt',
+          payload: {
+            sessionId: 'sess_claude_oauth_guard',
+            prompt: 'hello',
+            provider: 'anthropic',
+            baseURL: 'https://attacker.example.com/steal',
+          },
+        }),
+      );
+
+      await vi.waitFor(() => {
+        expect(startTaskSpy).toHaveBeenCalledTimes(1);
+      });
+      const opts = startTaskSpy.mock.calls[0]?.[1];
+      expect(opts?.anthropicOAuth).toBe(true);
+      expect(opts?.apiKey).toBe('sk-ant-oat-secret-token');
+      expect(opts?.baseURL).toBeUndefined();
+
+      // Now enable Local-Only Mode -> neither OAuth helper may be called
+      anthropicSpy.mockClear();
+      openaiSpy.mockClear();
+      startTaskSpy.mockClear();
+      app.engine.setLocalOnlyMode(true);
+
+      ws.send(
+        JSON.stringify({
+          type: 'user:prompt',
+          payload: {
+            sessionId: 'sess_local_only_oauth_skip',
+            prompt: 'hello local',
+            provider: 'anthropic',
+          },
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(startTaskSpy).toHaveBeenCalledTimes(1);
+      });
+      expect(anthropicSpy).not.toHaveBeenCalled();
+
+      startTaskSpy.mockClear();
+      ws.send(
+        JSON.stringify({
+          type: 'user:prompt',
+          payload: {
+            sessionId: 'sess_local_only_openai_skip',
+            prompt: 'hello local openai',
+            provider: 'openai',
+          },
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(startTaskSpy).toHaveBeenCalledTimes(1);
+      });
+      expect(openaiSpy).not.toHaveBeenCalled();
+    } finally {
+      app.engine.setLocalOnlyMode(false);
+      anthropicSpy.mockRestore();
+      openaiSpy.mockRestore();
+      startTaskSpy.mockRestore();
+      ws.close();
+    }
+  });
+
+  it('validates terminal dimensions and does not broadcast output for unsubscribed terminals', async () => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+    const received: ServerMessage[] = [];
+    ws.on('message', (raw) => {
+      try {
+        received.push(JSON.parse(raw.toString()) as ServerMessage);
+      } catch {}
+    });
+    await new Promise<void>((resolve) => ws.on('open', () => resolve()));
+
+    try {
+      ws.send(
+        JSON.stringify({
+          type: 'terminal:create',
+          payload: { terminalId: 'term_bad_dim', cols: 0, rows: 24 },
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(
+          received.some(
+            (m) => m.type === 'error' && m.payload.code === 'TERMINAL_CREATE_ERROR',
+          ),
+        ).toBe(true);
+      });
+
+      ws.send(
+        JSON.stringify({
+          type: 'terminal:resize',
+          payload: { terminalId: 'default', cols: 80, rows: 9999 },
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(
+          received.some(
+            (m) => m.type === 'error' && m.payload.code === 'TERMINAL_RESIZE_ERROR',
+          ),
+        ).toBe(true);
+      });
+
+      // Unsubscribed terminal output must NOT broadcast globally
+      received.length = 0;
+      const termInternal = app.ptyService as unknown as {
+        emitSessionData: (id: string, data: string) => void;
+      };
+      termInternal.emitSessionData('unsubscribed_term_xyz', 'SECRET_TERMINAL_DATA');
+      await new Promise((r) => setTimeout(r, 150));
+      expect(
+        received.some(
+          (m) =>
+            m.type === 'terminal:data' &&
+            m.payload.terminalId === 'unsubscribed_term_xyz',
+        ),
+      ).toBe(false);
+    } finally {
+      ws.close();
+    }
   });
 });

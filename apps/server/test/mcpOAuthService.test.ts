@@ -317,6 +317,7 @@ describe('McpOAuthService', () => {
       expiresAt: expect.any(Number),
       scope: 'mcp:read mcp:write',
       hasRefreshToken: true,
+      updatedAt: expect.any(Number),
     });
     expect('accessToken' in status).toBe(false);
     expect('refreshToken' in status).toBe(false);
@@ -581,6 +582,29 @@ describe('McpOAuthService', () => {
     });
     const statusAfterJson = (await statusAfter.json()) as { authorized: boolean };
     expect(statusAfterJson.authorized).toBe(false);
+
+    // Local-Only Mode blocks starting OAuth for remote MCP servers with 403
+    app!.engine.setLocalOnlyMode(true);
+    try {
+      const blockedOAuthStart = await fetch(`${serverBase}/api/mcp/oauth/remote-srv/start`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          config: {
+            type: 'http',
+            url: 'https://remote-mcp.example.com/mcp',
+          },
+        }),
+      });
+      expect(blockedOAuthStart.status).toBe(403);
+      const blockedJson = (await blockedOAuthStart.json()) as { code?: string };
+      expect(blockedJson.code).toBe('LOCAL_ONLY_MODE_BLOCKED');
+    } finally {
+      app!.engine.setLocalOnlyMode(false);
+    }
   });
 
   it('validateOAuthEndpointUrl blocks metadata/link-local hosts', () => {

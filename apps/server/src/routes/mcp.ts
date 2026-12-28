@@ -1,4 +1,5 @@
 import type * as http from 'node:http';
+import { isLocalUrl } from '@harni/types';
 import {
   resolveMcpServerTransport,
   resolveMcpServerUrl,
@@ -66,7 +67,7 @@ function loadMcpServerConfig(dbService: DBService, serverName: string): McpServe
 
 export function registerMcpRoutes(router: Router): void {
   // GET /api/mcp/status - Get current MCP status, active servers, and discovered tools
-  router.get('/api/mcp/status', ({ res, ctx }) => {
+  router.get('/api/mcp/status', ({ res, ctx, locale }) => {
     try {
       const mcpManager = ctx.engine.getMcpManager();
       const mcpEnabledSetting = ctx.dbService.getSetting('mcp_enabled');
@@ -81,13 +82,12 @@ export function registerMcpRoutes(router: Router): void {
         tools,
       });
     } catch (err: unknown) {
-      const errorMsg = err instanceof Error ? err.message : String(err);
-      sendJsonResponse(res, 500, { error: errorMsg, enabled: false, servers: [], tools: [] });
+      sendJsonError(res, err, 500, { enabled: false, servers: [], tools: [] }, locale);
     }
   });
 
   // POST /api/mcp/restart - Force reconnect / reload all configured MCP servers
-  router.post('/api/mcp/restart', async ({ res, ctx }) => {
+  router.post('/api/mcp/restart', async ({ res, ctx, locale }) => {
     try {
       const mcpEnabledSetting = ctx.dbService.getSetting('mcp_enabled');
       const mcpConfigSetting = ctx.dbService.getSetting('mcp_config');
@@ -120,8 +120,7 @@ export function registerMcpRoutes(router: Router): void {
         tools: mcpManager.getToolDefinitions(),
       });
     } catch (err: unknown) {
-      const errorMsg = err instanceof Error ? err.message : String(err);
-      sendJsonResponse(res, 500, { error: errorMsg, success: false, connected: [], failed: [] });
+      sendJsonError(res, err, 500, { success: false, connected: [], failed: [] }, locale);
     }
   });
 
@@ -146,6 +145,15 @@ export function registerMcpRoutes(router: Router): void {
         console.warn(`[MCP OAuth] Failed to reconnect server '${result.serverName}':`, reconnectErr);
       }
     }
+
+    ctx.wsHandler.broadcastEvent('oauth:updated', {
+      provider: 'mcp',
+      success: result.success,
+      serverName: result.serverName,
+      ...(!result.success
+        ? { error: result.invalidState ? st(locale, 'mcp.oauth.invalidState') : result.error }
+        : {}),
+    });
 
     const html = renderCallbackPage({
       serverName: result.serverName,
@@ -175,12 +183,18 @@ export function registerMcpRoutes(router: Router): void {
         return;
       }
 
-      if (
-        resolveMcpServerTransport(serverConfig) !== 'http' ||
-        !resolveMcpServerUrl(serverConfig)
-      ) {
+      const serverUrl = resolveMcpServerUrl(serverConfig);
+      if (resolveMcpServerTransport(serverConfig) !== 'http' || !serverUrl) {
         sendJsonResponse(res, 400, {
           error: st(locale, 'mcp.oauth.notHttpServer', { serverName }),
+        });
+        return;
+      }
+
+      if (ctx.engine.isLocalOnlyMode() && !isLocalUrl(serverUrl)) {
+        sendJsonResponse(res, 403, {
+          error: st(locale, 'mcp.oauth.localOnlyBlocked', { serverName }),
+          code: 'LOCAL_ONLY_MODE_BLOCKED',
         });
         return;
       }

@@ -18,7 +18,7 @@ export const LEGACY_DEFAULT_SALT = Buffer.from('harni-salt-v1', 'utf8');
 export const LEGACY_CLINE_SALT = Buffer.from('cline-web-salt-v1', 'utf8');
 
 export class SecurityService {
-  private static instance: SecurityService;
+  private static instance: SecurityService | undefined;
   private derivedKey: Buffer;
   private legacyDerivedKey?: Buffer;
 
@@ -58,7 +58,7 @@ export class SecurityService {
   }
 
   public static resetInstance(): void {
-    SecurityService.instance = undefined as any;
+    SecurityService.instance = undefined;
   }
 
   /**

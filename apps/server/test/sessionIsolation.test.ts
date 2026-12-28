@@ -371,4 +371,62 @@ describe('Server Session Pub/Sub & Workspace Isolation', () => {
       if (ws2.readyState === WebSocket.OPEN) ws2.close();
     }
   });
+
+  it('revokes workspace root authorization after DELETE /api/db/folders/:id and clears session root on DELETE /api/db/sessions/:id', async () => {
+    const extraDir = path.resolve(tempDir, '..', `harni_revoked_folder_${Date.now()}`);
+    await fs.mkdir(extraDir, { recursive: true });
+    const folderId = `folder_revoke_${Date.now()}`;
+    const sessionId = `sess_revoke_${Date.now()}`;
+
+    const addRes = await fetch(`http://127.0.0.1:${port}/api/db/folders`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: folderId,
+        name: 'Revocable',
+        path: extraDir,
+        createdAt: Date.now(),
+        isCollapsed: false,
+        sortOrder: 0,
+      }),
+    });
+    expect(addRes.status).toBe(200);
+
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+    const messages: ServerMessage[] = [];
+    ws.on('message', (d) => {
+      try {
+        messages.push(JSON.parse(d.toString()));
+      } catch {}
+    });
+    await new Promise<void>((res) => ws.on('open', () => res()));
+
+    try {
+      ws.send(JSON.stringify({ type: 'workspace:set', payload: { path: extraDir, sessionId } }));
+      await new Promise((r) => setTimeout(r, 150));
+
+      const delFolderRes = await fetch(`http://127.0.0.1:${port}/api/db/folders/${folderId}`, {
+        method: 'DELETE',
+      });
+      expect(delFolderRes.status).toBe(200);
+
+      messages.length = 0;
+      ws.send(JSON.stringify({ type: 'workspace:set', payload: { path: extraDir } }));
+      const start = Date.now();
+      while (Date.now() - start < 2000 && !messages.some((m) => m.type === 'error')) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      expect(
+        messages.some((m) => m.type === 'error' && (m.payload as any)?.code === 'WORKSPACE_SET_ERROR'),
+      ).toBe(true);
+
+      const delSessionRes = await fetch(`http://127.0.0.1:${port}/api/db/sessions/${sessionId}`, {
+        method: 'DELETE',
+      });
+      expect(delSessionRes.status).toBe(200);
+    } finally {
+      ws.close();
+      await fs.rm(extraDir, { recursive: true, force: true }).catch(() => {});
+    }
+  });
 });

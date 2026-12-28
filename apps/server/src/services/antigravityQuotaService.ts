@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { AgyBinaryResolver } from '@harni/agent-core';
+import { AgyBinaryResolver, stripHarniInternalSecretsEnv } from '@harni/agent-core';
 import type { ModelQuotaItem, ModelQuotaPool, ModelQuotaResponse } from '@harni/types';
 
 const execFileAsync = promisify(execFile);
@@ -214,6 +214,7 @@ export class AntigravityQuotaService {
         const { stdout } = await execFileAsync(binary, ['-p', '/usage'], {
           timeout: 15_000,
           windowsHide: true,
+          env: stripHarniInternalSecretsEnv(process.env),
         });
 
         const pools = AntigravityQuotaService.parseAgyUsageOutput(stdout);

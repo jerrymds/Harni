@@ -2,6 +2,7 @@ import * as crypto from 'node:crypto';
 import * as http from 'node:http';
 import type { AppLocale } from '@harni/types';
 import { st } from '../i18n/index.js';
+import { isTrustedLoopbackHostHeader, timingSafeCompare } from '../utils/security.js';
 import type { DBService } from './dbService.js';
 import { escapeHtml } from './googleAuthPage.js';
 
@@ -24,11 +25,54 @@ type TokenResponse = {
   error_description?: string;
 };
 
-function decodeJwt(token?: string): Record<string, any> {
+interface OpenAIAuthClaims {
+  chatgpt_plan_type?: string;
+  chatgpt_account_id?: string;
+}
+
+interface OpenAIJwtClaims {
+  email?: string;
+  'https://api.openai.com/auth'?: OpenAIAuthClaims;
+}
+
+interface StoredOpenAIOAuthPayload {
+  accessToken?: string;
+  refreshToken?: string;
+  idToken?: string;
+  expiresAt?: number;
+  email?: string;
+  plan?: string;
+  accountId?: string;
+  authenticatedAt?: number;
+  [key: string]: unknown;
+}
+
+interface OpenAICodexModelEntry {
+  slug?: string;
+  visibility?: string;
+  priority?: number;
+  display_name?: string;
+  description?: string;
+}
+
+export interface OpenAILoginCompletionEvent {
+  success: boolean;
+  email?: string;
+  plan?: string;
+  authenticatedAt?: number;
+  error?: string;
+}
+
+function decodeJwt(token?: string): OpenAIJwtClaims {
   if (!token) return {};
   try {
     const part = token.split('.')[1];
-    return part ? JSON.parse(Buffer.from(part, 'base64url').toString('utf8')) : {};
+    if (!part) return {};
+    const parsed: unknown = JSON.parse(Buffer.from(part, 'base64url').toString('utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {};
+    }
+    return parsed as OpenAIJwtClaims;
   } catch {
     return {};
   }
@@ -59,6 +103,7 @@ export class OpenAIAuthPage {
       const server = this.callbackServer;
       this.callbackServer = null;
       try {
+        server.closeAllConnections?.();
         server.close();
       } catch {
         // Ignore close errors
@@ -94,7 +139,11 @@ export class OpenAIAuthPage {
     return `${OPENAI_OAUTH_ISSUER}/oauth/authorize?${params.toString()}`;
   }
 
-  public static async beginLogin(db: DBService, locale: AppLocale = 'en'): Promise<string> {
+  public static async beginLogin(
+    db: DBService,
+    locale: AppLocale = 'en',
+    options?: { onComplete?: (result: OpenAILoginCompletionEvent) => void },
+  ): Promise<string> {
     if (this.callbackServerTimer) {
       clearTimeout(this.callbackServerTimer);
       this.callbackServerTimer = null;
@@ -102,6 +151,7 @@ export class OpenAIAuthPage {
     if (this.callbackServer) {
       const prevServer = this.callbackServer;
       this.callbackServer = null;
+      prevServer.closeAllConnections?.();
       await new Promise<void>((resolve) => prevServer.close(() => resolve()));
     }
     const { verifier, challenge } = this.generatePkce();
@@ -109,45 +159,93 @@ export class OpenAIAuthPage {
     const callbackUrl = new URL(OPENAI_OAUTH_REDIRECT_URI);
     const port = Number(callbackUrl.port || 1455);
 
-    const server = http.createServer(async (req, res) => {
-      const url = new URL(req.url || '/', OPENAI_OAUTH_REDIRECT_URI);
-      if (url.pathname !== callbackUrl.pathname) {
-        res.writeHead(404).end('Not found');
-        return;
-      }
-      try {
-        if (url.searchParams.get('state') !== state) {
-          throw new Error(st(locale, 'oauth.openai.stateMismatch'));
+    const server = http.createServer((req, res) => {
+      void (async () => {
+        let shouldClose = false;
+        try {
+          if (!isTrustedLoopbackHostHeader(req.headers.host)) {
+            res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+            res.end('Forbidden');
+            return;
+          }
+          const url = new URL(req.url || '/', OPENAI_OAUTH_REDIRECT_URI);
+          if (url.pathname !== callbackUrl.pathname) {
+            res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+            res.end('Not found');
+            return;
+          }
+          const returnedState = url.searchParams.get('state') ?? '';
+          if (!timingSafeCompare(returnedState, state)) {
+            res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
+            res.end(html(st(locale, 'oauth.openai.stateMismatch'), false, locale));
+            return;
+          }
+
+          shouldClose = true;
+          const code = url.searchParams.get('code');
+          if (!code) {
+            throw new Error(
+              url.searchParams.get('error_description') || st(locale, 'oauth.openai.missingAuthCode'),
+            );
+          }
+          const tokens = await this.exchangeCode(code, verifier, locale);
+          const stored = this.storeTokens(db, tokens);
+          options?.onComplete?.({
+            success: true,
+            email: stored.email,
+            plan: stored.plan,
+            authenticatedAt: stored.authenticatedAt,
+          });
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+          res.end(html(st(locale, 'oauth.openai.connectedMessage'), true, locale));
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : String(err);
+          if (shouldClose) {
+            options?.onComplete?.({ success: false, error: errMsg });
+          }
+          if (!res.headersSent && !res.writableEnded) {
+            res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
+            res.end(html(errMsg, false, locale));
+          }
+        } finally {
+          if (shouldClose) {
+            if (this.callbackServerTimer) {
+              clearTimeout(this.callbackServerTimer);
+              this.callbackServerTimer = null;
+            }
+            if (this.callbackServer === server) {
+              this.callbackServer = null;
+            }
+            const closeTimer = setTimeout(() => {
+              server.closeAllConnections?.();
+              server.close();
+            }, 250);
+            closeTimer.unref?.();
+          }
         }
-        const code = url.searchParams.get('code');
-        if (!code) {
-          throw new Error(
-            url.searchParams.get('error_description') || st(locale, 'oauth.openai.missingAuthCode'),
-          );
-        }
-        const tokens = await this.exchangeCode(code, verifier, locale);
-        this.storeTokens(db, tokens);
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-        res.end(html(st(locale, 'oauth.openai.connectedMessage'), true, locale));
-      } catch (err) {
-        res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
-        res.end(html(err instanceof Error ? err.message : String(err), false, locale));
-      } finally {
-        if (this.callbackServerTimer) {
-          clearTimeout(this.callbackServerTimer);
-          this.callbackServerTimer = null;
-        }
-        const closeTimer = setTimeout(() => server.close(), 250);
-        closeTimer.unref?.();
-        if (this.callbackServer === server) {
-          this.callbackServer = null;
-        }
-      }
+      })();
     });
 
     await new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(port, '127.0.0.1', () => resolve());
+      const onStartupError = (err: Error) => {
+        server.off('listening', onListening);
+        reject(err);
+      };
+      const onListening = () => {
+        server.off('error', onStartupError);
+        server.on('error', (err) => {
+          console.warn('[OpenAI OAuth] Callback server error:', err.message);
+        });
+        server.on('clientError', (_err, socket) => {
+          if (!socket.destroyed) {
+            socket.destroy();
+          }
+        });
+        resolve();
+      };
+      server.once('error', onStartupError);
+      server.once('listening', onListening);
+      server.listen(port, '127.0.0.1');
     });
     this.callbackServer = server;
     this.callbackServerTimer = setTimeout(() => {
@@ -185,10 +283,14 @@ export class OpenAIAuthPage {
     return raw;
   }
 
-  private static storeTokens(db: DBService, tokens: TokenResponse, existing: Record<string, any> = {}): void {
+  private static storeTokens(
+    db: DBService,
+    tokens: TokenResponse,
+    existing: StoredOpenAIOAuthPayload = {},
+  ): StoredOpenAIOAuthPayload {
     const claims = decodeJwt(tokens.id_token || existing.idToken);
     const authClaims = claims['https://api.openai.com/auth'] || {};
-    db.setApiKey('openai-oauth', JSON.stringify({
+    const record: StoredOpenAIOAuthPayload = {
       ...existing,
       accessToken: tokens.access_token,
       refreshToken: tokens.refresh_token || existing.refreshToken,
@@ -198,7 +300,9 @@ export class OpenAIAuthPage {
       plan: authClaims.chatgpt_plan_type || existing.plan,
       accountId: authClaims.chatgpt_account_id || existing.accountId,
       authenticatedAt: Date.now(),
-    }));
+    };
+    db.setApiKey('openai-oauth', JSON.stringify(record));
+    return record;
   }
 
   public static async ensureSession(
@@ -258,25 +362,31 @@ export class OpenAIAuthPage {
       headers,
       signal: AbortSignal.timeout(20_000),
     });
-    const raw = await res.json().catch(() => ({})) as { models?: Array<Record<string, any>>; detail?: string };
+    const raw = (await res.json().catch(() => ({}))) as {
+      models?: OpenAICodexModelEntry[];
+      detail?: string;
+    };
     if (!res.ok) {
       throw new Error(
         raw.detail || st(locale, 'oauth.openai.modelsFetchFailed', { status: res.status }),
       );
     }
     const models = (raw.models || [])
-      .filter((model) => model.visibility !== 'hide' && typeof model.slug === 'string')
+      .filter(
+        (model): model is OpenAICodexModelEntry & { slug: string } =>
+          model.visibility !== 'hide' && typeof model.slug === 'string',
+      )
       .sort((a, b) => (a.priority ?? 999) - (b.priority ?? 999))
       .map((model) => {
-        const slug = (model.slug as string).toLowerCase();
+        const slug = model.slug.toLowerCase();
         let contextWindow = 128000;
         if (slug.startsWith('o1') || slug.startsWith('o3') || slug.includes('o3-mini')) {
           contextWindow = 200000;
         }
         return {
-          id: model.slug as string,
-          name: (model.display_name || model.slug) as string,
-          description: model.description as string | undefined,
+          id: model.slug,
+          name: model.display_name || model.slug,
+          description: model.description,
           contextWindow,
           maxTokens: 8192,
         };

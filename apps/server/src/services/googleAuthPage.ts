@@ -40,11 +40,15 @@ export function isAllowedOAuthOpenerOrigin(origin: string): boolean {
 export function resolveOAuthOpenerOrigin(
   headerOrigin?: string | string[] | undefined,
   referer?: string | string[] | undefined,
+  hostHeader?: string | string[] | undefined,
 ): string {
   const candidates: string[] = [];
   if (typeof headerOrigin === 'string') candidates.push(headerOrigin);
   if (typeof referer === 'string') {
     try { const u = new URL(referer); if (u.origin) candidates.push(u.origin); } catch { /* ignore */ }
+  }
+  if (typeof hostHeader === 'string' && hostHeader.trim()) {
+    candidates.push(`http://${hostHeader.trim()}`);
   }
   for (const c of candidates) {
     if (isAllowedOAuthOpenerOrigin(c)) return c;

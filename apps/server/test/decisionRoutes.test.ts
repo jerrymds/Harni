@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { DatabaseSync } from 'node:sqlite';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -6,12 +7,14 @@ import type {
   DecisionModelPublicConfig,
   DecisionStatsSnapshot,
   DecisionTestResult,
+  UsageLayerSummary,
 } from '@harni/types';
 import {
   DEFAULT_DECISION_BASE_URL,
   DEFAULT_DECISION_MIN_CONFIDENCE,
   DEFAULT_DECISION_MODEL,
   DEFAULT_DECISION_TIMEOUT_MS,
+  createEmptyTaskUsageBreakdown,
 } from '@harni/types';
 import { createApp, type AppInstance } from '../src/server.js';
 import { DBService } from '../src/services/dbService.js';
@@ -21,8 +24,15 @@ describe('Decision Model REST Routes', () => {
   let dbPath: string;
   let app: AppInstance | undefined;
   let port: number;
+  let savedGeminiApiKey: string | undefined;
+  let savedOpenRouterApiKey: string | undefined;
 
   beforeAll(async () => {
+    savedGeminiApiKey = process.env.GEMINI_API_KEY;
+    savedOpenRouterApiKey = process.env.OPENROUTER_API_KEY;
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.OPENROUTER_API_KEY;
+
     tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'harni-server-decision-'));
     dbPath = path.join(tempDir, 'decision-test.db');
     app = createApp({
@@ -44,6 +54,16 @@ describe('Decision Model REST Routes', () => {
     }
     if (tempDir) {
       await fs.rm(tempDir, { recursive: true, force: true });
+    }
+    if (savedGeminiApiKey !== undefined) {
+      process.env.GEMINI_API_KEY = savedGeminiApiKey;
+    } else {
+      delete process.env.GEMINI_API_KEY;
+    }
+    if (savedOpenRouterApiKey !== undefined) {
+      process.env.OPENROUTER_API_KEY = savedOpenRouterApiKey;
+    } else {
+      delete process.env.OPENROUTER_API_KEY;
     }
   });
 
@@ -721,5 +741,183 @@ describe('Decision Model REST Routes', () => {
     expect(resetData.totals.totalCalls).toBe(0);
     expect(resetData.byFeature.connectionTest.totalCalls).toBe(0);
     expect(resetData.recentEvents).toEqual([]);
+  });
+
+  it('migrates legacy decision_stats/decision_events schema and serves GET /api/decision/usage + POST /api/decision/usage/reset', async () => {
+    // 1. Legacy schema migration check
+    const legacyDbPath = path.join(tempDir, 'legacy-decision.db');
+    const rawDb = new DatabaseSync(legacyDbPath);
+    rawDb.exec(`
+      CREATE TABLE decision_stats (
+        feature TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        model TEXT NOT NULL,
+        success_count INTEGER NOT NULL DEFAULT 0,
+        fallback_count INTEGER NOT NULL DEFAULT 0,
+        failure_count INTEGER NOT NULL DEFAULT 0,
+        total_latency_ms INTEGER NOT NULL DEFAULT 0,
+        last_success_at INTEGER,
+        last_fallback_at INTEGER,
+        last_failure_at INTEGER,
+        last_error_type TEXT,
+        last_error_message TEXT,
+        last_event_at INTEGER NOT NULL,
+        PRIMARY KEY (feature, provider, model)
+      );
+      CREATE TABLE decision_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        feature TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        model TEXT NOT NULL,
+        outcome TEXT NOT NULL,
+        latency_ms INTEGER NOT NULL,
+        confidence REAL,
+        error_type TEXT,
+        error_message TEXT,
+        detail TEXT,
+        timestamp INTEGER NOT NULL
+      );
+      INSERT INTO decision_stats VALUES ('subagentIntent','gemini','gemini-decision-2',3,0,0,120,1000,NULL,NULL,NULL,NULL,1000);
+      INSERT INTO decision_events (feature,provider,model,outcome,latency_ms,timestamp) VALUES ('subagentIntent','gemini','gemini-decision-2','success',40,1000);
+    `);
+    rawDb.close();
+
+    const migrated = new DBService({ dbPath: legacyDbPath });
+    try {
+      const stats = migrated.getDecisionStats();
+      expect(stats.totals.successCount).toBe(3);
+      expect(stats.totals.totalTokens).toBe(0);
+      expect(stats.totals.estimatedCostUsd).toBe(0);
+      migrated.recordDecisionCall({
+        feature: 'subagentIntent',
+        provider: 'gemini',
+        model: 'gemini-decision-2',
+        outcome: 'success',
+        latencyMs: 25,
+        sessionId: 'legacy_sess',
+        taskId: 'legacy_task',
+        inputTokens: 400,
+        outputTokens: 50,
+        totalTokens: 450,
+        estimatedCostUsd: 0.00006,
+        usageReported: true,
+        timestamp: 2000,
+      });
+      const after = migrated.getDecisionStats();
+      expect(after.totals.totalTokens).toBe(450);
+      expect(after.totals.usageReportedCalls).toBe(1);
+    } finally {
+      migrated.close();
+    }
+
+    // 2. Validate /api/decision/usage?limit= bounds
+    for (const bad of ['0', '101', 'abc', '-1']) {
+      const badRes = await fetch(
+        `http://127.0.0.1:${port}/api/decision/usage?limit=${encodeURIComponent(bad)}`,
+      );
+      expect(badRes.status).toBe(400);
+    }
+
+    // 3. Seed session + production/decision usage, verify title enrichment & aggregation
+    await fetch(`http://127.0.0.1:${port}/api/decision/usage/reset`, { method: 'POST' });
+    app!.dbService.saveSession(
+      {
+        id: 'usage_sess_1',
+        title: 'Build Usage Dashboard',
+        mode: 'code',
+        provider: 'anthropic',
+        model: 'claude-sonnet-4-5',
+        createdAt: 1000,
+        updatedAt: 2000,
+        messageCount: 2,
+        messages: [],
+      },
+      false,
+    );
+
+    const seeded = createEmptyTaskUsageBreakdown('usage_sess_1', {
+      taskId: 'task_u1',
+      provider: 'anthropic',
+      model: 'claude-sonnet-4-5',
+    });
+    seeded.production.main = {
+      inputTokens: 2000,
+      outputTokens: 500,
+      totalTokens: 2500,
+      estimatedCostUsd: 0.0135,
+      pricingSource: 'catalog',
+    };
+    seeded.production.subagents = {
+      inputTokens: 500,
+      outputTokens: 200,
+      totalTokens: 700,
+      estimatedCostUsd: 0.0045,
+      pricingSource: 'catalog',
+    };
+    seeded.production.inputTokens = 2500;
+    seeded.production.outputTokens = 700;
+    seeded.production.totalTokens = 3200;
+    seeded.production.estimatedCostUsd = 0.018;
+    seeded.production.turns = 2;
+    seeded.decision.provider = 'gemini';
+    seeded.decision.model = 'gemini-decision-2';
+    seeded.decision.totalCalls = 1;
+    seeded.decision.successCount = 1;
+    seeded.decision.inputTokens = 800;
+    seeded.decision.outputTokens = 50;
+    seeded.decision.totalTokens = 850;
+    seeded.decision.estimatedCostUsd = 0.0001;
+    seeded.decision.usageReportedCalls = 1;
+    seeded.decision.byFeature.subagentIntent = {
+      calls: 1,
+      inputTokens: 800,
+      outputTokens: 50,
+      totalTokens: 850,
+      estimatedCostUsd: 0.0001,
+    };
+    seeded.updatedAt = Date.now();
+    app!.dbService.upsertSessionUsage(seeded);
+
+    app!.engine.getDecisionService().recordCallEvent({
+      feature: 'subagentIntent',
+      provider: 'gemini',
+      model: 'gemini-decision-2',
+      outcome: 'success',
+      latencyMs: 30,
+      sessionId: 'usage_sess_1',
+      taskId: 'task_u1',
+      inputTokens: 800,
+      outputTokens: 50,
+      totalTokens: 850,
+      estimatedCostUsd: 0.0001,
+      usageReported: true,
+    });
+
+    const usageRes = await fetch(`http://127.0.0.1:${port}/api/decision/usage?limit=10`);
+    expect(usageRes.status).toBe(200);
+    const usage = (await usageRes.json()) as UsageLayerSummary;
+    expect(usage.production.totalTokens).toBe(3200);
+    expect(usage.production.mainTokens).toBe(2500);
+    expect(usage.production.subagentTokens).toBe(700);
+    expect(usage.decision.totalTokens).toBe(850);
+    expect(usage.combinedTokens).toBe(4050);
+    expect(usage.bySession[0]?.title).toBe('Build Usage Dashboard');
+
+    // Verify stats reset clears decision usage in session_usage while keeping production
+    await fetch(`http://127.0.0.1:${port}/api/decision/stats/reset`, { method: 'POST' });
+    const afterStatsReset = (await (
+      await fetch(`http://127.0.0.1:${port}/api/decision/usage`)
+    ).json()) as UsageLayerSummary;
+    expect(afterStatsReset.decision.totalTokens).toBe(0);
+    expect(afterStatsReset.production.totalTokens).toBe(3200);
+
+    // Verify full usage reset clears both layers
+    const resetAllRes = await fetch(`http://127.0.0.1:${port}/api/decision/usage/reset`, {
+      method: 'POST',
+    });
+    expect(resetAllRes.status).toBe(200);
+    const resetAll = (await resetAllRes.json()) as UsageLayerSummary;
+    expect(resetAll.combinedTokens).toBe(0);
+    expect(resetAll.bySession).toEqual([]);
   });
 });

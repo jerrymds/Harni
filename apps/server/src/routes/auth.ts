@@ -7,9 +7,14 @@ import {
   putOAuthState,
   putPkce,
   takeOAuthState,
+  takeOAuthStateRecord,
   takePkce,
 } from '../utils/security.js';
-import { GoogleAuthPage, escapeHtml } from '../services/googleAuthPage.js';
+import {
+  GoogleAuthPage,
+  escapeHtml,
+  resolveOAuthOpenerOrigin,
+} from '../services/googleAuthPage.js';
 import { AnthropicAuthPage } from '../services/anthropicAuthPage.js';
 import { OpenAIAuthPage } from '../services/openaiAuthPage.js';
 import { st } from '../i18n/index.js';
@@ -46,12 +51,23 @@ export function registerAuthRoutes(router: Router): void {
   // --- Google OAuth Config Endpoint ---
   router.post('/api/auth/google/config', async ({ req, res, ctx, locale }) => {
     try {
-      const body = await readJsonBody<{ clientId?: string; clientSecret?: string }>(req, ctx.readBodyOpts);
-      if (body.clientId) {
-        ctx.dbService.setSetting('google_client_id', body.clientId);
+      const body = await readJsonBody<{ clientId?: unknown; clientSecret?: unknown }>(req, ctx.readBodyOpts);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        sendJsonResponse(res, 400, { error: st(locale, 'http.bodyMustBeJsonObject') });
+        return;
       }
-      if (body.clientSecret) {
-        ctx.dbService.setApiKey('google_client_secret', body.clientSecret);
+      if (
+        (body.clientId !== undefined && typeof body.clientId !== 'string') ||
+        (body.clientSecret !== undefined && typeof body.clientSecret !== 'string')
+      ) {
+        sendJsonResponse(res, 400, { error: st(locale, 'auth.google.invalidConfigField') });
+        return;
+      }
+      if (typeof body.clientId === 'string' && body.clientId.trim()) {
+        ctx.dbService.setSetting('google_client_id', body.clientId.trim());
+      }
+      if (typeof body.clientSecret === 'string' && body.clientSecret.trim()) {
+        ctx.dbService.setApiKey('google_client_secret', body.clientSecret.trim());
       }
       sendJsonResponse(res, 200, { success: true });
     } catch (err: unknown) {
@@ -65,7 +81,12 @@ export function registerAuthRoutes(router: Router): void {
     const customClientSecret = ctx.dbService.getApiKey('google_client_secret') || undefined;
     const redirectUri = resolveSafeGoogleRedirectUri(req);
     const state = generateOAuthState();
-    putOAuthState(state);
+    const openerOrigin = resolveOAuthOpenerOrigin(
+      req.headers.origin,
+      req.headers.referer,
+      req.headers.host,
+    );
+    putOAuthState(state, openerOrigin);
     const googleAuthUrl = GoogleAuthPage.buildGoogleOAuthUrl({
       clientId: customClientId,
       clientSecret: customClientSecret,
@@ -108,7 +129,8 @@ export function registerAuthRoutes(router: Router): void {
         if (body.name) name = body.name.trim();
       }
 
-      if (!takeOAuthState(state)) {
+      const stateRecord = takeOAuthStateRecord(state);
+      if (!stateRecord.valid) {
         sendJsonResponse(
           res,
           400,
@@ -142,6 +164,7 @@ export function registerAuthRoutes(router: Router): void {
           const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
             method: 'POST',
             headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            signal: AbortSignal.timeout(20_000),
             body: new URLSearchParams({
               code,
               client_id: clientId,
@@ -180,6 +203,7 @@ export function registerAuthRoutes(router: Router): void {
           // Fetch Google user profile
           const userRes = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
             headers: { Authorization: `Bearer ${accessToken}` },
+            signal: AbortSignal.timeout(20_000),
           });
           if (userRes.ok) {
             const userData = (await userRes.json()) as {
@@ -233,8 +257,22 @@ export function registerAuthRoutes(router: Router): void {
 
       // Encrypt with AES-256-GCM and store in SQLite
       ctx.dbService.setApiKey('antigravity', JSON.stringify(authPayload));
+      ctx.wsHandler.broadcastEvent('oauth:updated', {
+        provider: 'google',
+        success: true,
+        email,
+        name,
+        picture,
+        authenticatedAt: authPayload.authenticatedAt,
+      });
 
-      const callbackHtml = GoogleAuthPage.renderCallbackPage(authPayload, { locale });
+      const targetOrigin =
+        stateRecord.openerOrigin ||
+        resolveOAuthOpenerOrigin(req.headers.origin, req.headers.referer, req.headers.host);
+      const callbackHtml = GoogleAuthPage.renderCallbackPage(authPayload, {
+        locale,
+        targetOrigin,
+      });
       sendJsonResponse(res, 200, callbackHtml, 'text/html; charset=utf-8');
     } catch (err: unknown) {
       const maybeStatus =
@@ -299,23 +337,38 @@ export function registerAuthRoutes(router: Router): void {
   router.post('/api/auth/google', async ({ req, res, ctx, locale }) => {
     try {
       const body = await readJsonBody<{
-        email?: string;
-        name?: string;
-        picture?: string;
-        code?: string;
-        state?: string;
+        email?: unknown;
+        name?: unknown;
+        picture?: unknown;
+        code?: unknown;
+        state?: unknown;
       }>(req, ctx.readBodyOpts);
 
-      if (!takeOAuthState(body?.state)) {
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        sendJsonResponse(res, 400, { error: st(locale, 'http.bodyMustBeJsonObject') });
+        return;
+      }
+
+      if (
+        (body.email !== undefined && typeof body.email !== 'string') ||
+        (body.name !== undefined && typeof body.name !== 'string') ||
+        (body.picture !== undefined && typeof body.picture !== 'string') ||
+        (body.state !== undefined && typeof body.state !== 'string')
+      ) {
+        sendJsonResponse(res, 400, { error: st(locale, 'checkpoint.invalidRequestField') });
+        return;
+      }
+
+      if (!takeOAuthState(body.state)) {
         sendJsonResponse(res, 400, { error: st(locale, 'auth.google.stateInvalid') });
         return;
       }
 
       const authPayload = {
 
-        email: body?.email || 'user@example.com',
-        name: body?.name || 'Google Antigravity User',
-        picture: body?.picture || 'https://lh3.googleusercontent.com/a/default-user',
+        email: body.email || 'user@example.com',
+        name: body.name || 'Google Antigravity User',
+        picture: body.picture || 'https://lh3.googleusercontent.com/a/default-user',
         authenticatedAt: Date.now(),
       };
 
@@ -365,12 +418,20 @@ export function registerAuthRoutes(router: Router): void {
 
   router.post('/api/auth/anthropic/exchange', async ({ req, res, ctx, locale }) => {
     try {
-      const body = await readJsonBody<{ code?: string; state?: string }>(req, ctx.readBodyOpts);
-      const rawCode = (body.code || '').trim();
-      if (!rawCode) {
+      const body = await readJsonBody<{ code?: unknown; state?: unknown }>(req, ctx.readBodyOpts);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        sendJsonResponse(res, 400, { error: st(locale, 'http.bodyMustBeJsonObject') });
+        return;
+      }
+      if (typeof body.code !== 'string' || !body.code.trim()) {
         sendJsonResponse(res, 400, { error: st(locale, 'auth.anthropic.missingCode') });
         return;
       }
+      if (body.state !== undefined && typeof body.state !== 'string') {
+        sendJsonResponse(res, 400, { error: st(locale, 'auth.anthropic.invalidState') });
+        return;
+      }
+      const rawCode = body.code.trim();
       const state = body.state || (rawCode.includes('#') ? rawCode.split('#')[1] : '') || '';
       const verifier = takePkce(state);
       if (!verifier) {
@@ -447,7 +508,20 @@ export function registerAuthRoutes(router: Router): void {
   // --- OpenAI ChatGPT Plus/Pro OAuth — Codex compatible loopback flow ---
   router.get('/api/auth/openai/login', async ({ res, ctx, locale }) => {
     try {
-      const authUrl = await OpenAIAuthPage.beginLogin(ctx.dbService, locale);
+      const authUrl = await OpenAIAuthPage.beginLogin(ctx.dbService, locale, {
+        onComplete: (result) => {
+          ctx.wsHandler.broadcastEvent('oauth:updated', {
+            provider: 'openai',
+            success: result.success,
+            ...(result.email ? { email: result.email } : {}),
+            ...(result.plan ? { plan: result.plan } : {}),
+            ...(result.authenticatedAt !== undefined
+              ? { authenticatedAt: result.authenticatedAt }
+              : {}),
+            ...(result.error ? { error: result.error } : {}),
+          });
+        },
+      });
       sendJsonResponse(res, 200, { url: authUrl });
     } catch (err) {
       sendJsonError(res, err, 500, undefined, locale);

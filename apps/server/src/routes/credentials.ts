@@ -16,14 +16,28 @@ export function registerCredentialsRoutes(router: Router): void {
 
   router.post('/api/credentials', async ({ req, res, ctx, locale }) => {
     try {
-      const body = await readJsonBody<{ provider?: string; apiKey?: string }>(req, ctx.readBodyOpts);
-      if (!body || !body.provider) {
+      const body = await readJsonBody<{ provider?: unknown; apiKey?: unknown }>(
+        req,
+        ctx.readBodyOpts,
+      );
+      if (
+        !body ||
+        typeof body !== 'object' ||
+        Array.isArray(body) ||
+        typeof body.provider !== 'string' ||
+        !body.provider.trim()
+      ) {
         sendJsonResponse(res, 400, { error: st(locale, 'credentials.providerRequired') });
         return;
       }
+      if (body.apiKey !== undefined && typeof body.apiKey !== 'string') {
+        sendJsonResponse(res, 400, { error: st(locale, 'credentials.apiKeyString') });
+        return;
+      }
 
-      ctx.dbService.setApiKey(body.provider, body.apiKey || '');
-      const normalizedProvider = body.provider.trim().toLowerCase();
+      const providerName = body.provider.trim();
+      ctx.dbService.setApiKey(providerName, body.apiKey ?? '');
+      const normalizedProvider = providerName.toLowerCase();
       if (normalizedProvider === 'gemini' || normalizedProvider === 'openrouter') {
         syncDecisionConfigFromDb(ctx.dbService, ctx.engine);
       }
