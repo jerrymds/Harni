@@ -1,6 +1,7 @@
 import type * as http from 'node:http';
 import { isLocalUrl } from '@harni/types';
 import {
+  McpAppError,
   resolveMcpServerTransport,
   resolveMcpServerUrl,
   type McpServerConfig,
@@ -75,11 +76,13 @@ export function registerMcpRoutes(router: Router): void {
 
       const servers = mcpManager.getStatus();
       const tools = mcpManager.getToolDefinitions();
+      const apps = mcpManager.listAppEntrypoints();
 
       sendJsonResponse(res, 200, {
         enabled: isEnabled,
         servers,
         tools,
+        apps,
       });
     } catch (err: unknown) {
       sendJsonError(res, err, 500, { enabled: false, servers: [], tools: [] }, locale);
@@ -118,9 +121,91 @@ export function registerMcpRoutes(router: Router): void {
         failed: result.failed,
         statuses: mcpManager.getStatus(),
         tools: mcpManager.getToolDefinitions(),
+        apps: mcpManager.listAppEntrypoints(),
       });
     } catch (err: unknown) {
       sendJsonError(res, err, 500, { success: false, connected: [], failed: [] }, locale);
+    }
+  });
+
+  // GET /api/mcp/apps - List all discovered MCP App entrypoints from connected servers
+  router.get('/api/mcp/apps', ({ res, ctx, locale }) => {
+    try {
+      const apps = ctx.engine.getMcpManager().listAppEntrypoints();
+      sendJsonResponse(res, 200, { apps });
+    } catch (err: unknown) {
+      sendJsonError(res, err, 500, { apps: [] }, locale);
+    }
+  });
+
+  // GET /api/mcp/apps/:serverName/resource?uri=ui://... - Read and CSP-wrap an MCP App resource
+  router.get('/api/mcp/apps/:serverName/resource', async ({ res, url, params, ctx, locale }) => {
+    const serverName = params.serverName || '';
+    const uri = url.searchParams.get('uri') || '';
+    if (!uri.startsWith('ui://')) {
+      sendJsonResponse(res, 400, {
+        error: st(locale, 'mcp.apps.invalidResourceUri'),
+        code: 'INVALID_RESOURCE_URI',
+      });
+      return;
+    }
+
+    try {
+      const payload = await ctx.engine.getMcpManager().readAppResource(serverName, uri);
+      sendJsonResponse(res, 200, payload);
+    } catch (err: unknown) {
+      if (err instanceof McpAppError) {
+        sendJsonResponse(res, err.statusCode, { error: err.message, code: err.code });
+        return;
+      }
+      sendJsonError(
+        res,
+        err,
+        500,
+        { error: st(locale, 'mcp.apps.resourceReadFailed', { serverName, uri }) },
+        locale,
+      );
+    }
+  });
+
+  // POST /api/mcp/apps/:serverName/tools/call - Proxy an app-visible tool call strictly to its owning server
+  router.post('/api/mcp/apps/:serverName/tools/call', async ({ req, res, params, ctx, locale }) => {
+    const serverName = params.serverName || '';
+    let body: { name?: unknown; arguments?: unknown } | undefined;
+    try {
+      body = await readJsonBody<{ name?: unknown; arguments?: unknown }>(req, ctx.readBodyOpts);
+    } catch (err: unknown) {
+      sendJsonError(res, err, 400, undefined, locale);
+      return;
+    }
+
+    const toolName = typeof body?.name === 'string' ? body.name.trim() : '';
+    const rawArgs = body?.arguments;
+    if (!toolName || (rawArgs !== undefined && !isPlainRecord(rawArgs))) {
+      sendJsonResponse(res, 400, {
+        error: st(locale, 'mcp.apps.invalidToolCallPayload'),
+        code: 'INVALID_TOOL_CALL_PAYLOAD',
+      });
+      return;
+    }
+
+    try {
+      const result = await ctx.engine
+        .getMcpManager()
+        .callAppTool(serverName, toolName, (rawArgs as Record<string, unknown>) ?? {});
+      sendJsonResponse(res, 200, { result });
+    } catch (err: unknown) {
+      if (err instanceof McpAppError) {
+        sendJsonResponse(res, err.statusCode, { error: err.message, code: err.code });
+        return;
+      }
+      sendJsonError(
+        res,
+        err,
+        500,
+        { error: st(locale, 'mcp.apps.toolCallFailed', { serverName, toolName }) },
+        locale,
+      );
     }
   });
 

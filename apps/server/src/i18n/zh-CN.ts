@@ -171,6 +171,12 @@ export const zhCN: ServerMessageCatalog = {
   'mcp.oauth.closeWindowHint': '此窗口将自动关闭，您也可以立即手动关闭。',
   'mcp.oauth.localOnlyBlocked':
     "纯本地隐私模式已拦截非本地 MCP 服务器 '{serverName}' 的 OAuth 授权请求。",
+  'mcp.apps.invalidResourceUri': "MCP App 资源 URI 必须以 'ui://' 开头",
+  'mcp.apps.invalidToolCallPayload':
+    '无效的 MCP App 工具调用内容：必须提供非空 name 与可选的对象类型 arguments',
+  'mcp.apps.serverNotRunning': "MCP 服务器 '{serverName}' 当前未运行",
+  'mcp.apps.resourceReadFailed': "无法从 '{serverName}' 读取 MCP App 资源 '{uri}'",
+  'mcp.apps.toolCallFailed': "无法在 '{serverName}' 执行 MCP App 工具 '{toolName}'",
 
   // WebSocket errors
   'ws.terminalUnauthorized': "无权限访问终端 '{terminalId}'",

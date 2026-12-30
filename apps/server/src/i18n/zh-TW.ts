@@ -171,6 +171,12 @@ export const zhTW: ServerMessageCatalog = {
   'mcp.oauth.closeWindowHint': '此視窗將自動關閉，您也可以立即手動關閉。',
   'mcp.oauth.localOnlyBlocked':
     "純本機隱私模式已攔截非本機 MCP 伺服器 '{serverName}' 的 OAuth 授權請求。",
+  'mcp.apps.invalidResourceUri': "MCP App 資源 URI 必須以 'ui://' 開頭",
+  'mcp.apps.invalidToolCallPayload':
+    '無效的 MCP App 工具呼叫內容：必須提供非空 name 與選填的物件型別 arguments',
+  'mcp.apps.serverNotRunning': "MCP 伺服器 '{serverName}' 目前未執行",
+  'mcp.apps.resourceReadFailed': "無法從 '{serverName}' 讀取 MCP App 資源 '{uri}'",
+  'mcp.apps.toolCallFailed': "無法在 '{serverName}' 執行 MCP App 工具 '{toolName}'",
 
   // WebSocket errors
   'ws.terminalUnauthorized': "無權限存取終端機 '{terminalId}'",

@@ -179,6 +179,12 @@ export const en = {
   'mcp.oauth.closeWindowHint': 'This window will close automatically, or you may close it now.',
   'mcp.oauth.localOnlyBlocked':
     "Local-Only Mode blocked OAuth authorization for non-local MCP server '{serverName}'.",
+  'mcp.apps.invalidResourceUri': "MCP App resource URI must start with 'ui://'",
+  'mcp.apps.invalidToolCallPayload':
+    'Invalid MCP App tool call payload: expected non-empty name and optional object arguments',
+  'mcp.apps.serverNotRunning': "MCP server '{serverName}' is not running",
+  'mcp.apps.resourceReadFailed': "Failed to read MCP App resource '{uri}' from '{serverName}'",
+  'mcp.apps.toolCallFailed': "Failed to invoke MCP App tool '{toolName}' on '{serverName}'",
 
   // WebSocket errors
   'ws.terminalUnauthorized': "Not authorized to access terminal '{terminalId}'",

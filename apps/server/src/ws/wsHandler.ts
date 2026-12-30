@@ -1349,6 +1349,7 @@ export class WebSocketHandler {
       'probe:result',
       'memory:learned',
       'hook:executed',
+      'mcp:apps:updated',
       'error',
     ];
 
