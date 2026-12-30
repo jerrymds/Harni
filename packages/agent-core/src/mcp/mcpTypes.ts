@@ -4,6 +4,8 @@
  * without depending on the official SDK.
  */
 
+import { MCP_APP_EXTENSION_ID, MCP_APP_MIME_TYPE } from '@harni/types';
+
 export type McpTransportType = 'stdio' | 'http';
 
 /** OAuth configuration for remote HTTP MCP servers. */
@@ -40,6 +42,9 @@ export interface IMcpClient {
   start(): Promise<void>;
   listTools(): Promise<McpToolInfo[]>;
   callTool(name: string, arguments_: Record<string, unknown>): Promise<McpToolResult>;
+  listResources?(): Promise<McpResourceInfo[]>;
+  readResource?(uri: string): Promise<McpReadResourceResult>;
+  getServerCapabilities?(): Record<string, unknown> | undefined;
   stop(): Promise<void>;
   getStderrTail(): string;
   getAuthChallenge?(): McpAuthChallenge | undefined;
@@ -96,13 +101,46 @@ export interface McpToolInfo {
     readOnlyHint?: boolean;
     destructiveHint?: boolean;
   };
+  _meta?: Record<string, unknown>;
 }
 
 /** Result of a `tools/call` request. */
 export interface McpToolResult {
-  content?: Array<{ type: string; text?: string; data?: string }>;
+  content?: Array<{
+    type: string;
+    text?: string;
+    data?: string;
+    mimeType?: string;
+    uri?: string;
+    [key: string]: unknown;
+  }>;
   isError?: boolean;
   structuredContent?: unknown;
+  _meta?: Record<string, unknown>;
+}
+
+/** Resource metadata returned by a server's `resources/list` method. */
+export interface McpResourceInfo {
+  uri: string;
+  name?: string;
+  description?: string;
+  mimeType?: string;
+  _meta?: Record<string, unknown>;
+}
+
+/** Single resource entry returned by a server's `resources/read` method. */
+export interface McpResourceContent {
+  uri: string;
+  mimeType?: string;
+  text?: string;
+  blob?: string;
+  _meta?: Record<string, unknown>;
+}
+
+/** Result of a `resources/read` request. */
+export interface McpReadResourceResult {
+  contents?: McpResourceContent[];
+  _meta?: Record<string, unknown>;
 }
 
 /** Connection/health status of one MCP server. */
@@ -111,10 +149,19 @@ export interface McpServerStatus {
   transport?: McpTransportType;
   status: 'connecting' | 'connected' | 'error' | 'disconnected' | 'auth_required';
   toolCount: number;
+  appCount?: number;
   error?: string;
   authStatus?: 'none' | 'authorized' | 'required' | 'expired';
   authChallenge?: McpAuthChallenge;
 }
+
+export const MCP_CLIENT_CAPABILITIES = {
+  extensions: {
+    [MCP_APP_EXTENSION_ID]: {
+      mimeTypes: [MCP_APP_MIME_TYPE],
+    },
+  },
+} as const;
 
 export const MCP_PROTOCOL_VERSION = '2024-11-05';
 export const MCP_STREAMABLE_HTTP_PROTOCOL_VERSION = '2025-03-26';

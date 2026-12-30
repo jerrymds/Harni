@@ -4,12 +4,15 @@ import * as path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import type {
   IMcpClient,
+  McpReadResourceResult,
+  McpResourceInfo,
   McpServerConfig,
   McpToolInfo,
   McpToolResult,
   McpTransportType,
 } from './mcpTypes.js';
 import {
+  MCP_CLIENT_CAPABILITIES,
   MCP_CLIENT_NAME,
   MCP_CLIENT_VERSION,
   MCP_PROTOCOL_VERSION,
@@ -209,6 +212,7 @@ export class McpClient implements IMcpClient {
   private stdoutDecoder = new StringDecoder('utf8');
   private stderrDecoder = new StringDecoder('utf8');
   private discardingOversizedLine = false;
+  private serverCapabilities: Record<string, unknown> | undefined;
 
   constructor(serverName: string, config: McpServerConfig) {
     this.serverName = serverName;
@@ -234,6 +238,7 @@ export class McpClient implements IMcpClient {
     this.stdoutDecoder = new StringDecoder('utf8');
     this.stderrDecoder = new StringDecoder('utf8');
     this.discardingOversizedLine = false;
+    this.serverCapabilities = undefined;
 
     const command = this.config.command;
     const rawArgs = this.config.args ?? [];
@@ -325,16 +330,24 @@ export class McpClient implements IMcpClient {
     });
 
     try {
-      await this.sendRequest('initialize', {
+      const initResult = (await this.sendRequest('initialize', {
         protocolVersion: MCP_PROTOCOL_VERSION,
-        capabilities: {},
+        capabilities: MCP_CLIENT_CAPABILITIES,
         clientInfo: { name: MCP_CLIENT_NAME, version: MCP_CLIENT_VERSION },
-      });
+      })) as { capabilities?: Record<string, unknown> } | undefined;
+      if (initResult && typeof initResult === 'object' && initResult.capabilities && typeof initResult.capabilities === 'object') {
+        this.serverCapabilities = initResult.capabilities;
+      }
       this.sendNotification('notifications/initialized');
     } catch (err) {
       await this.stop();
       throw err;
     }
+  }
+
+  /** Return server capabilities reported during `initialize`. */
+  public getServerCapabilities(): Record<string, unknown> | undefined {
+    return this.serverCapabilities;
   }
 
   /** Fetch the list of tools exposed by this server. */
@@ -343,6 +356,39 @@ export class McpClient implements IMcpClient {
       | { tools?: McpToolInfo[] }
       | undefined;
     return Array.isArray(result?.tools) ? result!.tools! : [];
+  }
+
+  /** Fetch the list of resources exposed by this server (following `nextCursor` up to 20 pages). */
+  public async listResources(): Promise<McpResourceInfo[]> {
+    const resources: McpResourceInfo[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < 20; page += 1) {
+      const params = cursor ? { cursor } : {};
+      const result = (await this.sendRequest('resources/list', params, DEFAULT_LIST_TIMEOUT_MS)) as
+        | { resources?: McpResourceInfo[]; nextCursor?: string }
+        | undefined;
+      if (Array.isArray(result?.resources)) {
+        resources.push(...result.resources);
+      }
+      if (!result?.nextCursor || typeof result.nextCursor !== 'string') {
+        break;
+      }
+      cursor = result.nextCursor;
+    }
+    return resources;
+  }
+
+  /** Read a single resource by URI from this server. */
+  public async readResource(uri: string): Promise<McpReadResourceResult> {
+    const result = (await this.sendRequest(
+      'resources/read',
+      { uri },
+      this.config.callTimeoutMs ?? DEFAULT_LIST_TIMEOUT_MS,
+    )) as McpReadResourceResult | undefined;
+    if (!result || typeof result !== 'object') {
+      return { contents: [] };
+    }
+    return result;
   }
 
   /** Invoke a tool on the remote server. */
@@ -557,6 +603,7 @@ export class McpClient implements IMcpClient {
   }
 
   public async stop(): Promise<void> {
+    this.serverCapabilities = undefined;
     this.rejectAllPending(new Error(`MCP server '${this.serverName}' stopped`));
     const child = this.child;
     if (!child) return;

@@ -1,4 +1,27 @@
-import type { ToolDefinition, ToolResult, JSONSchemaProperty } from '@harni/types';
+import {
+  MCP_APP_MAX_CONCURRENT_CALLS,
+  MCP_APP_MAX_RESOURCE_BYTES,
+  MCP_APP_MAX_RESULT_BYTES,
+  MCP_APP_RESOURCE_URI_PREFIX,
+  type JSONSchemaProperty,
+  type McpAppDescriptor,
+  type McpAppResourcePayload,
+  type McpAppToolCallResult,
+  type McpAppToolUiMeta,
+  type ToolDefinition,
+  type ToolResult,
+  type ToolResultMcpUi,
+} from '@harni/types';
+import {
+  buildMcpAppCspHeader,
+  injectCspIntoMcpAppHtml,
+  isMcpAppMimeType,
+  isToolVisibleToApp,
+  isToolVisibleToModel,
+  McpAppError,
+  parseMcpResourceUiMeta,
+  parseMcpToolUiMeta,
+} from './mcpAppMetadata.js';
 import { McpClient } from './mcpClient.js';
 import {
   McpAuthRequiredError,
@@ -25,8 +48,13 @@ interface McpToolEntry {
   definition: ToolDefinition;
   serverName: string;
   toolName: string;
+  title?: string;
+  description?: string;
   requiresApproval: boolean;
   allowedForReadOnly: boolean;
+  uiMeta: McpAppToolUiMeta;
+  visibleToModel: boolean;
+  visibleToApp: boolean;
 }
 
 export interface McpManagerConnectResult {
@@ -38,6 +66,7 @@ export interface McpManagerOptions {
   workspaceRoot?: string;
   oauthTokenProvider?: McpOAuthTokenProvider;
   localOnlyMode?: boolean;
+  onAppsChanged?: (apps: McpAppDescriptor[]) => void;
 }
 
 /**
@@ -48,9 +77,12 @@ export class McpServerManager {
   private workspaceRoot?: string;
   private oauthTokenProvider?: McpOAuthTokenProvider;
   private localOnlyMode = false;
+  private onAppsChanged?: (apps: McpAppDescriptor[]) => void;
   private configs = new Map<string, McpServerConfig>();
   private clients = new Map<string, IMcpClient>();
   private tools = new Map<string, McpToolEntry>();
+  private toolsByServerAndName = new Map<string, McpToolEntry>();
+  private inFlightAppCalls = new Map<string, number>();
   private serverErrors = new Map<string, string>();
   private authChallenges = new Map<string, McpAuthChallenge>();
   private disconnectedServers = new Set<string>();
@@ -59,6 +91,20 @@ export class McpServerManager {
     this.workspaceRoot = options.workspaceRoot;
     this.oauthTokenProvider = options.oauthTokenProvider;
     this.localOnlyMode = Boolean(options.localOnlyMode);
+    this.onAppsChanged = options.onAppsChanged;
+  }
+
+  private serverToolKey(serverName: string, toolName: string): string {
+    return `${serverName}\0${toolName}`;
+  }
+
+  private notifyAppsChanged(): void {
+    if (!this.onAppsChanged) return;
+    try {
+      this.onAppsChanged(this.listAppEntrypoints());
+    } catch (err) {
+      console.warn('[McpServerManager] onAppsChanged listener error:', err);
+    }
   }
 
   public isLocalOnlyMode(): boolean {
@@ -69,6 +115,7 @@ export class McpServerManager {
     this.localOnlyMode = Boolean(enabled);
     if (!this.localOnlyMode) return;
 
+    let disconnectedAny = false;
     for (const [name, config] of this.configs) {
       if (resolveMcpServerTransport(config) !== 'http') continue;
       const rawUrl = resolveMcpServerUrl(config) ?? '';
@@ -79,6 +126,7 @@ export class McpServerManager {
       if (client) {
         this.clients.delete(name);
         void client.stop().catch(() => {});
+        disconnectedAny = true;
       }
       this.authChallenges.delete(name);
       this.serverErrors.set(
@@ -89,6 +137,9 @@ export class McpServerManager {
           purpose: 'MCP HTTP connection',
         }).message,
       );
+    }
+    if (disconnectedAny) {
+      this.notifyAppsChanged();
     }
   }
 
@@ -158,6 +209,7 @@ export class McpServerManager {
 
     this.configs.clear();
     this.tools.clear();
+    this.toolsByServerAndName.clear();
     this.serverErrors.clear();
     this.authChallenges.clear();
     this.disconnectedServers.clear();
@@ -207,6 +259,7 @@ export class McpServerManager {
       }
     }
 
+    this.notifyAppsChanged();
     return { connected, failed };
   }
 
@@ -247,10 +300,12 @@ export class McpServerManager {
       for (const tool of mcpTools) {
         this.registerTool(client, tool, config);
       }
+      this.notifyAppsChanged();
       return { connected: true };
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
       this.serverErrors.set(serverName, errMsg);
+      this.notifyAppsChanged();
       if (err instanceof McpAuthRequiredError) {
         this.authChallenges.set(serverName, err.challenge);
         return { connected: false, error: errMsg, authRequired: true };
@@ -272,12 +327,18 @@ export class McpServerManager {
     this.serverErrors.delete(serverName);
     this.authChallenges.delete(serverName);
     this.disconnectedServers.add(serverName);
+    this.notifyAppsChanged();
   }
 
   private removeToolsForServer(serverName: string): void {
     for (const [key, entry] of this.tools) {
       if (entry.serverName === serverName) {
         this.tools.delete(key);
+      }
+    }
+    for (const [key, entry] of this.toolsByServerAndName) {
+      if (entry.serverName === serverName) {
+        this.toolsByServerAndName.delete(key);
       }
     }
   }
@@ -287,13 +348,24 @@ export class McpServerManager {
     tool: McpToolInfo,
     config: McpServerConfig,
   ): void {
-    if (!tool.name || !tool.description) {
+    if (!tool.name) {
       console.warn(
-        `[Mcp:${client.serverName}] Skipping tool without name/description: ${tool.name ?? '(unnamed)'}`,
+        `[Mcp:${client.serverName}] Skipping tool without name`,
       );
       return;
     }
 
+    const uiMeta = parseMcpToolUiMeta(tool);
+    const visibleToModel = isToolVisibleToModel(uiMeta);
+    const visibleToApp = isToolVisibleToApp(uiMeta);
+
+    if (!tool.description && visibleToModel) {
+      console.warn(
+        `[Mcp:${client.serverName}] Tool '${tool.name}' has no description; using fallback`,
+      );
+    }
+
+    const effectiveDescription = tool.description || tool.title || tool.name;
     const qualifiedName = this.buildQualifiedName(client.serverName, tool.name);
     const requiresApproval =
       config.requiresApproval !== undefined ? config.requiresApproval : true;
@@ -308,7 +380,7 @@ export class McpServerManager {
 
     const definition: ToolDefinition = {
       name: qualifiedName,
-      description: `[MCP:${client.serverName}] ${tool.description}`,
+      description: `[MCP:${client.serverName}] ${effectiveDescription}`,
       parameters: {
         type: 'object',
         properties:
@@ -318,46 +390,246 @@ export class McpServerManager {
       requiresApproval,
     };
 
-    this.tools.set(qualifiedName, {
+    const entry: McpToolEntry = {
       definition,
       serverName: client.serverName,
       toolName: tool.name,
+      title: tool.title,
+      description: tool.description,
       requiresApproval,
       allowedForReadOnly,
-    });
+      uiMeta,
+      visibleToModel,
+      visibleToApp,
+    };
+
+    this.tools.set(qualifiedName, entry);
+    this.toolsByServerAndName.set(this.serverToolKey(client.serverName, tool.name), entry);
   }
 
-  /** All MCP tool definitions available to the Agent. */
+  /** All model-visible MCP tool definitions available to the Agent. */
   public getToolDefinitions(): ToolDefinition[] {
-    return Array.from(this.tools.values()).map((entry) => entry.definition);
+    return Array.from(this.tools.values())
+      .filter((entry) => entry.visibleToModel !== false)
+      .map((entry) => entry.definition);
   }
 
-  /** Look up one MCP tool definition by its qualified name. */
+  /** Look up one model-visible MCP tool definition by its qualified name. */
   public getTool(name: string): ToolDefinition | undefined {
-    return this.tools.get(name)?.definition;
+    const entry = this.tools.get(name);
+    return entry && entry.visibleToModel !== false ? entry.definition : undefined;
   }
 
-  /** Approval requirement for a qualified tool (inherits from server config). */
+  /** Approval requirement for a qualified model-visible tool (inherits from server config). */
   public getToolRequiresApproval(name: string): boolean {
-    return this.tools.get(name)?.requiresApproval ?? false;
+    const entry = this.tools.get(name);
+    return entry && entry.visibleToModel !== false ? entry.requiresApproval : false;
   }
 
-  /** Whether an MCP tool is allowed for read-only subagents. */
+  /** Whether a model-visible MCP tool is allowed for read-only subagents. */
   public isToolAllowedForReadOnly(name: string): boolean {
-    return this.tools.get(name)?.allowedForReadOnly ?? false;
+    const entry = this.tools.get(name);
+    return entry && entry.visibleToModel !== false ? entry.allowedForReadOnly : false;
   }
 
-  /** Execute an MCP tool by its qualified name. */
+  /** List all discovered MCP App entrypoints on currently running servers. */
+  public listAppEntrypoints(): McpAppDescriptor[] {
+    const apps: McpAppDescriptor[] = [];
+    for (const entry of this.tools.values()) {
+      const resourceUri = entry.uiMeta.resourceUri;
+      if (!resourceUri) continue;
+      const client = this.clients.get(entry.serverName);
+      if (!client || !client.isRunning) continue;
+
+      const globalEp = entry.uiMeta.entrypoints.find((ep) => ep.type === 'global');
+      const auxPaneEp = entry.uiMeta.entrypoints.find((ep) => ep.type === 'aux_pane');
+      const title = entry.title || globalEp?.title || auxPaneEp?.title || entry.toolName;
+
+      apps.push({
+        id: `${entry.serverName}:${entry.toolName}`,
+        serverName: entry.serverName,
+        toolName: entry.toolName,
+        qualifiedToolName: entry.definition.name,
+        title,
+        ...(entry.description ? { description: entry.description } : {}),
+        resourceUri,
+        entrypoints: entry.uiMeta.entrypoints,
+        hasGlobalEntrypoint: Boolean(globalEp),
+        hasAuxPaneEntrypoint: Boolean(auxPaneEp),
+        ...(globalEp?.title ? { globalTitle: globalEp.title } : {}),
+        ...(auxPaneEp?.title ? { auxPaneTitle: auxPaneEp.title } : {}),
+      });
+    }
+    return apps;
+  }
+
+  /** Read and sanitize an MCP App HTML resource (`ui://...`) from a connected server. */
+  public async readAppResource(
+    serverName: string,
+    uri: string,
+  ): Promise<McpAppResourcePayload> {
+    if (!uri || !uri.startsWith(MCP_APP_RESOURCE_URI_PREFIX)) {
+      throw new McpAppError(
+        400,
+        'INVALID_RESOURCE_URI',
+        `MCP App resource URI must start with '${MCP_APP_RESOURCE_URI_PREFIX}'`,
+      );
+    }
+
+    const client = this.clients.get(serverName);
+    if (!client || !client.isRunning) {
+      throw new McpAppError(
+        503,
+        'SERVER_NOT_RUNNING',
+        `MCP server '${serverName}' is not running`,
+      );
+    }
+
+    if (typeof client.readResource !== 'function') {
+      throw new McpAppError(
+        501,
+        'RESOURCES_UNSUPPORTED',
+        `MCP server '${serverName}' client does not support resources/read`,
+      );
+    }
+
+    const readResult = await client.readResource(uri);
+    const contents = Array.isArray(readResult?.contents) ? readResult.contents : [];
+    const content = contents.find((item) => item.uri === uri) ?? contents[0];
+
+    if (!content) {
+      throw new McpAppError(
+        404,
+        'RESOURCE_NOT_FOUND',
+        `MCP App resource '${uri}' returned no contents on server '${serverName}'`,
+      );
+    }
+
+    if (!isMcpAppMimeType(content.mimeType)) {
+      throw new McpAppError(
+        422,
+        'INVALID_MIME_TYPE',
+        `MCP App resource '${uri}' has unsupported MIME type '${content.mimeType ?? 'none'}'`,
+      );
+    }
+
+    let rawHtml = '';
+    if (typeof content.text === 'string') {
+      rawHtml = content.text;
+    } else if (typeof content.blob === 'string') {
+      rawHtml = Buffer.from(content.blob, 'base64').toString('utf8');
+    }
+
+    if (!rawHtml.trim()) {
+      throw new McpAppError(
+        422,
+        'EMPTY_RESOURCE',
+        `MCP App resource '${uri}' is empty`,
+      );
+    }
+
+    const byteLength = Buffer.byteLength(rawHtml, 'utf8');
+    if (byteLength > MCP_APP_MAX_RESOURCE_BYTES) {
+      throw new McpAppError(
+        413,
+        'RESOURCE_TOO_LARGE',
+        `MCP App resource '${uri}' (${byteLength} bytes) exceeds ${MCP_APP_MAX_RESOURCE_BYTES} bytes limit`,
+      );
+    }
+
+    const uiMeta = parseMcpResourceUiMeta(content);
+    const cspHeader = buildMcpAppCspHeader(uiMeta.csp);
+    const html = injectCspIntoMcpAppHtml(rawHtml, cspHeader);
+
+    return {
+      serverName,
+      uri: content.uri || uri,
+      mimeType: content.mimeType!,
+      html,
+      cspHeader,
+      ...(uiMeta.csp ? { csp: uiMeta.csp } : {}),
+      ...(uiMeta.prefersBorder !== undefined ? { prefersBorder: uiMeta.prefersBorder } : {}),
+      scrollable: uiMeta.scrollable,
+    };
+  }
+
+  /** Execute an app-visible tool strictly scoped to the owning MCP server. */
+  public async callAppTool(
+    serverName: string,
+    toolName: string,
+    args: Record<string, unknown>,
+  ): Promise<McpAppToolCallResult> {
+    const client = this.clients.get(serverName);
+    if (!client || !client.isRunning) {
+      throw new McpAppError(
+        503,
+        'SERVER_NOT_RUNNING',
+        `MCP server '${serverName}' is not running`,
+      );
+    }
+
+    const entry = this.toolsByServerAndName.get(this.serverToolKey(serverName, toolName));
+    if (!entry) {
+      throw new McpAppError(
+        404,
+        'TOOL_NOT_FOUND',
+        `Tool '${toolName}' not found on MCP server '${serverName}'`,
+      );
+    }
+
+    if (!entry.visibleToApp) {
+      throw new McpAppError(
+        403,
+        'TOOL_NOT_VISIBLE_TO_APP',
+        `Tool '${toolName}' on MCP server '${serverName}' is not callable by MCP Apps`,
+      );
+    }
+
+    const currentInFlight = this.inFlightAppCalls.get(serverName) ?? 0;
+    if (currentInFlight >= MCP_APP_MAX_CONCURRENT_CALLS) {
+      throw new McpAppError(
+        429,
+        'TOO_MANY_CONCURRENT_CALLS',
+        `MCP server '${serverName}' exceeded maximum of ${MCP_APP_MAX_CONCURRENT_CALLS} concurrent app tool calls`,
+      );
+    }
+
+    this.inFlightAppCalls.set(serverName, currentInFlight + 1);
+    try {
+      const result = await client.callTool(entry.toolName, args ?? {});
+      return {
+        ...(result.content !== undefined ? { content: result.content } : {}),
+        ...(result.structuredContent !== undefined
+          ? { structuredContent: result.structuredContent }
+          : {}),
+        ...(result.isError !== undefined ? { isError: result.isError } : {}),
+        ...(result._meta !== undefined ? { _meta: result._meta } : {}),
+      };
+    } finally {
+      const nextCount = Math.max(0, (this.inFlightAppCalls.get(serverName) ?? 1) - 1);
+      if (nextCount === 0) {
+        this.inFlightAppCalls.delete(serverName);
+      } else {
+        this.inFlightAppCalls.set(serverName, nextCount);
+      }
+    }
+  }
+
+  /** Execute a model-visible MCP tool by its qualified name. */
   public async callTool(
     name: string,
     args: Record<string, unknown>,
   ): Promise<ToolResult> {
     const entry = this.tools.get(name);
-    if (!entry) {
+    if (!entry || entry.visibleToModel === false) {
+      const available = Array.from(this.tools.entries())
+        .filter(([, e]) => e.visibleToModel !== false)
+        .map(([k]) => k)
+        .join(', ');
       return {
         toolCallId: '',
         isError: true,
-        output: `Unknown MCP tool: '${name}'. Available: ${Array.from(this.tools.keys()).join(', ')}`,
+        output: `Unknown MCP tool: '${name}'. Available: ${available}`,
         summary: `Unknown MCP tool ${name}`,
       };
     }
@@ -373,13 +645,44 @@ export class McpServerManager {
     }
 
     try {
-      const result = await client.callTool(entry.toolName, args ?? {});
+      const safeArgs = args ?? {};
+      const result = await client.callTool(entry.toolName, safeArgs);
       const text = this.formatToolResult(result);
+      let mcpUi: ToolResultMcpUi | undefined;
+
+      if (entry.uiMeta.resourceUri) {
+        const rawToolResult: McpAppToolCallResult = {
+          ...(result.content !== undefined ? { content: result.content } : {}),
+          ...(result.structuredContent !== undefined
+            ? { structuredContent: result.structuredContent }
+            : {}),
+          ...(result.isError !== undefined ? { isError: result.isError } : {}),
+          ...(result._meta !== undefined ? { _meta: result._meta } : {}),
+        };
+        const serializedBytes = Buffer.byteLength(JSON.stringify(rawToolResult), 'utf8');
+        const resultTruncated = serializedBytes > MCP_APP_MAX_RESULT_BYTES;
+        mcpUi = {
+          serverName: entry.serverName,
+          toolName: entry.toolName,
+          qualifiedToolName: entry.definition.name,
+          resourceUri: entry.uiMeta.resourceUri,
+          title: entry.title || entry.toolName,
+          ...(entry.uiMeta.entrypoints.length > 0
+            ? { entrypoints: entry.uiMeta.entrypoints }
+            : {}),
+          toolInput: safeArgs,
+          ...(resultTruncated
+            ? { resultTruncated: true }
+            : { toolResult: rawToolResult }),
+        };
+      }
+
       return {
         toolCallId: '',
         isError: result.isError === true,
         output: text,
         summary: `MCP ${entry.serverName}.${entry.toolName}`,
+        ...(mcpUi ? { mcpUi } : {}),
       };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -442,11 +745,13 @@ export class McpServerManager {
 
       const client = this.clients.get(name);
       if (client && client.isRunning) {
+        const serverEntries = Array.from(this.tools.values()).filter((t) => t.serverName === name);
         statuses.push({
           name,
           transport,
           status: 'connected',
-          toolCount: Array.from(this.tools.values()).filter((t) => t.serverName === name).length,
+          toolCount: serverEntries.filter((t) => t.visibleToModel).length,
+          appCount: serverEntries.filter((t) => Boolean(t.uiMeta.resourceUri)).length,
           ...(authStatus ? { authStatus } : {}),
         });
       } else if (this.authChallenges.has(name)) {
@@ -487,8 +792,11 @@ export class McpServerManager {
     this.clients.clear();
     this.configs.clear();
     this.tools.clear();
+    this.toolsByServerAndName.clear();
+    this.inFlightAppCalls.clear();
     this.serverErrors.clear();
     this.authChallenges.clear();
     this.disconnectedServers.clear();
+    this.notifyAppsChanged();
   }
 }

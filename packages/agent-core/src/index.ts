@@ -33,6 +33,7 @@ export * from './subagents/subagentRegistry.js';
 export * from './subagents/harnirulesParser.js';
 export * from './subagents/subagentInstance.js';
 export * from './subagents/subagentManager.js';
+export * from './mcp/mcpAppMetadata.js';
 export * from './mcp/mcpClient.js';
 export * from './mcp/mcpServerManager.js';
 export * from './mcp/mcpTypes.js';

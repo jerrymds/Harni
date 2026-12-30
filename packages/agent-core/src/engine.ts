@@ -470,6 +470,9 @@ export class AgentCoreEngine extends EventEmitter {
       workspaceRoot: config.workspaceRoot,
       oauthTokenProvider: config.mcpOAuthTokenProvider,
       localOnlyMode: this.localOnlyMode,
+      onAppsChanged: (apps) => {
+        this.emitEvent('mcp:apps:updated', { apps });
+      },
     });
     this.schedulerService = new SchedulerService();
     this.swarmBoardService = new SwarmBoardService();

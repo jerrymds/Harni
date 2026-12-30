@@ -5,12 +5,15 @@ import type {
   IMcpClient,
   McpAuthChallenge,
   McpOAuthTokenProvider,
+  McpReadResourceResult,
+  McpResourceInfo,
   McpServerConfig,
   McpToolInfo,
   McpToolResult,
   McpTransportType,
 } from './mcpTypes.js';
 import {
+  MCP_CLIENT_CAPABILITIES,
   MCP_CLIENT_NAME,
   MCP_CLIENT_VERSION,
   MCP_STREAMABLE_HTTP_PROTOCOL_VERSION,
@@ -225,6 +228,7 @@ export class StreamableHttpMcpClient implements IMcpClient {
   private nextId = 0;
   private stderrTail = '';
   private lastAuthChallenge: McpAuthChallenge | undefined;
+  private serverCapabilities: Record<string, unknown> | undefined;
   private inFlightControllers = new Set<AbortController>();
 
   constructor(
@@ -278,6 +282,7 @@ export class StreamableHttpMcpClient implements IMcpClient {
     if (this.connected) return;
     this.stderrTail = '';
     this.lastAuthChallenge = undefined;
+    this.serverCapabilities = undefined;
     this.sessionId = undefined;
     this.negotiatedProtocolVersion = MCP_STREAMABLE_HTTP_PROTOCOL_VERSION;
 
@@ -293,6 +298,11 @@ export class StreamableHttpMcpClient implements IMcpClient {
     }
   }
 
+  /** Return server capabilities reported during `initialize`. */
+  public getServerCapabilities(): Record<string, unknown> | undefined {
+    return this.serverCapabilities;
+  }
+
   /** Fetch the list of tools exposed by this server. */
   public async listTools(): Promise<McpToolInfo[]> {
     if (!this.connected) {
@@ -302,6 +312,45 @@ export class StreamableHttpMcpClient implements IMcpClient {
       | { tools?: McpToolInfo[] }
       | undefined;
     return Array.isArray(result?.tools) ? result.tools : [];
+  }
+
+  /** Fetch the list of resources exposed by this server (following `nextCursor` up to 20 pages). */
+  public async listResources(): Promise<McpResourceInfo[]> {
+    if (!this.connected) {
+      throw new Error(`MCP server '${this.serverName}' is not running`);
+    }
+    const resources: McpResourceInfo[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < 20; page += 1) {
+      const params = cursor ? { cursor } : {};
+      const result = (await this.sendRequest('resources/list', params, DEFAULT_LIST_TIMEOUT_MS)) as
+        | { resources?: McpResourceInfo[]; nextCursor?: string }
+        | undefined;
+      if (Array.isArray(result?.resources)) {
+        resources.push(...result.resources);
+      }
+      if (!result?.nextCursor || typeof result.nextCursor !== 'string') {
+        break;
+      }
+      cursor = result.nextCursor;
+    }
+    return resources;
+  }
+
+  /** Read a single resource by URI from this server. */
+  public async readResource(uri: string): Promise<McpReadResourceResult> {
+    if (!this.connected) {
+      throw new Error(`MCP server '${this.serverName}' is not running`);
+    }
+    const result = (await this.sendRequest(
+      'resources/read',
+      { uri },
+      this.config.callTimeoutMs ?? DEFAULT_LIST_TIMEOUT_MS,
+    )) as McpReadResourceResult | undefined;
+    if (!result || typeof result !== 'object') {
+      return { contents: [] };
+    }
+    return result;
   }
 
   /** Invoke a tool on the remote server. */
@@ -326,6 +375,7 @@ export class StreamableHttpMcpClient implements IMcpClient {
   /** Abort in-flight requests and send best-effort DELETE to terminate any active session. */
   public async stop(): Promise<void> {
     this.connected = false;
+    this.serverCapabilities = undefined;
     for (const controller of this.inFlightControllers) {
       controller.abort(new Error(`MCP server '${this.serverName}' stopped`));
     }
@@ -370,7 +420,7 @@ export class StreamableHttpMcpClient implements IMcpClient {
       method: 'initialize',
       params: {
         protocolVersion: MCP_STREAMABLE_HTTP_PROTOCOL_VERSION,
-        capabilities: {},
+        capabilities: MCP_CLIENT_CAPABILITIES,
         clientInfo: { name: MCP_CLIENT_NAME, version: MCP_CLIENT_VERSION },
       },
     };
@@ -380,13 +430,17 @@ export class StreamableHttpMcpClient implements IMcpClient {
       isReinitializing: true,
     });
 
-    if (
-      initResult &&
-      typeof initResult === 'object' &&
-      'protocolVersion' in initResult &&
-      typeof (initResult as { protocolVersion?: unknown }).protocolVersion === 'string'
-    ) {
-      this.negotiatedProtocolVersion = (initResult as { protocolVersion: string }).protocolVersion;
+    if (initResult && typeof initResult === 'object') {
+      const initObj = initResult as {
+        protocolVersion?: unknown;
+        capabilities?: unknown;
+      };
+      if (typeof initObj.protocolVersion === 'string') {
+        this.negotiatedProtocolVersion = initObj.protocolVersion;
+      }
+      if (initObj.capabilities && typeof initObj.capabilities === 'object' && !Array.isArray(initObj.capabilities)) {
+        this.serverCapabilities = initObj.capabilities as Record<string, unknown>;
+      }
     }
 
     const notification: JsonRpcNotification = {
