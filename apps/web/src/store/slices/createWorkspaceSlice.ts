@@ -297,6 +297,11 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
   activeDiff: null,
   isDocumentViewerOpen: false,
   documentViewerWidth: 50,
+  drawerActiveTab: 'editor',
+  mcpApps: [],
+  isLoadingMcpApps: false,
+  activeGlobalMcpAppId: null,
+  activeAuxMcpApp: null,
   isDiffReviewOpen: false,
   diffReviewTargetPath: null,
   isCommandPaletteOpen: false,
@@ -320,6 +325,7 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
       get().fetchCredentials();
       get().fetchModels();
       get().fetchSkills();
+      get().fetchMcpApps();
       get().fetchCheckpoints();
       get().fetchBranches();
     }
@@ -671,6 +677,20 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
             );
             if (targetSessionId === currentSessionId) {
               set({ pendingApproval: null, pendingQuestion: null, sessions: updatedSessions });
+              const mcpUi = msg.payload.mcpUi;
+              if (mcpUi && mcpUi.entrypoints?.some((ep) => ep.type === 'aux_pane')) {
+                const auxEp = mcpUi.entrypoints.find((ep) => ep.type === 'aux_pane');
+                get().openAuxMcpApp({
+                  appId: `${mcpUi.serverName}:${mcpUi.toolName}`,
+                  serverName: mcpUi.serverName,
+                  toolName: mcpUi.toolName,
+                  resourceUri: mcpUi.resourceUri,
+                  title: auxEp?.title || mcpUi.title || mcpUi.toolName,
+                  toolInput: mcpUi.toolInput,
+                  initialToolResult: mcpUi.toolResult,
+                  autoInvokeEntrypoint: mcpUi.resultTruncated === true,
+                });
+              }
             } else {
               set({ sessions: updatedSessions });
             }
@@ -874,6 +894,7 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
               set({
                 sessionChangedFiles: nextChangedFiles,
                 activeDiff: msg.payload,
+                drawerActiveTab: 'editor',
                 isDocumentViewerOpen: true,
               });
             } else {
@@ -992,6 +1013,8 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
               });
               void get().fetchCredentials();
               void get().fetchModels('openai');
+            } else if (payload.provider === 'mcp') {
+              void get().fetchMcpApps();
             }
             if (typeof window !== 'undefined') {
               window.dispatchEvent(
@@ -1153,8 +1176,31 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
             break;
           }
 
+          case 'mcp:apps:updated': {
+            const nextApps = Array.isArray(msg.payload?.apps) ? msg.payload.apps : [];
+            const { activeWorkspaceView, activeGlobalMcpAppId } = get();
+            const stillHasGlobal =
+              activeGlobalMcpAppId !== null &&
+              nextApps.some((a) => a.hasGlobalEntrypoint && a.id === activeGlobalMcpAppId);
+            if (activeWorkspaceView === 'mcp-app' && !stillHasGlobal) {
+              set({
+                mcpApps: nextApps,
+                activeGlobalMcpAppId: null,
+                activeWorkspaceView: 'chat',
+              });
+            } else {
+              set({ mcpApps: nextApps });
+            }
+            break;
+          }
+
           case 'file:content':
-            set({ activeFile: msg.payload, activeDiff: null, isDocumentViewerOpen: true });
+            set({
+              activeFile: msg.payload,
+              activeDiff: null,
+              drawerActiveTab: 'editor',
+              isDocumentViewerOpen: true,
+            });
             break;
 
           case 'memory:learned': {
@@ -1558,6 +1604,54 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
 
   setDocumentViewerWidth: (width) => {
     set({ documentViewerWidth: width });
+  },
+
+  setDrawerActiveTab: (tab) => {
+    set({ drawerActiveTab: tab });
+  },
+
+  fetchMcpApps: async () => {
+    set({ isLoadingMcpApps: true });
+    try {
+      const res = await apiFetch('/api/mcp/apps');
+      if (res.ok) {
+        const data = (await res.json()) as { apps?: import('@harni/types').McpAppDescriptor[] };
+        if (Array.isArray(data.apps)) {
+          set({ mcpApps: data.apps });
+        }
+      }
+    } catch (err) {
+      console.warn('[createWorkspaceSlice] Failed to fetch MCP apps:', err);
+    } finally {
+      set({ isLoadingMcpApps: false });
+    }
+  },
+
+  openGlobalMcpApp: (appId) => {
+    set({
+      activeGlobalMcpAppId: appId,
+      activeWorkspaceView: 'mcp-app',
+    });
+  },
+
+  openAuxMcpApp: (app) => {
+    const prev = get().activeAuxMcpApp;
+    const nextSeq = prev && prev.appId === app.appId ? prev.updateSeq + 1 : 0;
+    set({
+      activeAuxMcpApp: {
+        ...app,
+        updateSeq: nextSeq,
+      },
+      drawerActiveTab: 'mcp-app',
+      isDocumentViewerOpen: true,
+    });
+  },
+
+  closeAuxMcpApp: () => {
+    set({
+      activeAuxMcpApp: null,
+      drawerActiveTab: 'editor',
+    });
   },
 
   setDiffReviewOpen: (open) => {

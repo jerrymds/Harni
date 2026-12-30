@@ -9,6 +9,7 @@ import {
   FlaskConical,
   FolderGit2,
   Globe,
+  KanbanSquare,
   LayoutDashboard,
   MessageSquare,
   Radio,
@@ -50,9 +51,12 @@ export const Header: React.FC = () => {
     providerBaseUrls,
     localOnlyMode,
     activeWorkspaceView,
+    mcpApps,
+    activeGlobalMcpAppId,
     sessions,
     subagents,
     setActiveWorkspaceView,
+    openGlobalMcpApp,
     setMode,
     setProvider,
     setModel,
@@ -80,9 +84,12 @@ export const Header: React.FC = () => {
       providerBaseUrls: s.providerBaseUrls,
       localOnlyMode: s.localOnlyMode,
       activeWorkspaceView: s.activeWorkspaceView,
+      mcpApps: s.mcpApps,
+      activeGlobalMcpAppId: s.activeGlobalMcpAppId,
       sessions: s.sessions,
       subagents: s.subagents,
       setActiveWorkspaceView: s.setActiveWorkspaceView,
+      openGlobalMcpApp: s.openGlobalMcpApp,
       setMode: s.setMode,
       setProvider: s.setProvider,
       setModel: s.setModel,
@@ -324,56 +331,82 @@ export const Header: React.FC = () => {
       <div className="flex items-center space-x-2.5">
         {getStatusBeacon()}
 
-        <div className="flex items-center space-x-1 rounded-xl border border-ag-border bg-ag-sidebar p-1 shadow-soft">
-          <button
-            type="button"
-            onClick={() => setActiveWorkspaceView('chat')}
-            className={`flex items-center space-x-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-all duration-150 cursor-pointer ${
-              activeWorkspaceView !== 'orchestrator'
-                ? 'bg-ag-panel text-ag-textPrimary shadow-soft font-semibold'
-                : 'text-ag-textMuted hover:text-ag-textPrimary'
-            }`}
-          >
-            <MessageSquare className="h-3.5 w-3.5 text-ag-primary" />
-            <span>{t('layout.header.viewChat')}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveWorkspaceView('orchestrator')}
-            data-testid="orchestrator-view-btn"
-            className={`flex items-center space-x-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition-all duration-150 cursor-pointer ${
-              activeWorkspaceView === 'orchestrator'
-                ? 'bg-ag-primary text-white shadow-soft font-semibold'
-                : 'text-ag-textMuted hover:bg-ag-panel hover:text-ag-textPrimary'
-            }`}
-            title={t('layout.header.viewOrchestratorTitle')}
-          >
-            <LayoutDashboard className="h-3.5 w-3.5" />
-            <span>{t('layout.header.viewOrchestrator')}</span>
-            {activeTaskCount > 0 && (
-              <span
-                className={`rounded-full px-1.5 py-0.2 text-[10px] font-mono font-bold ${
-                  activeWorkspaceView === 'orchestrator'
-                    ? 'bg-white/20 text-white'
-                    : 'bg-sky-500/20 text-sky-600 dark:text-sky-300'
-                }`}
+        {(() => {
+          const globalMcpApps = (mcpApps || []).filter((app) => app.hasGlobalEntrypoint);
+          const selectedViewValue =
+            activeWorkspaceView === 'mcp-app' && activeGlobalMcpAppId
+              ? `mcp-app:${activeGlobalMcpAppId}`
+              : activeWorkspaceView === 'orchestrator'
+                ? 'orchestrator'
+                : 'chat';
+          const handleViewChange = (value: string) => {
+            if (value === 'chat') {
+              setActiveWorkspaceView('chat');
+            } else if (value === 'orchestrator') {
+              setActiveWorkspaceView('orchestrator');
+            } else if (value.startsWith('mcp-app:')) {
+              openGlobalMcpApp(value.slice('mcp-app:'.length));
+            }
+          };
+
+          return (
+            <div
+              className="flex items-center space-x-1.5 rounded-xl border border-ag-border bg-ag-panel px-2.5 py-1 text-xs text-ag-textSecondary shadow-soft transition-all"
+              title={
+                selectedViewValue === 'orchestrator'
+                  ? t('layout.header.viewOrchestratorTitle')
+                  : t('layout.header.viewChat')
+              }
+            >
+              {selectedViewValue === 'orchestrator' ? (
+                <LayoutDashboard className="h-3.5 w-3.5 text-ag-primary shrink-0" />
+              ) : selectedViewValue.startsWith('mcp-app:') ? (
+                <KanbanSquare className="h-3.5 w-3.5 text-ag-primary shrink-0" />
+              ) : (
+                <MessageSquare className="h-3.5 w-3.5 text-ag-primary shrink-0" />
+              )}
+              <select
+                data-testid="workspace-view-select"
+                aria-label={t('layout.header.viewChat')}
+                value={selectedViewValue}
+                onChange={(e) => handleViewChange(e.target.value)}
+                className="bg-transparent font-medium text-xs text-ag-textPrimary outline-none cursor-pointer"
               >
-                {activeTaskCount}
-              </span>
-            )}
-            {pendingActionCount > 0 && (
-              <span
-                className={`rounded-full px-1.5 py-0.2 text-[10px] font-mono font-bold ${
-                  activeWorkspaceView === 'orchestrator'
-                    ? 'bg-amber-400 text-slate-900'
-                    : 'bg-amber-500/25 text-amber-700 dark:text-amber-300 animate-pulse'
-                }`}
-              >
-                {pendingActionCount}
-              </span>
-            )}
-          </button>
-        </div>
+                <option value="chat" className="bg-ag-panel text-ag-textPrimary">
+                  {t('layout.header.viewChat')}
+                </option>
+                <option value="orchestrator" className="bg-ag-panel text-ag-textPrimary">
+                  {t('layout.header.viewOrchestrator')}
+                </option>
+                {globalMcpApps.map((app) => (
+                  <option
+                    key={app.id}
+                    value={`mcp-app:${app.id}`}
+                    className="bg-ag-panel text-ag-textPrimary"
+                  >
+                    {app.globalTitle || app.title}
+                  </option>
+                ))}
+              </select>
+              {activeTaskCount > 0 && (
+                <span
+                  data-testid="orchestrator-active-count"
+                  className="rounded-full bg-sky-500/20 px-1.5 py-0.2 text-[10px] font-mono font-bold text-sky-600 dark:text-sky-300"
+                >
+                  {activeTaskCount}
+                </span>
+              )}
+              {pendingActionCount > 0 && (
+                <span
+                  data-testid="orchestrator-pending-count"
+                  className="rounded-full bg-amber-500/25 px-1.5 py-0.2 text-[10px] font-mono font-bold text-amber-700 dark:text-amber-300 animate-pulse"
+                >
+                  {pendingActionCount}
+                </span>
+              )}
+            </div>
+          );
+        })()}
       </div>
 
       {/* Controls: Mode Tabs, Provider, Dynamic Model Selector, Settings */}

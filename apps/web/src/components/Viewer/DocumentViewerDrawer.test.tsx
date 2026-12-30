@@ -42,6 +42,9 @@ describe('DocumentViewerDrawer Component', () => {
       activeFile: null,
       activeDiff: null,
       theme: 'dark',
+      mcpApps: [],
+      activeAuxMcpApp: null,
+      drawerActiveTab: 'editor',
     });
   });
 
@@ -310,5 +313,51 @@ describe('DocumentViewerDrawer Component', () => {
     render(<DocumentViewerDrawer />);
 
     expect(screen.getByTestId('monaco-editor')).toHaveAttribute('data-language', expectedLanguage);
+  });
+
+  it('shows aux-pane MCP App edge toggle button and supports multi-tab switching with Editor', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          serverName: 'agent-board',
+          uri: 'ui://board/index.html',
+          mimeType: 'text/html;profile=mcp-app',
+          html: '<html><head></head><body>Board</body></html>',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+
+    useAgentStore.setState({
+      isDocumentViewerOpen: false,
+      mcpApps: [
+        {
+          id: 'agent-board:open_task_board',
+          serverName: 'agent-board',
+          toolName: 'open_task_board',
+          qualifiedToolName: 'mcp__agent-board__open_task_board',
+          title: 'Task Board',
+          resourceUri: 'ui://board/index.html',
+          entrypoints: [{ type: 'aux_pane', title: 'Task Board' }],
+          hasGlobalEntrypoint: false,
+          hasAuxPaneEntrypoint: true,
+          auxPaneTitle: 'Task Board',
+        },
+      ],
+    });
+
+    render(<DocumentViewerDrawer />);
+    const auxBtn = screen.getByTestId('mcp-app-aux-toggle-btn-agent-board:open_task_board');
+    fireEvent.click(auxBtn);
+
+    expect(useAgentStore.getState().isDocumentViewerOpen).toBe(true);
+    expect(useAgentStore.getState().drawerActiveTab).toBe('mcp-app');
+    expect(await screen.findByTestId('mcp-app-iframe')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('drawer-tab-editor'));
+    expect(useAgentStore.getState().drawerActiveTab).toBe('editor');
+
+    fireEvent.click(screen.getByTestId('drawer-tab-mcp-app-agent-board:open_task_board'));
+    expect(useAgentStore.getState().drawerActiveTab).toBe('mcp-app');
   });
 });

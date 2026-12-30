@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { type McpPreset } from './mcpPresets.js';
 import { useI18n } from '../../../i18n/useI18n.js';
+import { useAgentStore } from '../../../store/useAgentStore.js';
 import { apiFetch, isTrustedOAuthOrigin } from '../../../store/utils.js';
 import { McpEditModal, type McpServerEntry } from './McpEditModal.js';
 import {
@@ -142,6 +143,7 @@ export const McpManager: React.FC<McpManagerProps> = ({
         if (Array.isArray(data.tools)) {
           setLiveTools(data.tools);
         }
+        void useAgentStore.getState().fetchMcpApps();
       }
     } catch (e) {
       console.error('Failed to restart MCP servers:', e);

@@ -25,6 +25,9 @@ describe('Header Component', () => {
       folders: [{ id: 'f1', name: 'Main Workspace', path: '/test/workspace', createdAt: 0 }],
       activeFolderId: 'f1',
       isSettingsOpen: false,
+      mcpApps: [],
+      activeGlobalMcpAppId: null,
+      activeWorkspaceView: 'chat',
     });
   });
 
@@ -160,16 +163,17 @@ describe('Header Component', () => {
     });
 
     render(<Header />);
-    const orchestratorBtn = screen.getByTestId('orchestrator-view-btn');
-    expect(orchestratorBtn).toHaveTextContent('調度中心');
+    const viewSelect = screen.getByTestId('workspace-view-select') as HTMLSelectElement;
+    expect(viewSelect.value).toBe('chat');
+    expect(screen.getByRole('option', { name: '調度中心' })).toBeInTheDocument();
     // 1 active session + 1 running subagent = 2 active, 1 pending approval
-    expect(orchestratorBtn).toHaveTextContent('2');
-    expect(orchestratorBtn).toHaveTextContent('1');
+    expect(screen.getByTestId('orchestrator-active-count')).toHaveTextContent('2');
+    expect(screen.getByTestId('orchestrator-pending-count')).toHaveTextContent('1');
 
-    fireEvent.click(orchestratorBtn);
+    fireEvent.change(viewSelect, { target: { value: 'orchestrator' } });
     expect(useAgentStore.getState().activeWorkspaceView).toBe('orchestrator');
 
-    fireEvent.click(screen.getByText('對話'));
+    fireEvent.change(viewSelect, { target: { value: 'chat' } });
     expect(useAgentStore.getState().activeWorkspaceView).toBe('chat');
   });
 
@@ -180,5 +184,33 @@ describe('Header Component', () => {
     expect(trigger).not.toHaveTextContent('⌘K');
     fireEvent.click(trigger);
     expect(useAgentStore.getState().isCommandPaletteOpen).toBe(true);
+  });
+
+  it('renders global MCP App option in view dropdown and switches activeWorkspaceView to mcp-app', () => {
+    useAgentStore.setState({
+      activeWorkspaceView: 'chat',
+      mcpApps: [
+        {
+          id: 'agent-board:open_task_board',
+          serverName: 'agent-board',
+          toolName: 'open_task_board',
+          qualifiedToolName: 'mcp__agent-board__open_task_board',
+          title: 'Task Board',
+          resourceUri: 'ui://board/index.html',
+          entrypoints: [{ type: 'global', title: 'Task Board' }],
+          hasGlobalEntrypoint: true,
+          hasAuxPaneEntrypoint: false,
+          globalTitle: 'Task Board',
+        },
+      ],
+    });
+
+    render(<Header />);
+    const viewSelect = screen.getByTestId('workspace-view-select') as HTMLSelectElement;
+    expect(viewSelect.value).toBe('chat');
+    expect(screen.getByRole('option', { name: 'Task Board' })).toBeInTheDocument();
+    fireEvent.change(viewSelect, { target: { value: 'mcp-app:agent-board:open_task_board' } });
+    expect(useAgentStore.getState().activeWorkspaceView).toBe('mcp-app');
+    expect(useAgentStore.getState().activeGlobalMcpAppId).toBe('agent-board:open_task_board');
   });
 });

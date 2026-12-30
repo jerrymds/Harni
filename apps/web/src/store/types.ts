@@ -14,6 +14,8 @@ import type {
   GitBranchInfo,
   GoogleAuthInfo,
   LLMProviderType,
+  McpAppDescriptor,
+  McpAppToolCallResult,
   MemoryCategory,
   MemoryEmbeddingProvider,
   MemoryEmbeddingPublicConfig,
@@ -66,6 +68,8 @@ export type {
   GitBranchInfo,
   GoogleAuthInfo,
   LLMProviderType,
+  McpAppDescriptor,
+  McpAppToolCallResult,
   MemoryCategory,
   MemoryEmbeddingProvider,
   MemoryEmbeddingPublicConfig,
@@ -125,7 +129,19 @@ export interface QueuedPromptItem {
   createdAt: number;
 }
 
-export type WorkspaceViewMode = 'chat' | 'orchestrator';
+export type WorkspaceViewMode = 'chat' | 'orchestrator' | 'mcp-app';
+
+export interface ActiveAuxMcpAppState {
+  appId: string;
+  serverName: string;
+  toolName: string;
+  resourceUri: string;
+  title?: string;
+  toolInput?: Record<string, unknown>;
+  initialToolResult?: McpAppToolCallResult;
+  autoInvokeEntrypoint?: boolean;
+  updateSeq: number;
+}
 
 export interface ChatSliceState {
   status: AgentStatus;
@@ -216,6 +232,11 @@ export interface WorkspaceSliceState {
   activeDiff: FileDiff | null;
   isDocumentViewerOpen: boolean;
   documentViewerWidth: number;
+  drawerActiveTab: 'editor' | 'mcp-app';
+  mcpApps: McpAppDescriptor[];
+  isLoadingMcpApps: boolean;
+  activeGlobalMcpAppId: string | null;
+  activeAuxMcpApp: ActiveAuxMcpAppState | null;
   isDiffReviewOpen: boolean;
   diffReviewTargetPath: string | null;
   isCommandPaletteOpen: boolean;
@@ -249,6 +270,11 @@ export interface WorkspaceSliceActions {
   setActiveDiff: (diff: FileDiff | null) => void;
   setDocumentViewerOpen: (open: boolean) => void;
   setDocumentViewerWidth: (width: number) => void;
+  setDrawerActiveTab: (tab: 'editor' | 'mcp-app') => void;
+  fetchMcpApps: () => Promise<void>;
+  openGlobalMcpApp: (appId: string) => void;
+  openAuxMcpApp: (app: Omit<ActiveAuxMcpAppState, 'updateSeq'>) => void;
+  closeAuxMcpApp: () => void;
   setDiffReviewOpen: (open: boolean) => void;
   setDiffReviewTargetPath: (path: string | null) => void;
   openDiffReviewForTarget: (worktreePath?: string | null) => void;

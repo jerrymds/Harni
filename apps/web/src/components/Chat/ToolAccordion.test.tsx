@@ -1,8 +1,9 @@
 import React from 'react';
-import { describe, it, expect } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { render, screen, fireEvent } from '@testing-library/react';
 import type { ChatMessage } from '@harni/types';
 import { ToolAccordion } from './ToolAccordion.js';
+import { useAgentStore } from '../../store/useAgentStore.js';
 
 describe('ToolAccordion Memory Tool Recognition', () => {
   it('renders Brain icon for MemorySearchTool summary without msg.name', () => {
@@ -103,5 +104,85 @@ describe('ToolAccordion Memory Tool Recognition', () => {
     const brain3 = c3.querySelector('svg.lucide-brain');
     expect(brain3).not.toBeNull();
     expect(brain3?.classList.contains('text-ag-primary')).toBe(true);
+  });
+});
+
+describe('ToolAccordion MCP App integration', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('renders Open in Side Pane button for aux_pane MCP App result', () => {
+    const openAuxSpy = vi.fn();
+    useAgentStore.setState({ openAuxMcpApp: openAuxSpy });
+
+    const msg: ChatMessage = {
+      id: 'tool_mcp_aux',
+      role: 'tool',
+      name: 'mcp__agent-board__open_task_board',
+      content: 'Opened board',
+      timestamp: Date.now(),
+      toolResult: {
+        output: 'Opened board',
+        summary: 'MCP agent-board.open_task_board',
+        mcpUi: {
+          serverName: 'agent-board',
+          toolName: 'open_task_board',
+          qualifiedToolName: 'mcp__agent-board__open_task_board',
+          resourceUri: 'ui://board/index.html',
+          title: 'Task Board',
+          entrypoints: [{ type: 'aux_pane', title: 'Task Board' }],
+          toolResult: { structuredContent: { board: 'default' } },
+        },
+      },
+    };
+
+    render(<ToolAccordion msg={msg} />);
+    const btn = screen.getByTestId('tool-accordion-open-aux-pane');
+    fireEvent.click(btn);
+    expect(openAuxSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        appId: 'agent-board:open_task_board',
+        serverName: 'agent-board',
+        toolName: 'open_task_board',
+      }),
+    );
+  });
+
+  it('renders inline McpAppHostFrame when mcpUi has no aux_pane entrypoint', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          serverName: 'charts',
+          uri: 'ui://charts/bar.html',
+          mimeType: 'text/html;profile=mcp-app',
+          html: '<html><head></head><body>Chart</body></html>',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+
+    const msg: ChatMessage = {
+      id: 'tool_mcp_inline',
+      role: 'tool',
+      name: 'mcp__charts__render_bar',
+      content: 'chart rendered',
+      timestamp: Date.now(),
+      toolResult: {
+        output: 'chart rendered',
+        summary: 'MCP charts.render_bar',
+        mcpUi: {
+          serverName: 'charts',
+          toolName: 'render_bar',
+          qualifiedToolName: 'mcp__charts__render_bar',
+          resourceUri: 'ui://charts/bar.html',
+          title: 'Bar Chart',
+          toolResult: { structuredContent: { values: [1, 2, 3] } },
+        },
+      },
+    };
+
+    render(<ToolAccordion msg={msg} />);
+    expect(await screen.findByTestId('mcp-app-iframe')).toBeInTheDocument();
   });
 });

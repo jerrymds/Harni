@@ -3,6 +3,7 @@ import { Header } from './components/Layout/Header.js';
 import { LeftSidebar } from './components/Sidebar/LeftSidebar.js';
 import { ChatPanel } from './components/Chat/ChatPanel.js';
 import { OrchestratorPanel } from './components/Orchestrator/OrchestratorPanel.js';
+import { McpAppGlobalView } from './components/McpApps/McpAppGlobalView.js';
 import { DocumentViewerDrawer } from './components/Viewer/DocumentViewerDrawer.js';
 import { DiffReviewPanel } from './components/Viewer/DiffReviewPanel.js';
 import { CommandPalette } from './components/Layout/CommandPalette.js';
@@ -45,8 +46,14 @@ export function App() {
         {/* Left: Project Explorer & Conversation History */}
         <LeftSidebar />
 
-        {/* Right: Main Agent Conversation Workspace or Orchestrator Mission Control */}
-        {activeWorkspaceView === 'orchestrator' ? <OrchestratorPanel /> : <ChatPanel />}
+        {/* Right: Main Agent Conversation Workspace, Orchestrator Mission Control, or Global MCP App */}
+        {activeWorkspaceView === 'orchestrator' ? (
+          <OrchestratorPanel />
+        ) : activeWorkspaceView === 'mcp-app' ? (
+          <McpAppGlobalView />
+        ) : (
+          <ChatPanel />
+        )}
 
         {/* Floating Right Document Viewer Drawer */}
         <DocumentViewerDrawer />

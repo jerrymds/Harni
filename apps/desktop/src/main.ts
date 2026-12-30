@@ -232,6 +232,14 @@ async function startBackend(): Promise<void> {
       ],
     },
     (details, callback) => {
+      const originHeader = details.requestHeaders?.Origin ?? details.requestHeaders?.origin;
+      const isSubframe = Boolean(details.frame && details.frame.parent !== null);
+      const isOpaqueOrigin =
+        typeof originHeader === 'string' && originHeader.trim().toLowerCase() === 'null';
+      if (isSubframe || isOpaqueOrigin) {
+        callback({ requestHeaders: details.requestHeaders });
+        return;
+      }
       callback({
         requestHeaders: {
           ...details.requestHeaders,
