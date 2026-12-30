@@ -1,3 +1,5 @@
+import type { ToolResultMcpUi } from './mcpApps.js';
+
 /**
  * Supported built-in tool names
  */
@@ -70,6 +72,7 @@ export interface ToolResult {
   isError?: boolean;
   output: string | Record<string, unknown> | unknown[];
   summary?: string;
+  mcpUi?: ToolResultMcpUi;
 }
 
 /**

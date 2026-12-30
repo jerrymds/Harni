@@ -14,6 +14,7 @@ import type {
 import type { CheckpointInfo, FileDiff, FileDiagnosticsResult, FileNode, WorkspaceInfo, WorktreeStatusInfo } from './files.js';
 import type { AppLocale } from './i18n.js';
 import type { MemoryItem, MemoryReflectionSummary } from './memory.js';
+import type { McpAppDescriptor } from './mcpApps.js';
 import type { ToolCallRequest, ToolResult } from './tools.js';
 
 /**
@@ -129,6 +130,9 @@ export interface ServerToClientEvents {
     plan?: string;
     authenticatedAt?: number;
     error?: string;
+  };
+  'mcp:apps:updated': {
+    apps: McpAppDescriptor[];
   };
   'error': { code: string; message: string; sessionId?: string; taskId?: string; details?: unknown };
 }

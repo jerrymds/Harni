@@ -1,3 +1,5 @@
+import type { ToolResultMcpUi } from './mcpApps.js';
+
 /**
  * Agent lifecycle and execution states
  */
@@ -226,6 +228,7 @@ export interface ChatMessage {
     isError?: boolean;
     output: unknown;
     summary?: string;
+    mcpUi?: ToolResultMcpUi;
   };
   rateLimitInfo?: RateLimitInfo;
   timestamp: number;
