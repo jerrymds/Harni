@@ -9,7 +9,7 @@
 繁體中文 | [English](README.en.md)
 
 > **純網頁零安裝的自主 Coding Agent 開發平台（Web-based Autonomous Coding Agent IDE）**  
-> 打開瀏覽器即可在完整雙欄 IDE（Monaco + Diff + Xterm.js）中指揮多代理人協作寫碼，結合 **Git Worktree / OS Sandbox（`bubblewrap` / `Seatbelt`）隔離與 Checkpoint 時間軸還原**、**User Lifecycle Hooks**、**SQLite 混合長期記憶與雙層 Token/Cost 追蹤**、**Headless CLI**，以及**既有訂閱 OAuth × 本機離線模型（Ollama / LM Studio / vLLM）通吃**的彈性模型架構。
+> 打開瀏覽器即可在完整雙欄 IDE（Monaco + Diff + Xterm.js）中指揮多代理人協作寫碼，結合 **Git Worktree / OS Sandbox（`bubblewrap` / `Seatbelt`）隔離與 Checkpoint 時間軸還原**、**背景自動化與自架 Daemon**、**User Lifecycle Hooks**、**SQLite 混合長期記憶與雙層 Token/Cost 追蹤**、**Headless CLI**，以及**既有訂閱 OAuth × 本機離線模型（Ollama / LM Studio / vLLM）通吃**的彈性模型架構。
 
 ![harni-mission-control](docs/assets/harni-mission-control.png)
 
@@ -68,6 +68,19 @@ Harni 將「安全敢用」拆解為三層防線：
 - **標準化核心工具集**：`read_file`、`write_file`、`edit_file`、`list_files`、`search_files`、`run_command`、`ask_question`、`invoke_subagent`、`swarm`、`swarm_wait`、`schedule`、`contrastive_probe`、`memory_search`、`memory_save`、`memory_forget`。
 
 </details>
+
+---
+
+## 背景自動化與自架 Daemon（Automations）
+
+Harni 內建完整的**背景自動化排程與事件觸發系統**，以及完全自架於本機／內網／私人伺服器的 **Headless Automation Daemon**（無需任何雲端託管服務，完整部署與系統服務範本請參閱 [docs/AUTOMATION_DAEMON.md](docs/AUTOMATION_DAEMON.md)）：
+
+- **強健排程引擎**：在 `SchedulerService` 上擴充 `timezone`（時區）、`jitterMs`（隨機抖動）、`missedTriggerPolicy`（錯過觸發補償策略）與 `overlapPolicy`（重疊執行策略）。
+- **事件驅動與條件閘門**：支援 `file_change`（防抖檔案監聽）、`git_push`（Git refs 輪詢或 hook 觸發）、`ci_failure`（CI 失敗串接）與 `webhook`（強制 `HMAC-SHA256` 簽章與 `timingSafeEqual` 驗證），內建去重（預設 5 分鐘）與冷卻（預設 1 分鐘）保護；條件規則僅交由決策層小模型判斷，確保主任務提示詞原樣執行（`verbatimPrompt: true`）。
+- **多端管理介面與通知**：
+  - **Web 管理面板（`AutomationsPanel`）**：涵蓋自動化建立視窗、範本庫（`AutomationTemplatesView`）、事件紀錄（`AutomationEventsView`）、通知中心（`AutomationNotificationsView`）、成本追蹤（`AutomationCostView`）、即時通知橫幅（`AutomationNotificationBanner`）與三語 i18n，並可透過 `Ctrl/Cmd + K` 指令面板快速開啟。
+  - **桌面原生通知與跨模組整合**：Electron 桌面版（`apps/desktop`）串接 `automation:notification` 事件發送原生 OS 系統通知；支援草稿建立（`AutomationDraftService`）、預算管控（`automationBudgetUtils`）與 AgentBoard 看板連動（`AutomationAgentBoardBridge`）。
+- **嚴格安全防護**：新建或匯入自動化**預設暫停（`enabled: false`）**；無人值守執行採窄權限授權（`permissionGrants`）並永久封鎖 `ask_question`；寫入模式預設於獨立 Git Worktree 隔離執行且強制 `skipCopyEnv: true`（不複製 `.env`），搭配 `SecretGuard` 嚴格模式防止 `.harniignore` 否定規則覆寫敏感檔案保護。
 
 ---
 
@@ -231,6 +244,8 @@ pnpm package:desktop:linux
 除了 Web IDE 與 Electron 桌面版外，Harni 也提供無頭命令列工具（`pnpm cli` / `harni`），便於 CI/CD 自動化、腳本整合與遠端伺服器環境使用：
 
 - **`harni exec`**（或直接以 `-p` / stdin 管線傳入提示詞）：執行無頭自主開發任務，支援 `text` / `json` / `jsonl` 輸出格式、`--yes` 自動核准、`--auto-test`、`--local-only`、OS Sandbox 與 User Hooks。
+- **`harni daemon`**（`start` / `stop` / `status` / `logs`）：啟動或管理自架常駐的 **Automation Daemon**（支援前景／背景模式、`--port` Inbound Webhook、`--no-http`、`--no-watch-files`、`--poll-git-ms` 與 `--local-only`；詳見 [docs/AUTOMATION_DAEMON.md](docs/AUTOMATION_DAEMON.md)）。
+- **`harni trigger`**：手動或透過 Git hook / CI 腳本主動觸發事件自動化（支援 `git_push`、`ci_failure`、`webhook`、`file_change` 等種類與 `--format json`）。
 - **`harni verify`**：獨立執行統一四階段驗證管線（`typecheck`、`lint`、`build`、`test`）。
 - **`harni sandbox status`**：檢測當前平台 OS Sandbox（`bubblewrap` / `Seatbelt`）可用性與有效設定。
 - **`harni hooks status`**：檢視全域、DB 與工作區偵測到的 Hooks 規則與設定狀態。
@@ -238,6 +253,17 @@ pnpm package:desktop:linux
 ```bash
 # 以 JSONL 串流模式執行無頭任務並自動驗證
 pnpm cli exec "修復 utils.ts 的型別錯誤並補齊測試" --format jsonl --yes --auto-test
+
+# 在背景啟動自架 Automation Daemon（含本機 Webhook 埠）
+pnpm cli daemon start --cwd /path/to/repo --port 4899 --host 127.0.0.1
+
+# 查詢 Daemon 狀態與最近日誌、停止 Daemon
+pnpm cli daemon status
+pnpm cli daemon logs --lines 100
+pnpm cli daemon stop
+
+# 由 Git hook 或 CI 腳本觸發自動化事件
+pnpm cli trigger --kind git_push --cwd /path/to/repo --branch main --commit HEAD --format json
 
 # 啟用 OS Sandbox 並僅允許存取指定網域
 pnpm cli exec "安裝測試套件並執行驗證" --yes --sandbox --sandbox-network allowlist --sandbox-allow-domain registry.npmjs.org
@@ -265,9 +291,9 @@ pnpm cli verify --stages typecheck,lint,test
 - **OS Sandbox、Electron 臨時權杖與子行程環境隔離**：Electron 啟動時自動產生 32-byte 臨時 `desktopAuthToken` 並透過 `session.webRequest` 注入本地 API/WS 請求（同時攔截 `will-attach-webview`）；衍生之終端、MCP、Hook 與 Sandbox 子行程統一透過 `stripSensitiveChildEnv` 移除敏感主機金鑰。
 - **DoS / OOM 串流防護**：HTTP 請求即時計數串流大小，超過 10MB 硬上限立即熔斷並回傳 `413 Payload Too Large`。
 - **路徑與工作區邊界防護**：透過 `pathSecurity.ts` 防範懸空符號連結（Dangling Symlink）與目錄穿越、`workspaceSecurity.ts` 驗證工作區白名單、前端 `safeUrlTransform` / `redactUrlToken` 遮罩敏感權杖，以及 Electron `openExternal` 安全協定白名單。
-- **秘密檔案防護與輸出憑證脫敏（`SecretGuard`）**：內建 `SecretGuard` 預設阻擋 `read_file` / `write_file` / `edit_file` 存取 `.env`、`.env.*`（`.env.example` / `.env.sample` / `.env.template` / `.env.dist` 範本除外）、金鑰與憑證檔（`*.pem`、`*.key`、`id_rsa`、`secrets.json`、`credentials.json`、`service-account*.json`、`.npmrc` 等），並於 `list_files` 與 `search_files` 統一套用 `.harniignore`（支援 `!pattern` 否定放行）與 `.gitignore` 過濾；同時透過 `redactSecrets()` 於 `run_command` 與 `ToolGuardPlugin` 自動遮罩工具輸出中的高風險憑證（API Key、Token、Bearer、PEM 私鑰區塊、含密碼 DB 連線字串與敏感環境變數）。
+- **秘密檔案防護與輸出憑證脫敏（`SecretGuard`）**：內建 `SecretGuard` 預設阻擋 `read_file` / `write_file` / `edit_file` 存取 `.env`、`.env.*`（`.env.example` / `.env.sample` / `.env.template` / `.env.dist` 範本除外）、金鑰與憑證檔（`*.pem`、`*.key`、`id_rsa`、`secrets.json`、`credentials.json`、`service-account*.json`、`.npmrc` 等），並於 `list_files` 與 `search_files` 統一套用 `.harniignore`（支援 `!pattern` 否定放行）與 `.gitignore` 過濾；自動化嚴格模式可透過 `allowIgnoreNegationOverride: false` 防止 `.harniignore` 否定規則覆寫敏感檔案保護；同時透過 `redactSecrets()` 於 `run_command` 與 `ToolGuardPlugin` 自動遮罩工具輸出中的高風險憑證（API Key、Token、Bearer、PEM 私鑰區塊、含密碼 DB 連線字串與敏感環境變數）。
 - **逐任務／逐代理人檔案範圍護欄（`FileScopeGuard`）**：支援 `writablePaths` / `readonlyPaths` 雙層範圍限制（`ToolGuardPlugin` 事前攔截 + System Prompt 注入 + 結束／合併前自動偵測並還原包括 `run_command` 在內的越界變更，並保留啟動前既有之 baseline dirty 檔案）。
-- **Worktree 邊界說明（誠實揭露）**：建立隔離 Git Worktree 時會複製已忽略的 `.env` 以便專案測試直接運行，但 LLM 工具（`read_file` / `write_file` / `edit_file` / `list_files` / `search_files`）無法讀取、修改或列舉該檔案，且工具輸出均經 `redactSecrets()` 脫敏防護。
+- **Worktree 邊界說明（誠實揭露）**：一般互動式隔離 Git Worktree 建立時會複製已忽略的 `.env` 以便專案測試直接運行，但 LLM 工具（`read_file` / `write_file` / `edit_file` / `list_files` / `search_files`）無法讀取、修改或列舉該檔案，且工具輸出均經 `redactSecrets()` 脫敏防護；**背景自動化 Worktree 則強制啟用 `skipCopyEnv: true`，完全不複製 `.env`**。
 
 ---
 
@@ -278,13 +304,13 @@ pnpm cli verify --stages typecheck,lint,test
 ```
 harni/
 ├── packages/
-│   ├── types/               # 前後端共用 TypeScript 型別合約（WebSocket/Swarm/Memory/Verification/FileScope/Worktree/Quota/Sandbox/Hooks/Pricing/Usage/i18n）與零依賴 localOnly / ipUtils 守衛
-│   ├── agent-core/          # 獨立 Coding Agent 核心引擎 (狀態機, Subagents, Swarm 2.0, Memory, Scheduler, 8 大 Plugins, Harness, ACP Bridge, VerificationRunner, OS Sandbox, User Hooks, Dual-Layer Usage, SecretGuard, FileScopeGuard, LocalOnlyGuard, Git/PR, MCP)
-│   └── cli/                 # Headless CLI 工具 (@harni/cli：exec, verify, sandbox status, hooks status)
+│   ├── types/               # 前後端共用 TypeScript 型別合約（WebSocket/Automation/Swarm/Memory/Verification/FileScope/Worktree/Quota/Sandbox/Hooks/Pricing/Usage/i18n）與零依賴 localOnly / ipUtils 守衛
+│   ├── agent-core/          # 獨立 Coding Agent 核心引擎 (狀態機, Automation Daemon, Subagents, Swarm 2.0, Memory, Scheduler, 8 大 Plugins, Harness, ACP Bridge, VerificationRunner, OS Sandbox, User Hooks, Dual-Layer Usage, SecretGuard, FileScopeGuard, LocalOnlyGuard, Git/PR, MCP)
+│   └── cli/                 # Headless CLI 工具 (@harni/cli：exec, daemon, trigger, verify, sandbox status, hooks status)
 └── apps/
-    ├── server/              # Node.js HTTP (DoS/SSRF/CSRF/DNS Rebinding 防護) + WebSocket + PTY 終端 + SQLite 加密保險箱/記憶庫/用量/Swarm持久化 + 模組化路由
-    ├── web/                 # React 19 + Vite + TailwindCSS + Monaco + Xterm.js + Mission Control + Diff Review + TokenCostPopover + OS Sandbox/Hooks 設定 + MemoryManager
-    └── desktop/             # Electron 37 跨平台桌面殼層 (Windows NSIS / macOS dmg+zip / Linux AppImage+deb 打包、臨時 desktopAuthToken、共用 ~/.harni/harni.db 與圖示資源)
+    ├── server/              # Node.js HTTP (DoS/SSRF/CSRF/DNS Rebinding 防護) + WebSocket + PTY 終端 + SQLite 加密保險箱/自動化/記憶庫/用量/Swarm持久化 + 模組化路由
+    ├── web/                 # React 19 + Vite + TailwindCSS + Monaco + Xterm.js + Mission Control + AutomationsPanel + Diff Review + TokenCostPopover + OS Sandbox/Hooks 設定 + MemoryManager
+    └── desktop/             # Electron 37 跨平台桌面殼層 (Windows NSIS / macOS dmg+zip / Linux AppImage+deb 打包、臨時 desktopAuthToken、原生系統通知、共用 ~/.harni/harni.db 與圖示資源)
 ```
 
 ```mermaid
@@ -355,12 +381,12 @@ graph TD
 
 | 套件路徑 | 說明 |
 | :--- | :--- |
-| **`packages/types`** (`@harni/types`) | 前後端共用 TypeScript 型別合約、WebSocket 事件協定（`ServerToClientEvents`, `ClientToServerEvents`）、Subagent、Swarm 2.0、Memory、Schedule、WorkflowPlugin、VerificationReport、FileScopePolicy、WorktreeTarget / PR、AntigravityQuota、OsSandbox、UserHooks、Pricing / Usage、DecisionModel、多語系型別（`AppLocale`, `i18n.ts`）與零依賴守衛（`localOnly.ts`, `ipUtils.ts`） |
-| **`packages/agent-core`** (`@harni/agent-core`) | 獨立 Coding Agent 核心引擎：任務狀態機（`engine.ts`）、5 層系統提示詞組裝（`prompts/`）、8 大生命週期插件（含 `UserHooksPlugin`）、階層式子代理人與嚴格編排（`subagents/`）、長期記憶與 Ollama Embedding 混合檢索（`memory/`）、雙層 Token/Cost 追蹤（`usage/`）、多供應商決策模型（`decision/`）、OS Sandbox 與網路代理（`sandbox/`）、User Lifecycle Hooks（`hooks/`）、動態裁剪與對比探測（`harness/`）、排程與 Swarm 2.0（`scheduler/`, `swarm/`）、stdio / Streamable HTTP + OAuth 2.0 MCP（`mcp/`）、ACP 橋接與本地／雲端服務商適配器（`providers/`）、統一四階段驗證管線 `VerificationRunner` 與 TS AST / ESLint 診斷（`testing/`, `diagnostics/`）、Git 影子快照、Worktree 與一鍵 PR（`git/`）、標準工具集（`tools/`）及 `SecretGuard` / `FileScopeGuard` / `LocalOnlyGuard` / 限流安全模組（`utils/`） |
-| **`packages/cli`** (`@harni/cli`) | 無頭命令列工具（`harni exec`、`harni verify`、`harni sandbox status`、`harni hooks status`），支援 `text` / `json` / `jsonl` 輸出、唯讀讀取 DB 憑證與 `.env` 防外洩檢查、OS Sandbox 與 User Hooks 整合 |
-| **`apps/server`** (`@harni/server`) | Node.js HTTP + WebSocket + `node-pty` 伺服器、SQLite AES-256-GCM 加密保險箱與 Swarm／`session_usage` 持久化（`runInTransaction`）、全端 i18n 協商（`i18n/`）、`workspaceSecurity.ts` 工作區白名單、SSRF / DNS Rebinding / CSRF / WebSocket Origin 防護、Timing-safe Token 比對、10MB 串流 DoS 防護、`AntigravityQuotaService`、`ModelService`（含 Ollama / Gemini 動態探索）、`/api/sandbox/*`、`/api/hooks/*`、`/api/decision/usage*`、`/api/verification/*` 與 `/api/worktrees*`（含 `create-pr`）路由 |
-| **`apps/web`** (`@harni/web`) | React 19 + Vite + TailwindCSS 網頁端 IDE，整合 Monaco Editor / Diff、Xterm.js、零依賴 `useI18n`、Mission Control / Swarm 2.0（`OrchestratorPanel`, `OrchestratorInspector`）、`TokenCostPopover`、`DecisionModelStatsPanel`、`OsSandboxSection`、`UserHooksSection`、`DiffReviewPanel`、`CommandPalette`、`MermaidBlock`、`CheckpointTimelineDropdown`、`TurnAnchorRail`、`DocumentViewerDrawer`、`MemoryManager`、`ProviderModal`、`AntigravityQuotaPool`、`SubagentPanel`、`QuestionCard`、`RateLimitCard` 與 MCP 管理面板 |
-| **`apps/desktop`** (`@harni/desktop`) | Electron 37 跨平台桌面應用程式殼層，透過 `scripts/package-desktop.mjs` 與 `apps/desktop/scripts/dist.mjs` 支援打包 **Windows (NSIS `.exe`)**、**macOS (`.dmg` / `.zip`, arm64 + x64)** 與 **Linux (`.AppImage` / `.deb`, x64)**，內建跨平台應用圖示（`apps/desktop/build/`）、啟動臨時 `desktopAuthToken` 請求注入、`will-attach-webview` 阻擋、共用本地 SQLite 資料庫（`~/.harni/harni.db`）、`resolveDesktopLocale` 與 `openExternal` 協定白名單 |
+| **`packages/types`** (`@harni/types`) | 前後端共用 TypeScript 型別合約、WebSocket 事件協定（`ServerToClientEvents`, `ClientToServerEvents`）、Automation（排程策略、`automation:*` 事件）、Subagent、Swarm 2.0、Memory、Schedule、WorkflowPlugin、VerificationReport、FileScopePolicy、WorktreeTarget / PR、AntigravityQuota、OsSandbox、UserHooks、Pricing / Usage、DecisionModel、多語系型別（`AppLocale`, `i18n.ts`）與零依賴守衛（`localOnly.ts`, `ipUtils.ts`） |
+| **`packages/agent-core`** (`@harni/agent-core`) | 獨立 Coding Agent 核心引擎：任務狀態機（`engine.ts`）、背景自動化與自架 Daemon（`automation/`：Service、Runner、SQLite Store、Event/Condition、Permission Guard、Notification、Draft、Templates、AgentBoard Bridge、Budget 工具）、5 層系統提示詞組裝（`prompts/`）、8 大生命週期插件（含 `UserHooksPlugin`）、階層式子代理人與嚴格編排（`subagents/`）、長期記憶與 Ollama Embedding 混合檢索（`memory/`）、雙層 Token/Cost 追蹤（`usage/`）、多供應商決策模型（`decision/`）、OS Sandbox 與網路代理（`sandbox/`）、User Lifecycle Hooks（`hooks/`）、動態裁剪與對比探測（`harness/`）、排程強化與 Swarm 2.0（`scheduler/`, `swarm/`）、stdio / Streamable HTTP + OAuth 2.0 MCP（`mcp/`）、ACP 橋接與本地／雲端服務商適配器（`providers/`）、統一四階段驗證管線 `VerificationRunner` 與 TS AST / ESLint 診斷（`testing/`, `diagnostics/`）、Git 影子快照、Worktree（含 `skipCopyEnv` 與 `getDiffPreview`）與一鍵 PR（`git/`）、標準工具集（`tools/`）及 `SecretGuard`（含 `allowIgnoreNegationOverride` 嚴格模式）/ `FileScopeGuard` / `LocalOnlyGuard` / 限流安全模組（`utils/`） |
+| **`packages/cli`** (`@harni/cli`) | 無頭命令列工具（`harni exec`、`harni daemon`、`harni trigger`、`harni verify`、`harni sandbox status`、`harni hooks status`），支援 `text` / `json` / `jsonl` 輸出、唯讀讀取 DB 憑證與 `.env` 防外洩檢查、OS Sandbox 與 User Hooks 整合 |
+| **`apps/server`** (`@harni/server`) | Node.js HTTP + WebSocket + `node-pty` 伺服器、SQLite AES-256-GCM 加密保險箱與自動化／Swarm／`session_usage` 持久化（`runInTransaction`）、全端 i18n 協商（`i18n/`）、`workspaceSecurity.ts` 工作區白名單、SSRF / DNS Rebinding / CSRF / WebSocket Origin 防護、Timing-safe Token 比對、10MB 串流 DoS 防護、`AntigravityQuotaService`、`ModelService`（含 Ollama / Gemini 動態探索）、`/api/automations/*`（含 HMAC Inbound Webhook）、`/api/sandbox/*`、`/api/hooks/*`、`/api/decision/usage*`、`/api/verification/*` 與 `/api/worktrees*`（含 `create-pr`）路由 |
+| **`apps/web`** (`@harni/web`) | React 19 + Vite + TailwindCSS 網頁端 IDE，整合 Monaco Editor / Diff、Xterm.js、零依賴 `useI18n`、Mission Control / Swarm 2.0（`OrchestratorPanel`, `OrchestratorInspector`）、`AutomationsPanel`（模板／事件／通知／成本／建立視窗／通知橫幅）、`TokenCostPopover`、`DecisionModelStatsPanel`、`OsSandboxSection`、`UserHooksSection`、`DiffReviewPanel`、`CommandPalette`、`MermaidBlock`、`CheckpointTimelineDropdown`、`TurnAnchorRail`、`DocumentViewerDrawer`、`MemoryManager`、`ProviderModal`、`AntigravityQuotaPool`、`SubagentPanel`、`QuestionCard`、`RateLimitCard` 與 MCP 管理面板 |
+| **`apps/desktop`** (`@harni/desktop`) | Electron 37 跨平台桌面應用程式殼層，透過 `scripts/package-desktop.mjs` 與 `apps/desktop/scripts/dist.mjs` 支援打包 **Windows (NSIS `.exe`)**、**macOS (`.dmg` / `.zip`, arm64 + x64)** 與 **Linux (`.AppImage` / `.deb`, x64)**，內建跨平台應用圖示（`apps/desktop/build/`）、啟動臨時 `desktopAuthToken` 請求注入、`will-attach-webview` 阻擋、串接 `automation:notification` 原生 OS 系統通知、共用本地 SQLite 資料庫（`~/.harni/harni.db`）、`resolveDesktopLocale` 與 `openExternal` 協定白名單 |
 
 </details>
 

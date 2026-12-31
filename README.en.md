@@ -9,7 +9,7 @@
 [繁體中文](README.md) | English
 
 > **Web-based Autonomous Coding Agent IDE — Zero-Install, Browser-First**  
-> Open any modern browser to orchestrate multi-agent coding workflows inside a full two-column IDE (Monaco + Diff + Xterm.js), backed by **Git Worktree & OS-level Sandbox (`bubblewrap` / `Seatbelt`) isolation with Checkpoint rollback**, **User Lifecycle Hooks**, **SQLite hybrid long-term memory & Dual-Layer Token/Cost Tracking**, a **Headless CLI**, and flexible support for **existing subscription OAuth & local offline models (Ollama / LM Studio / vLLM)**.
+> Open any modern browser to orchestrate multi-agent coding workflows inside a full two-column IDE (Monaco + Diff + Xterm.js), backed by **Git Worktree & OS-level Sandbox (`bubblewrap` / `Seatbelt`) isolation with Checkpoint rollback**, **Background Automations & Self-Hosted Daemon**, **User Lifecycle Hooks**, **SQLite hybrid long-term memory & Dual-Layer Token/Cost Tracking**, a **Headless CLI**, and flexible support for **existing subscription OAuth & local offline models (Ollama / LM Studio / vLLM)**.
 
 ![harni-mission-control](docs/assets/harni-mission-control.png)
 
@@ -68,6 +68,19 @@ Harni structures safe autonomous coding into three layers:
 - **Standardized Core Toolset**: `read_file`, `write_file`, `edit_file`, `list_files`, `search_files`, `run_command`, `ask_question`, `invoke_subagent`, `swarm`, `swarm_wait`, `schedule`, `contrastive_probe`, `memory_search`, `memory_save`, `memory_forget`.
 
 </details>
+
+---
+
+## Background Automations & Self-Hosted Daemon (`Automations`)
+
+Harni ships with a full **background automation scheduler and event-trigger system**, plus a completely self-hosted **Headless Automation Daemon** that runs on your local machine, LAN, or private server (no cloud hosting required; see [docs/AUTOMATION_DAEMON.md](docs/AUTOMATION_DAEMON.md) for full deployment guides and system service templates):
+
+- **Resilient Scheduler Engine**: Extends `SchedulerService` with `timezone`, `jitterMs` (random jitter), `missedTriggerPolicy`, and `overlapPolicy`.
+- **Event Triggers & Condition Gates**: Supports `file_change` (debounced file watching), `git_push` (Git refs polling or hook trigger), `ci_failure` (CI failure integration), and `webhook` (enforcing `HMAC-SHA256` signatures with `timingSafeEqual` verification), with built-in deduplication (5-minute default) and cooldown (1-minute default) guards. Condition rules are evaluated solely by the lightweight decision model so the primary task prompt executes verbatim (`verbatimPrompt: true`).
+- **Multi-Client Management UI & Notifications**:
+  - **Web Management Panel (`AutomationsPanel`)**: Includes creation modal, template gallery (`AutomationTemplatesView`), event log (`AutomationEventsView`), notification center (`AutomationNotificationsView`), cost tracking (`AutomationCostView`), live notification banner (`AutomationNotificationBanner`), and full trilingual i18n, accessible via the `Ctrl/Cmd + K` Command Palette.
+  - **Native Desktop Notifications & Cross-Module Integration**: The Electron desktop shell (`apps/desktop`) subscribes to `automation:notification` events to emit native OS notifications; supports draft creation (`AutomationDraftService`), budget controls (`automationBudgetUtils`), and AgentBoard sync (`AutomationAgentBoardBridge`).
+- **Strict Security Guardrails**: Newly created or imported automations **default to paused (`enabled: false`)**. Unattended runs use narrow permission grants (`permissionGrants`) and permanently block `ask_question`. Write-mode tasks run inside isolated Git Worktrees with mandatory `skipCopyEnv: true` (never copying `.env`), paired with `SecretGuard` strict mode to prevent `.harniignore` negation rules from overriding sensitive file protection.
 
 ---
 
@@ -232,6 +245,8 @@ LLM API keys and OAuth tokens are configured in the Web UI Settings and stored A
 Alongside the Web IDE and Electron desktop app, Harni ships a headless CLI (`pnpm cli` / `harni`) for CI/CD pipelines, scripting, and remote server environments:
 
 - **`harni exec`** (or pass prompts via `-p` / stdin): Runs headless autonomous tasks with `text` / `json` / `jsonl` output, `--yes` auto-approval, `--auto-test`, `--local-only`, OS Sandbox, and User Hooks.
+- **`harni daemon`** (`start` / `stop` / `status` / `logs`): Starts or manages the self-hosted **Automation Daemon** (supports foreground/background modes, `--port` inbound webhook, `--no-http`, `--no-watch-files`, `--poll-git-ms`, and `--local-only`; see [docs/AUTOMATION_DAEMON.md](docs/AUTOMATION_DAEMON.md)).
+- **`harni trigger`**: Manually or programmatically triggers event automations from Git hooks or CI scripts (supports `git_push`, `ci_failure`, `webhook`, `file_change`, and `--format json`).
 - **`harni verify`**: Standalone runner for the unified 4-stage verification pipeline (`typecheck`, `lint`, `build`, `test`).
 - **`harni sandbox status`**: Reports host OS Sandbox (`bubblewrap` / `Seatbelt`) capabilities and effective configuration.
 - **`harni hooks status`**: Displays global, DB, and workspace-detected hook rules and status.
@@ -239,6 +254,17 @@ Alongside the Web IDE and Electron desktop app, Harni ships a headless CLI (`pnp
 ```bash
 # Run a headless task with JSONL streaming and auto-verification
 pnpm cli exec "Fix type errors in utils.ts and add tests" --format jsonl --yes --auto-test
+
+# Start the self-hosted Automation Daemon in the background (with local webhook port)
+pnpm cli daemon start --cwd /path/to/repo --port 4899 --host 127.0.0.1
+
+# Check Daemon status and recent logs, or stop the Daemon
+pnpm cli daemon status
+pnpm cli daemon logs --lines 100
+pnpm cli daemon stop
+
+# Trigger an automation event from a Git hook or CI script
+pnpm cli trigger --kind git_push --cwd /path/to/repo --branch main --commit HEAD --format json
 
 # Enable OS Sandbox with a domain allowlist
 pnpm cli exec "Install test packages and run suite" --yes --sandbox --sandbox-network allowlist --sandbox-allow-domain registry.npmjs.org
@@ -266,9 +292,9 @@ pnpm cli verify --stages typecheck,lint,test
 - **OS Sandbox, Electron Ephemeral Auth Token & Child Env Isolation**: Electron generates a per-launch 32-byte `desktopAuthToken` injected into local API/WS requests via `session.webRequest` (and blocks `will-attach-webview`); spawned terminal, MCP, hook, and sandbox child processes strip sensitive host credentials via `stripSensitiveChildEnv`.
 - **DoS / OOM Stream Guard**: Counts incoming HTTP request streams in real time, aborting payloads exceeding the 10MB hard limit with `413 Payload Too Large`.
 - **Path & Boundary Guards**: Defends against dangling symlinks and directory traversal (`pathSecurity.ts`), enforces workspace root allowlists (`workspaceSecurity.ts`), redacts sensitive URL tokens in the frontend (`safeUrlTransform` / `redactUrlToken`), and restricts Electron `openExternal` schemes.
-- **Secret File Protection & Output Redaction (`SecretGuard`)**: Built-in `SecretGuard` blocks `read_file`, `write_file`, and `edit_file` from accessing `.env`, `.env.*` (excluding templates like `.env.example`, `.env.sample`, `.env.template`, and `.env.dist`), private keys/certificates (`*.pem`, `*.key`, `id_rsa`, `secrets.json`, `credentials.json`, `service-account*.json`, `.npmrc`, etc.), and `.harniignore` rules (supporting `!pattern` overrides), while uniformly applying `.harniignore`, `.gitignore`, and secret filtering to both `list_files` and `search_files`. High-risk credentials (API keys, tokens, `Bearer` headers, PEM private key blocks, database URLs with passwords, and sensitive env assignments) are automatically redacted via `redactSecrets()` in `run_command` and `ToolGuardPlugin`.
+- **Secret File Protection & Output Redaction (`SecretGuard`)**: Built-in `SecretGuard` blocks `read_file`, `write_file`, and `edit_file` from accessing `.env`, `.env.*` (excluding templates like `.env.example`, `.env.sample`, `.env.template`, and `.env.dist`), private keys/certificates (`*.pem`, `*.key`, `id_rsa`, `secrets.json`, `credentials.json`, `service-account*.json`, `.npmrc`, etc.), and `.harniignore` rules (supporting `!pattern` overrides), while uniformly applying `.harniignore`, `.gitignore`, and secret filtering to both `list_files` and `search_files`. Strict automation mode sets `allowIgnoreNegationOverride: false` to prevent `.harniignore` negation patterns from overriding sensitive file protection. High-risk credentials (API keys, tokens, `Bearer` headers, PEM private key blocks, database URLs with passwords, and sensitive env assignments) are automatically redacted via `redactSecrets()` in `run_command` and `ToolGuardPlugin`.
 - **Per-Task / Per-Subagent File Scope Guard (`FileScopeGuard`)**: Enforces `writablePaths` / `readonlyPaths` boundaries with two-layer protection—pre-flight blocking and prompt injection in `ToolGuardPlugin`, plus automatic post-execution and pre-merge Git revert for any out-of-scope changes (including `run_command` side effects) while preserving pre-existing baseline dirty files.
-- **Worktree Boundary Disclosure**: Creating an isolated Git worktree still copies gitignored `.env` files so local project tests can run directly, but LLM file tools (`read_file`, `write_file`, `edit_file`, `list_files`, `search_files`) cannot read, modify, or enumerate those files, and tool outputs are scrubbed by `redactSecrets()`.
+- **Worktree Boundary Disclosure**: Creating an interactive isolated Git worktree copies gitignored `.env` files so local project tests can run directly, but LLM file tools (`read_file`, `write_file`, `edit_file`, `list_files`, `search_files`) cannot read, modify, or enumerate those files, and tool outputs are scrubbed by `redactSecrets()`. **Background automation worktrees strictly enforce `skipCopyEnv: true` and never copy `.env`.**
 
 ---
 
@@ -279,13 +305,13 @@ Harni is built as a strict-mode TypeScript **pnpm Monorepo**:
 ```
 harni/
 ├── packages/
-│   ├── types/               # Shared TypeScript contracts (WebSocket/Swarm/Memory/Verification/FileScope/Worktree/Quota/Sandbox/Hooks/Pricing/Usage/i18n) & zero-dependency localOnly / ipUtils guards
-│   ├── agent-core/          # Autonomous Coding Agent engine (state machine, Subagents, Swarm 2.0, Memory, Scheduler, 8 Plugins, Harness, ACP Bridge, VerificationRunner, OS Sandbox, User Hooks, Dual-Layer Usage, SecretGuard, FileScopeGuard, LocalOnlyGuard, Git/PR, MCP)
-│   └── cli/                 # Headless CLI package (@harni/cli: exec, verify, sandbox status, hooks status)
+│   ├── types/               # Shared TypeScript contracts (WebSocket/Automation/Swarm/Memory/Verification/FileScope/Worktree/Quota/Sandbox/Hooks/Pricing/Usage/i18n) & zero-dependency localOnly / ipUtils guards
+│   ├── agent-core/          # Autonomous Coding Agent engine (state machine, Automation Daemon, Subagents, Swarm 2.0, Memory, Scheduler, 8 Plugins, Harness, ACP Bridge, VerificationRunner, OS Sandbox, User Hooks, Dual-Layer Usage, SecretGuard, FileScopeGuard, LocalOnlyGuard, Git/PR, MCP)
+│   └── cli/                 # Headless CLI package (@harni/cli: exec, daemon, trigger, verify, sandbox status, hooks status)
 └── apps/
-    ├── server/              # Node.js HTTP (DoS/SSRF/CSRF/DNS Rebinding guards) + WebSocket + PTY + SQLite encrypted vault/memory/usage/Swarm persistence + modular routers
-    ├── web/                 # React 19 + Vite + TailwindCSS + Monaco + Xterm.js + Mission Control + Diff Review + TokenCostPopover + OS Sandbox/Hooks UI + MemoryManager
-    └── desktop/             # Electron 37 cross-platform desktop shell (Windows NSIS / macOS dmg+zip / Linux AppImage+deb packaging, ephemeral desktopAuthToken, shared ~/.harni/harni.db & app icons)
+    ├── server/              # Node.js HTTP (DoS/SSRF/CSRF/DNS Rebinding guards) + WebSocket + PTY + SQLite encrypted vault/automation/memory/usage/Swarm persistence + modular routers
+    ├── web/                 # React 19 + Vite + TailwindCSS + Monaco + Xterm.js + Mission Control + AutomationsPanel + Diff Review + TokenCostPopover + OS Sandbox/Hooks UI + MemoryManager
+    └── desktop/             # Electron 37 cross-platform desktop shell (Windows NSIS / macOS dmg+zip / Linux AppImage+deb packaging, ephemeral desktopAuthToken, native OS notifications, shared ~/.harni/harni.db & app icons)
 ```
 
 ```mermaid
@@ -356,12 +382,12 @@ graph TD
 
 | Package | Description |
 | :--- | :--- |
-| **`packages/types`** (`@harni/types`) | Shared TypeScript contracts, WebSocket event protocols (`ServerToClientEvents`, `ClientToServerEvents`), Subagent, Swarm 2.0, Memory, Schedule, WorkflowPlugin, VerificationReport, FileScopePolicy, WorktreeTarget / PR, AntigravityQuota, OsSandbox, UserHooks, Pricing / Usage, DecisionModel, i18n types (`AppLocale`, `i18n.ts`), and zero-dependency guards (`localOnly.ts`, `ipUtils.ts`) |
-| **`packages/agent-core`** (`@harni/agent-core`) | Autonomous Coding Agent core: task state machine (`engine.ts`), 5-layer prompt builder (`prompts/`), 8 lifecycle plugins (including `UserHooksPlugin`), hierarchical subagents & Strict Orchestration (`subagents/`), hybrid long-term memory with Ollama embeddings (`memory/`), dual-layer token/cost tracking (`usage/`), multi-provider decision service (`decision/`), OS Sandbox & network proxy (`sandbox/`), User Lifecycle Hooks (`hooks/`), dynamic pruning & contrastive probe (`harness/`), Cron/Timer scheduler & Swarm 2.0 (`scheduler/`, `swarm/`), stdio / Streamable HTTP + OAuth 2.0 MCP (`mcp/`), ACP bridge & local/cloud provider adapters (`providers/`), unified 4-stage `VerificationRunner` & TS AST/ESLint diagnostics (`testing/`, `diagnostics/`), Git shadow checkpoints, Worktrees & one-click PR creation (`git/`), standardized tools (`tools/`), and `SecretGuard` / `FileScopeGuard` / `LocalOnlyGuard` / rate-limit utilities (`utils/`) |
-| **`packages/cli`** (`@harni/cli`) | Headless CLI (`harni exec`, `harni verify`, `harni sandbox status`, `harni hooks status`) with `text` / `json` / `jsonl` output, read-only DB credential resolution with `.env` exfiltration checks, OS Sandbox, and User Hooks integration |
-| **`apps/server`** (`@harni/server`) | Node.js HTTP + WebSocket + `node-pty` server, SQLite AES-256-GCM encrypted vault & Swarm/`session_usage` persistence (`runInTransaction`), full-stack i18n negotiation (`i18n/`), `workspaceSecurity.ts` allowlist, SSRF / DNS Rebinding / CSRF / WebSocket Origin guards, timing-safe token comparison, 10MB stream DoS protection, `AntigravityQuotaService`, `ModelService` (including Ollama / Gemini discovery), and `/api/sandbox/*`, `/api/hooks/*`, `/api/decision/usage*`, `/api/verification/*`, and `/api/worktrees*` (including `create-pr`) routes |
-| **`apps/web`** (`@harni/web`) | React 19 + Vite + TailwindCSS web IDE integrating Monaco Editor / Diff, Xterm.js, zero-dependency `useI18n`, Mission Control / Swarm 2.0 (`OrchestratorPanel`, `OrchestratorInspector`), `TokenCostPopover`, `DecisionModelStatsPanel`, `OsSandboxSection`, `UserHooksSection`, `DiffReviewPanel`, `CommandPalette`, `MermaidBlock`, `CheckpointTimelineDropdown`, `TurnAnchorRail`, `DocumentViewerDrawer`, `MemoryManager`, `ProviderModal`, `AntigravityQuotaPool`, `SubagentPanel`, `QuestionCard`, `RateLimitCard`, and MCP panel |
-| **`apps/desktop`** (`@harni/desktop`) | Electron 37 cross-platform desktop shell supporting **Windows (NSIS `.exe`)**, **macOS (`.dmg` / `.zip`, arm64 + x64)**, and **Linux (`.AppImage` / `.deb`, x64)** packaging via `scripts/package-desktop.mjs` and `apps/desktop/scripts/dist.mjs`, bundled cross-platform app icons (`apps/desktop/build/`), per-launch ephemeral `desktopAuthToken` injection, `will-attach-webview` blocking, shared local SQLite storage (`~/.harni/harni.db`), localized startup error dialogs (`resolveDesktopLocale`), and `openExternal` scheme allowlisting |
+| **`packages/types`** (`@harni/types`) | Shared TypeScript contracts, WebSocket event protocols (`ServerToClientEvents`, `ClientToServerEvents`), Automation (scheduling policies, `automation:*` events), Subagent, Swarm 2.0, Memory, Schedule, WorkflowPlugin, VerificationReport, FileScopePolicy, WorktreeTarget / PR, AntigravityQuota, OsSandbox, UserHooks, Pricing / Usage, DecisionModel, i18n types (`AppLocale`, `i18n.ts`), and zero-dependency guards (`localOnly.ts`, `ipUtils.ts`) |
+| **`packages/agent-core`** (`@harni/agent-core`) | Autonomous Coding Agent core: task state machine (`engine.ts`), background automation & self-hosted Daemon (`automation/`: Service, Runner, SQLite Store, Event/Condition, Permission Guard, Notification, Draft, Templates, AgentBoard Bridge, Budget utils), 5-layer prompt builder (`prompts/`), 8 lifecycle plugins (including `UserHooksPlugin`), hierarchical subagents & Strict Orchestration (`subagents/`), hybrid long-term memory with Ollama embeddings (`memory/`), dual-layer token/cost tracking (`usage/`), multi-provider decision service (`decision/`), OS Sandbox & network proxy (`sandbox/`), User Lifecycle Hooks (`hooks/`), dynamic pruning & contrastive probe (`harness/`), enhanced Cron/Timer scheduler & Swarm 2.0 (`scheduler/`, `swarm/`), stdio / Streamable HTTP + OAuth 2.0 MCP (`mcp/`), ACP bridge & local/cloud provider adapters (`providers/`), unified 4-stage `VerificationRunner` & TS AST/ESLint diagnostics (`testing/`, `diagnostics/`), Git shadow checkpoints, Worktrees (with `skipCopyEnv` & `getDiffPreview`) & one-click PR creation (`git/`), standardized tools (`tools/`), and `SecretGuard` (with `allowIgnoreNegationOverride` strict mode) / `FileScopeGuard` / `LocalOnlyGuard` / rate-limit utilities (`utils/`) |
+| **`packages/cli`** (`@harni/cli`) | Headless CLI (`harni exec`, `harni daemon`, `harni trigger`, `harni verify`, `harni sandbox status`, `harni hooks status`) with `text` / `json` / `jsonl` output, read-only DB credential resolution with `.env` exfiltration checks, OS Sandbox, and User Hooks integration |
+| **`apps/server`** (`@harni/server`) | Node.js HTTP + WebSocket + `node-pty` server, SQLite AES-256-GCM encrypted vault & automation/Swarm/`session_usage` persistence (`runInTransaction`), full-stack i18n negotiation (`i18n/`), `workspaceSecurity.ts` allowlist, SSRF / DNS Rebinding / CSRF / WebSocket Origin guards, timing-safe token comparison, 10MB stream DoS protection, `AntigravityQuotaService`, `ModelService` (including Ollama / Gemini discovery), and `/api/automations/*` (including HMAC inbound webhook), `/api/sandbox/*`, `/api/hooks/*`, `/api/decision/usage*`, `/api/verification/*`, and `/api/worktrees*` (including `create-pr`) routes |
+| **`apps/web`** (`@harni/web`) | React 19 + Vite + TailwindCSS web IDE integrating Monaco Editor / Diff, Xterm.js, zero-dependency `useI18n`, Mission Control / Swarm 2.0 (`OrchestratorPanel`, `OrchestratorInspector`), `AutomationsPanel` (templates/events/notifications/cost/creation modal/notification banner), `TokenCostPopover`, `DecisionModelStatsPanel`, `OsSandboxSection`, `UserHooksSection`, `DiffReviewPanel`, `CommandPalette`, `MermaidBlock`, `CheckpointTimelineDropdown`, `TurnAnchorRail`, `DocumentViewerDrawer`, `MemoryManager`, `ProviderModal`, `AntigravityQuotaPool`, `SubagentPanel`, `QuestionCard`, `RateLimitCard`, and MCP panel |
+| **`apps/desktop`** (`@harni/desktop`) | Electron 37 cross-platform desktop shell supporting **Windows (NSIS `.exe`)**, **macOS (`.dmg` / `.zip`, arm64 + x64)**, and **Linux (`.AppImage` / `.deb`, x64)** packaging via `scripts/package-desktop.mjs` and `apps/desktop/scripts/dist.mjs`, bundled cross-platform app icons (`apps/desktop/build/`), per-launch ephemeral `desktopAuthToken` injection, `will-attach-webview` blocking, native OS notifications via `automation:notification`, shared local SQLite storage (`~/.harni/harni.db`), localized startup error dialogs (`resolveDesktopLocale`), and `openExternal` scheme allowlisting |
 
 </details>
 
