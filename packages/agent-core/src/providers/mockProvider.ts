@@ -16,6 +16,7 @@ export interface MockScriptStep {
   }>;
   usage?: TokenUsage;
   usageChunk?: TokenUsage;
+  omitUsage?: boolean;
   latencyMs?: number;
 }
 
@@ -140,11 +141,15 @@ export class MockProvider extends BaseLLMProvider {
       text: step.text || '',
       thinking: step.thought,
       toolCalls: step.toolCalls,
-      usage: step.usage || {
-        promptTokens: 100,
-        completionTokens: 50,
-        totalTokens: 150,
-      },
+      ...(step.omitUsage
+        ? {}
+        : {
+            usage: step.usage || {
+              promptTokens: 100,
+              completionTokens: 50,
+              totalTokens: 150,
+            },
+          }),
     };
   }
 }

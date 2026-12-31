@@ -242,6 +242,31 @@ export const en = {
   'hooks.nameString': 'name must be a string',
   'hooks.matcherInvalid': 'matcher must be a string with at most {max} characters',
   'hooks.envInvalid': 'env must be an object mapping valid env var names to strings without NUL bytes',
+
+  // Automation routes
+  'automation.notFound': "Automation '{id}' not found",
+  'automation.runNotFound': "Run '{runId}' not found for automation '{id}'",
+  'automation.inputRequired': 'input is required and must be a non-empty string',
+  'automation.nameRequired': 'name is required and must be a non-empty string',
+  'automation.promptRequired': 'prompt is required and must be a non-empty string',
+  'automation.cronRequired': 'cronExpression is required and must be a non-empty string',
+  'automation.invalidScope': "Invalid scope. Expected 'workspace' or 'global'",
+  'automation.invalidEnabled': 'enabled must be a boolean',
+  'automation.invalidGrantsArray': 'grants must be a non-empty array of narrow permission grants',
+  'automation.invalidImportPayload': 'Invalid automation export JSON payload (expected schemaVersion 1)',
+  'automation.invalidMode': "Invalid run mode. Expected 'trial' or 'strict'",
+  'automation.templateIdRequired': 'templateId is required and must be a non-empty string',
+  'automation.invalidStatusFilter': 'Invalid status filter value',
+  'automation.webhookNotFound': "Webhook '{webhookId}' not found",
+  'automation.webhookNameRequired': 'webhook name is required',
+  'automation.webhookUrlRequired': 'webhook url is required',
+  'automation.agentBoardSecretRejected': "Secret field '{field}' cannot be stored inside agentBoard definition. Use PUT /api/automations/agent-board/config to save the token in the encrypted vault.",
+  'automation.invalidEventKind':
+    'Invalid event kind. Expected one of: git_push, file_change, webhook, ci_failure',
+  'automation.invalidEventOutcome': 'Invalid trigger event outcome filter value',
+  'automation.webhookSecretRequired': 'secret is required and must be a non-empty string',
+  'automation.triggerSecretDisallowed':
+    "Secret field '{field}' cannot be stored inside triggers definition. Use POST /api/automations/:id/webhook-secret to save the HMAC secret in the encrypted vault.",
 } as const;
 
 export type ServerMessageKey = keyof typeof en;

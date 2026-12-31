@@ -5,6 +5,7 @@ import {
   Bot,
   Brain,
   Check,
+  Clock,
   Code2,
   CornerDownLeft,
   Edit2,
@@ -360,6 +361,9 @@ export const ChatPanel: React.FC = () => {
     setStrictOrchestration,
     setDiffReviewOpen,
     openDiffReviewForTarget,
+    setActiveWorkspaceView,
+    openAutomationCreateModal,
+    draftAutomationFromNL,
   } = useAgentStore(
     useShallow((s) => ({
       setAutoApprove: s.setAutoApprove,
@@ -383,6 +387,9 @@ export const ChatPanel: React.FC = () => {
       setStrictOrchestration: s.setStrictOrchestration,
       setDiffReviewOpen: s.setDiffReviewOpen,
       openDiffReviewForTarget: s.openDiffReviewForTarget,
+      setActiveWorkspaceView: s.setActiveWorkspaceView,
+      openAutomationCreateModal: s.openAutomationCreateModal,
+      draftAutomationFromNL: s.draftAutomationFromNL,
     }))
   );
 
@@ -435,6 +442,18 @@ export const ChatPanel: React.FC = () => {
           setSlashDismissed(true);
           setInputPrompt('/swarm ');
           setCursorPos('/swarm '.length);
+          textareaRef.current?.focus();
+        },
+      },
+      {
+        id: 'builtin-automation',
+        command: '/automation',
+        description: t('chat.palettes.commands.automationDesc'),
+        icon: <Clock className="h-3.5 w-3.5 text-emerald-500 shrink-0" />,
+        onSelect: () => {
+          setSlashDismissed(true);
+          setInputPrompt('/automation ');
+          setCursorPos('/automation '.length);
           textareaRef.current?.focus();
         },
       },
@@ -953,8 +972,26 @@ export const ChatPanel: React.FC = () => {
     if (e) e.preventDefault();
     if (!inputPrompt.trim() && attachments.length === 0 && referencedFiles.length === 0) return;
 
+    const trimmedStart = inputPrompt.trimStart();
+    const automationMatch = /^\/automation(?:\s+([\s\S]*))?$/i.exec(trimmedStart);
+    if (automationMatch && !isBusy) {
+      const description = (automationMatch[1] ?? '').trim();
+      setActiveWorkspaceView('automations');
+      openAutomationCreateModal(null);
+      if (description) {
+        void draftAutomationFromNL(description);
+      }
+      setInputPrompt('');
+      setCursorPos(0);
+      setSlashDismissed(false);
+      setAtDismissed(false);
+      setAttachments([]);
+      setReferencedFiles([]);
+      return;
+    }
+
     const contextFiles = referencedFiles.length > 0 ? referencedFiles : undefined;
-    const isSwarm = /^\/swarm(?:\s|$)/i.test(inputPrompt.trimStart());
+    const isSwarm = /^\/swarm(?:\s|$)/i.test(trimmedStart);
 
     if (isBusy) {
       enqueuePrompt(currentSessionId, {
@@ -985,7 +1022,18 @@ export const ChatPanel: React.FC = () => {
     setAtDismissed(false);
     setAttachments([]);
     setReferencedFiles([]);
-  }, [inputPrompt, attachments, referencedFiles, isBusy, currentSessionId, enqueuePrompt, sendPrompt]);
+  }, [
+    inputPrompt,
+    attachments,
+    referencedFiles,
+    isBusy,
+    currentSessionId,
+    enqueuePrompt,
+    sendPrompt,
+    setActiveWorkspaceView,
+    openAutomationCreateModal,
+    draftAutomationFromNL,
+  ]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (isAtPaletteOpen && matchingAtMentions.length > 0) {

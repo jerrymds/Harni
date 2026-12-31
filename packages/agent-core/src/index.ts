@@ -26,6 +26,7 @@ export * from './tools/memorySave.js';
 export * from './tools/memoryForget.js';
 export * from './memory/index.js';
 export * from './scheduler/schedulerService.js';
+export * from './automation/index.js';
 export * from './swarm/swarmBoardService.js';
 export * from './swarm/swarmStallMonitor.js';
 export * from './subagents/subagentTypes.js';

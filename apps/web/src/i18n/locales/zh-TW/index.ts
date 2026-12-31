@@ -10,6 +10,7 @@ import { mcp } from './mcp.js';
 import { memory } from './memory.js';
 import { editor } from './editor.js';
 import { notifications } from './notifications.js';
+import { automations } from './automations.js';
 
 const zhTwMessages: TranslationDictionary = {
   common,
@@ -23,6 +24,7 @@ const zhTwMessages: TranslationDictionary = {
   memory,
   editor,
   notifications,
+  automations,
 };
 
 export default zhTwMessages;

@@ -214,6 +214,74 @@ export function readRequestBody(
   });
 }
 
+export function readRawBody(
+  req: http.IncomingMessage,
+  options?: ReadBodyOptions,
+): Promise<{ rawBody: Buffer; contentType: string }> {
+  const maxBytes = options?.maxBodySize ?? DEFAULT_MAX_BODY_SIZE;
+
+  // Early check via Content-Length header if present
+  const contentLengthHeader = req.headers['content-length'];
+  if (contentLengthHeader) {
+    const contentLength = parseInt(contentLengthHeader, 10);
+    if (!isNaN(contentLength) && contentLength > maxBytes) {
+      req.pause();
+      req.resume(); // Discard incoming stream without buffering
+      return Promise.reject(new PayloadTooLargeError());
+    }
+  }
+
+  const rawContentType = req.headers['content-type'];
+  const contentType = typeof rawContentType === 'string' ? rawContentType.trim() : '';
+
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let receivedBytes = 0;
+    let limitExceeded = false;
+
+    const cleanup = () => {
+      req.off('data', onData);
+      req.off('end', onEnd);
+      req.off('error', onError);
+      req.on('error', () => {});
+    };
+
+    const onData = (chunk: Buffer | string) => {
+      if (limitExceeded) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8');
+      receivedBytes += buf.length;
+      if (receivedBytes > maxBytes) {
+        limitExceeded = true;
+        cleanup();
+        req.pause();
+        req.resume(); // Discard further incoming data without buffering to prevent DoS/OOM
+        reject(new PayloadTooLargeError());
+        return;
+      }
+      chunks.push(buf);
+    };
+
+    const onEnd = () => {
+      if (limitExceeded) return;
+      cleanup();
+      resolve({
+        rawBody: Buffer.concat(chunks),
+        contentType,
+      });
+    };
+
+    const onError = (err: Error) => {
+      if (limitExceeded) return;
+      cleanup();
+      reject(err);
+    };
+
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('error', onError);
+  });
+}
+
 export function readJsonBody<T = unknown>(
   req: http.IncomingMessage,
   options?: ReadBodyOptions,

@@ -3,6 +3,7 @@ import {
   Activity,
   Brain,
   Check,
+  Clock,
   Command,
   Compass,
   Cpu,
@@ -285,21 +286,21 @@ export const Header: React.FC = () => {
   };
 
   return (
-    <header className="flex h-13 items-center justify-between border-b border-ag-border bg-ag-panel/95 px-4 backdrop-blur-md select-none z-20">
+    <header className="flex h-13 items-center justify-between gap-2 border-b border-ag-border bg-ag-panel/95 px-2.5 sm:px-4 backdrop-blur-md select-none z-20">
       {/* Brand & Project Info */}
-      <div className="flex items-center space-x-3.5">
+      <div className="flex items-center space-x-2 sm:space-x-3.5 shrink-0">
         <HarniLogo
           size={32}
           showText
           textClassName="text-base font-bold tracking-tight text-ag-textPrimary"
         />
 
-        <div className="h-4 w-px bg-ag-border" />
+        <div className="hidden md:block h-4 w-px bg-ag-border" />
 
         {/* Connection status */}
-        <div className="flex items-center space-x-1.5 text-xs text-ag-textMuted">
+        <div className="hidden md:flex items-center space-x-1.5 text-xs text-ag-textMuted whitespace-nowrap">
           <Radio
-            className={`h-3 w-3 ${
+            className={`h-3 w-3 shrink-0 ${
               connected ? 'text-emerald-500 animate-pulse' : 'text-rose-500'
             }`}
           />
@@ -311,7 +312,7 @@ export const Header: React.FC = () => {
         {/* Workspace Root Badge */}
         {currentPath && (
           <div
-            className="flex items-center space-x-1.5 rounded-lg border border-ag-border bg-ag-sidebar px-2.5 py-1 text-xs text-ag-textSecondary shadow-soft cursor-default"
+            className="hidden lg:flex items-center space-x-1.5 rounded-lg border border-ag-border bg-ag-sidebar px-2.5 py-1 text-xs text-ag-textSecondary shadow-soft cursor-default"
             title={t('layout.header.workspacePathTitle', { path: currentPath })}
           >
             <FolderGit2 className="h-3.5 w-3.5 text-ag-primary shrink-0" />
@@ -328,8 +329,8 @@ export const Header: React.FC = () => {
       </div>
 
       {/* Middle Status Beacon & View Switcher */}
-      <div className="flex items-center space-x-2.5">
-        {getStatusBeacon()}
+      <div className="flex items-center space-x-2 min-w-0">
+        <div className="hidden md:flex items-center shrink-0">{getStatusBeacon()}</div>
 
         {(() => {
           const globalMcpApps = (mcpApps || []).filter((app) => app.hasGlobalEntrypoint);
@@ -338,12 +339,16 @@ export const Header: React.FC = () => {
               ? `mcp-app:${activeGlobalMcpAppId}`
               : activeWorkspaceView === 'orchestrator'
                 ? 'orchestrator'
-                : 'chat';
+                : activeWorkspaceView === 'automations'
+                  ? 'automations'
+                  : 'chat';
           const handleViewChange = (value: string) => {
             if (value === 'chat') {
               setActiveWorkspaceView('chat');
             } else if (value === 'orchestrator') {
               setActiveWorkspaceView('orchestrator');
+            } else if (value === 'automations') {
+              setActiveWorkspaceView('automations');
             } else if (value.startsWith('mcp-app:')) {
               openGlobalMcpApp(value.slice('mcp-app:'.length));
             }
@@ -355,11 +360,15 @@ export const Header: React.FC = () => {
               title={
                 selectedViewValue === 'orchestrator'
                   ? t('layout.header.viewOrchestratorTitle')
-                  : t('layout.header.viewChat')
+                  : selectedViewValue === 'automations'
+                    ? t('layout.header.viewAutomationsTitle')
+                    : t('layout.header.viewChat')
               }
             >
               {selectedViewValue === 'orchestrator' ? (
                 <LayoutDashboard className="h-3.5 w-3.5 text-ag-primary shrink-0" />
+              ) : selectedViewValue === 'automations' ? (
+                <Clock className="h-3.5 w-3.5 text-ag-primary shrink-0" />
               ) : selectedViewValue.startsWith('mcp-app:') ? (
                 <KanbanSquare className="h-3.5 w-3.5 text-ag-primary shrink-0" />
               ) : (
@@ -377,6 +386,9 @@ export const Header: React.FC = () => {
                 </option>
                 <option value="orchestrator" className="bg-ag-panel text-ag-textPrimary">
                   {t('layout.header.viewOrchestrator')}
+                </option>
+                <option value="automations" className="bg-ag-panel text-ag-textPrimary">
+                  {t('layout.header.viewAutomations')}
                 </option>
                 {globalMcpApps.map((app) => (
                   <option
@@ -410,9 +422,9 @@ export const Header: React.FC = () => {
       </div>
 
       {/* Controls: Mode Tabs, Provider, Dynamic Model Selector, Settings */}
-      <div className="flex items-center space-x-2.5">
+      <div className="flex items-center space-x-1.5 sm:space-x-2.5 shrink-0">
         {/* Antigravity Mode Pills */}
-        <div className="flex items-center space-x-1 rounded-xl border border-ag-border bg-ag-sidebar p-1 shadow-soft">
+        <div className="hidden md:flex items-center space-x-1 rounded-xl border border-ag-border bg-ag-sidebar p-1 shadow-soft">
           {USER_AGENT_MODES.map((mode) => (
             <button
               key={mode}
@@ -434,7 +446,7 @@ export const Header: React.FC = () => {
         </div>
 
         {/* Provider Selector */}
-        <div className="flex items-center space-x-1.5 rounded-xl border border-ag-border bg-ag-panel px-2.5 py-1 text-xs text-ag-textSecondary shadow-soft">
+        <div className="hidden md:flex items-center space-x-1.5 rounded-xl border border-ag-border bg-ag-panel px-2.5 py-1 text-xs text-ag-textSecondary shadow-soft">
           <Cpu className="h-3.5 w-3.5 text-ag-primary" />
           <select
             value={selectedProvider}
@@ -464,7 +476,7 @@ export const Header: React.FC = () => {
         </div>
 
         {/* Dynamic Model Dropdown */}
-        <div className="flex items-center space-x-1.5 rounded-xl border border-ag-border bg-ag-panel px-2.5 py-1 text-xs text-ag-textSecondary shadow-soft">
+        <div className="hidden md:flex items-center space-x-1.5 rounded-xl border border-ag-border bg-ag-panel px-2.5 py-1 text-xs text-ag-textSecondary shadow-soft">
           <Sparkles className="h-3.5 w-3.5 text-amber-500 shrink-0" />
           <select
             value={selectedModel}
@@ -505,7 +517,7 @@ export const Header: React.FC = () => {
 
         {/* 思考深度 (Thinking Depth / Reasoning Budget Selector) */}
         <div
-          className="flex items-center space-x-1.5 rounded-xl border border-ag-border bg-ag-panel px-2.5 py-1 text-xs text-ag-textSecondary shadow-soft transition-all"
+          className="hidden md:flex items-center space-x-1.5 rounded-xl border border-ag-border bg-ag-panel px-2.5 py-1 text-xs text-ag-textSecondary shadow-soft transition-all"
           title={t('layout.header.thinkingDepthTitle')}
         >
           <Brain className="h-3.5 w-3.5 text-purple-500 shrink-0" />
@@ -533,13 +545,15 @@ export const Header: React.FC = () => {
         </div>
 
         {/* Token Metrics & Dual-Layer Cost Popover */}
-        <TokenCostPopover
-          tokenUsage={tokenUsage}
-          usageBreakdown={usageBreakdown}
-          selectedProvider={selectedProvider}
-          selectedModel={selectedModel}
-          onOpenDecisionAnalytics={() => openSettingsTab('decision')}
-        />
+        <div className="hidden sm:block">
+          <TokenCostPopover
+            tokenUsage={tokenUsage}
+            usageBreakdown={usageBreakdown}
+            selectedProvider={selectedProvider}
+            selectedModel={selectedModel}
+            onOpenDecisionAnalytics={() => openSettingsTab('decision')}
+          />
+        </div>
 
         {/* Command Palette Trigger */}
         <button
@@ -547,7 +561,7 @@ export const Header: React.FC = () => {
           data-testid="command-palette-trigger"
           onClick={() => setCommandPaletteOpen(true)}
           aria-label={t('layout.header.commandPaletteTitle')}
-          className="flex items-center justify-center rounded-xl border border-ag-border bg-ag-panel p-1.5 text-ag-textMuted hover:border-ag-primary/50 hover:bg-ag-sidebar hover:text-ag-textPrimary transition-all shadow-soft cursor-pointer"
+          className="hidden sm:flex items-center justify-center rounded-xl border border-ag-border bg-ag-panel p-1.5 text-ag-textMuted hover:border-ag-primary/50 hover:bg-ag-sidebar hover:text-ag-textPrimary transition-all shadow-soft cursor-pointer"
           title={t('layout.header.commandPaletteTitle')}
         >
           <Command className="h-3.5 w-3.5 text-ag-primary" />
@@ -607,11 +621,11 @@ export const Header: React.FC = () => {
         {/* Settings Button */}
         <button
           onClick={() => setSettingsOpen(true)}
-          className="flex items-center space-x-1.5 rounded-xl border border-ag-border bg-ag-panel px-3 py-1 text-xs font-medium text-ag-textSecondary hover:border-ag-primary/50 hover:bg-ag-sidebar hover:text-ag-textPrimary transition-all shadow-soft cursor-pointer"
+          className="flex items-center space-x-1 rounded-xl border border-ag-border bg-ag-panel px-2 sm:px-3 py-1 text-xs font-medium text-ag-textSecondary hover:border-ag-primary/50 hover:bg-ag-sidebar hover:text-ag-textPrimary transition-all shadow-soft cursor-pointer"
           title={t('layout.header.settingsTitle')}
         >
           <SettingsIcon className="h-3.5 w-3.5 text-ag-primary" />
-          <span>{t('layout.header.settings')}</span>
+          <span className="hidden sm:inline">{t('layout.header.settings')}</span>
         </button>
       </div>
     </header>

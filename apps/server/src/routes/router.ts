@@ -107,6 +107,9 @@ export class Router {
       url.pathname === '/api/auth/google/callback' ||
       url.pathname === '/api/mcp/oauth/callback';
     const isPublicOAuthCallback = isOAuthCallbackPath && method === 'GET';
+    // External inbound webhooks authenticate via mandatory HMAC-SHA256 signature verified in the route handler.
+    const isPublicInboundWebhook =
+      method === 'POST' && /^\/api\/automations\/inbound\/[^/]+$/.test(url.pathname);
 
     // 4. Reject cross-origin and cross-site state-changing or side-effectful GET requests (CSRF protection)
     const isStateChanging =
@@ -147,7 +150,7 @@ export class Router {
     }
 
     // 5. When authToken is configured, enforce authentication for all protected /api/* and /auth/* routes
-    if (ctx.authToken && !isPublicOAuthCallback) {
+    if (ctx.authToken && !isPublicOAuthCallback && !isPublicInboundWebhook) {
       const isProtected = url.pathname.startsWith('/api/') || url.pathname.startsWith('/auth/');
       if (isProtected) {
         const providedToken = extractAuthTokenFromRequest(req, url);

@@ -1213,6 +1213,59 @@ export const createWorkspaceSlice: StateCreator<AgentStoreState, [], [], Workspa
             break;
           }
 
+          case 'automation:updated': {
+            if (msg.payload?.automation) {
+              get().handleAutomationUpdated(msg.payload.automation);
+            }
+            break;
+          }
+
+          case 'automation:deleted': {
+            if (msg.payload?.automationId) {
+              get().handleAutomationDeleted(msg.payload.automationId);
+            }
+            break;
+          }
+
+          case 'automation:run:started': {
+            if (msg.payload?.automationId && msg.payload?.run) {
+              get().handleAutomationRunStarted(msg.payload.automationId, msg.payload.run);
+            }
+            break;
+          }
+
+          case 'automation:run:completed': {
+            if (msg.payload?.automationId && msg.payload?.run && msg.payload?.automation) {
+              get().handleAutomationRunCompleted(
+                msg.payload.automationId,
+                msg.payload.run,
+                msg.payload.automation,
+              );
+            }
+            break;
+          }
+
+          case 'automation:draft': {
+            if (msg.payload?.draft) {
+              get().handleAutomationDraft(msg.payload.draft);
+            }
+            break;
+          }
+
+          case 'automation:notification': {
+            if (msg.payload?.notification) {
+              get().handleAutomationNotification(msg.payload);
+            }
+            break;
+          }
+
+          case 'automation:trigger:event': {
+            if (msg.payload) {
+              get().handleAutomationTriggerEvent(msg.payload);
+            }
+            break;
+          }
+
           case 'session:compacted': {
             const { sessions, currentSessionId } = get();
             const targetSessionId = msg.payload.sessionId || currentSessionId;

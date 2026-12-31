@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Clock,
   Code2,
   Cpu,
   Download,
@@ -172,6 +173,14 @@ export const CommandPalette: React.FC = () => {
           setActiveWorkspaceView(
             activeWorkspaceView === 'orchestrator' ? 'chat' : 'orchestrator',
           ),
+      },
+      {
+        id: 'action-open-automations',
+        category: quickCategory,
+        label: t('layout.commandPalette.openAutomationsTitle'),
+        subtitle: t('layout.commandPalette.openAutomationsSubtitle'),
+        icon: <Clock className="h-3.5 w-3.5 text-emerald-500" />,
+        onExecute: () => setActiveWorkspaceView('automations'),
       },
       {
         id: 'action-diff-review',

@@ -234,4 +234,29 @@ export const zhCN: ServerMessageCatalog = {
   'hooks.nameString': 'name 必须为字符串',
   'hooks.matcherInvalid': 'matcher 必须为不超过 {max} 个字符的字符串',
   'hooks.envInvalid': 'env 必须为合法环境变量名称映射至字符串（不含 NUL 字符）的对象',
+
+  // Automation routes
+  'automation.notFound': "找不到自动化任务 '{id}'",
+  'automation.runNotFound': "找不到自动化任务 '{id}' 的执行记录 '{runId}'",
+  'automation.inputRequired': 'input 必须为非空字符串',
+  'automation.nameRequired': 'name 必须为非空字符串',
+  'automation.promptRequired': 'prompt 必须为非空字符串',
+  'automation.cronRequired': 'cronExpression 必须为非空字符串',
+  'automation.invalidScope': '无效的 scope，应为 workspace 或 global',
+  'automation.invalidEnabled': 'enabled 必须为布尔值',
+  'automation.invalidGrantsArray': 'grants 必须为非空的窄授权数组',
+  'automation.invalidImportPayload': '无效的自动化导出 JSON 格式（预期 schemaVersion 为 1）',
+  'automation.invalidMode': '无效的执行模式，应为 trial 或 strict',
+  'automation.templateIdRequired': 'templateId 必须为非空字符串',
+  'automation.invalidStatusFilter': '无效的状态筛选值',
+  'automation.webhookNotFound': "找不到 Webhook '{webhookId}'",
+  'automation.webhookNameRequired': 'webhook 名称为必填字段',
+  'automation.webhookUrlRequired': 'webhook URL 为必填字段',
+  'automation.agentBoardSecretRejected': "禁止将敏感字段 '{field}' 写入 agentBoard 自动化定义，请改用 PUT /api/automations/agent-board/config 存入加密保险库。",
+  'automation.invalidEventKind':
+    '无效的事件触发类型，应为 git_push、file_change、webhook 或 ci_failure',
+  'automation.invalidEventOutcome': '无效的事件触发结果筛选值',
+  'automation.webhookSecretRequired': 'secret 必须为非空字符串',
+  'automation.triggerSecretDisallowed':
+    "禁止将敏感字段 '{field}' 写入 triggers 自动化定义，请改用 POST /api/automations/:id/webhook-secret 存入加密保险库。",
 };

@@ -4,7 +4,15 @@ import type {
   AgentStatus,
   AnthropicAuthInfo,
   AppLocale,
+  ApproveAutomationGrantInput,
+  AutomationDraft,
+  AutomationExportPayload,
+  AutomationRunRecord,
+  AutomationScope,
+  AutomationWithHistory,
   ChatMessage,
+  CreateAutomationInput,
+  UpdateAutomationInput,
   ChatSession,
   CreateMemoryInput,
   EpisodicRecallItem,
@@ -129,7 +137,7 @@ export interface QueuedPromptItem {
   createdAt: number;
 }
 
-export type WorkspaceViewMode = 'chat' | 'orchestrator' | 'mcp-app';
+export type WorkspaceViewMode = 'chat' | 'orchestrator' | 'automations' | 'mcp-app';
 
 export interface ActiveAuxMcpAppState {
   appId: string;
@@ -469,4 +477,161 @@ export interface MemorySliceActions {
 
 export type MemorySlice = MemorySliceState & MemorySliceActions;
 
-export type AgentStoreState = ChatSlice & WorkspaceSlice & SettingsSlice & AuthSlice & MemorySlice;
+export type AutomationSubTab = 'overview' | 'events' | 'templates' | 'cost' | 'notifications';
+
+export interface AutomationSliceState {
+  automations: AutomationWithHistory[];
+  selectedAutomationId: string | null;
+  automationActiveSubTab: AutomationSubTab;
+  isLoadingAutomations: boolean;
+  isRunningAutomationId: string | null;
+  isDraftingAutomation: boolean;
+  automationError: string | null;
+  automationModalOpen: boolean;
+  automationEditingId: string | null;
+  automationDraft: AutomationDraft | null;
+  automationTemplateForModal: import('@harni/types').AutomationTemplate | null;
+  automationTemplates: import('@harni/types').AutomationTemplate[];
+  automationRunsFiltered: import('@harni/types').AutomationRunWithMeta[];
+  automationCostOverview: import('@harni/types').AutomationCostOverview | null;
+  automationNotificationSettings: import('@harni/types').AutomationNotificationSettings | null;
+  automationNotificationDeliveries: import('@harni/types').AutomationNotificationDeliveryRecord[];
+  automationLiveNotifications: import('@harni/types').AutomationNotificationPayload[];
+  automationAgentBoardStatus: import('@harni/types').AutomationAgentBoardGlobalStatus | null;
+  automationAgentBoardCatalog: import('@harni/types').AutomationAgentBoardCatalog | null;
+  automationTriggerEvents: import('@harni/types').AutomationTriggerAuditRecord[];
+  automationConditionOverview: import('@harni/types').AutomationConditionOverview | null;
+  automationDaemonStatus: import('@harni/types').AutomationDaemonStatus | null;
+}
+
+export interface AutomationSliceActions {
+  fetchAutomations: (options?: { scope?: AutomationScope; workspaceRoot?: string }) => Promise<void>;
+  setSelectedAutomationId: (id: string | null) => void;
+  setAutomationActiveSubTab: (tab: AutomationSubTab) => void;
+  openAutomationCreateModal: (draft?: AutomationDraft | null) => void;
+  openAutomationTemplateModal: (template: import('@harni/types').AutomationTemplate) => void;
+  openAutomationEditModal: (id: string) => void;
+  closeAutomationModal: () => void;
+  draftAutomationFromNL: (input: string, timezone?: string) => Promise<AutomationDraft | null>;
+  createAutomation: (input: CreateAutomationInput) => Promise<AutomationWithHistory | null>;
+  createAutomationFromTemplate: (
+    input: import('@harni/types').ApplyAutomationTemplateInput,
+  ) => Promise<AutomationWithHistory | null>;
+  updateAutomation: (id: string, patch: UpdateAutomationInput) => Promise<AutomationWithHistory | null>;
+  deleteAutomation: (id: string) => Promise<boolean>;
+  toggleAutomationEnabled: (id: string, enabled: boolean) => Promise<AutomationWithHistory | null>;
+  runAutomationNow: (
+    id: string,
+    mode?: 'trial' | 'strict',
+  ) => Promise<{ run: AutomationRunRecord; automation: AutomationWithHistory } | null>;
+  approveAutomationGrants: (
+    id: string,
+    grants: ApproveAutomationGrantInput[],
+  ) => Promise<AutomationWithHistory | null>;
+  revokeAutomationGrant: (id: string, grantId: string) => Promise<AutomationWithHistory | null>;
+  acceptAutomationRunDiff: (
+    automationId: string,
+    runId: string,
+    options?: { commitMessage?: string; force?: boolean },
+  ) => Promise<boolean>;
+  discardAutomationRunDiff: (automationId: string, runId: string) => Promise<boolean>;
+  exportAutomationsJson: (
+    scope: AutomationScope,
+    workspaceRoot?: string,
+  ) => Promise<AutomationExportPayload | null>;
+  fetchAutomationTemplates: () => Promise<void>;
+  fetchFilteredAutomationRuns: (
+    filter?: import('@harni/types').ListAutomationRunsFilter,
+  ) => Promise<void>;
+  fetchAutomationCostOverview: (options?: {
+    scope?: AutomationScope;
+    workspaceRoot?: string;
+  }) => Promise<void>;
+  fetchAutomationNotificationSettings: () => Promise<void>;
+  updateAutomationNotificationSettings: (patch: {
+    desktopEnabled?: boolean;
+    desktopEvents?: import('@harni/types').AutomationNotificationEventType[];
+    webhookEnabled?: boolean;
+  }) => Promise<void>;
+  createAutomationWebhook: (
+    input: import('@harni/types').CreateAutomationWebhookInput,
+  ) => Promise<import('@harni/types').AutomationWebhookTarget | null>;
+  updateAutomationWebhook: (
+    webhookId: string,
+    patch: import('@harni/types').UpdateAutomationWebhookInput,
+  ) => Promise<import('@harni/types').AutomationWebhookTarget | null>;
+  deleteAutomationWebhook: (webhookId: string) => Promise<boolean>;
+  testAutomationWebhook: (
+    webhookId: string,
+  ) => Promise<import('@harni/types').AutomationNotificationDeliveryRecord | null>;
+  fetchAutomationNotificationDeliveries: (options?: {
+    automationId?: string;
+    channel?: 'desktop' | 'webhook';
+    status?: 'sent' | 'failed' | 'skipped';
+    limit?: number;
+  }) => Promise<void>;
+  fetchAutomationAgentBoardStatus: () => Promise<void>;
+  updateAutomationAgentBoardConfig: (input: {
+    defaultEndpointUrl?: string | null;
+    token?: string;
+    clearToken?: boolean;
+  }) => Promise<void>;
+  discoverAutomationAgentBoard: (options?: {
+    transport?: import('@harni/types').AutomationAgentBoardTransport;
+    mcpServerName?: string;
+    endpointUrl?: string;
+  }) => Promise<void>;
+  dismissAutomationLiveNotification: (notificationId: string) => void;
+  fetchAutomationTriggerEvents: (filter?: {
+    automationId?: string;
+    kind?: import('@harni/types').AutomationEventTriggerKind;
+    outcome?: import('@harni/types').AutomationTriggerEventOutcome;
+    limit?: number;
+  }) => Promise<void>;
+  fetchAutomationConditionOverview: (options?: {
+    scope?: AutomationScope;
+    workspaceRoot?: string;
+  }) => Promise<void>;
+  fetchAutomationDaemonStatus: () => Promise<void>;
+  dispatchAutomationEvent: (
+    payload: import('@harni/types').AutomationInboundEvent & {
+      automationId?: string;
+      workspaceRoot?: string;
+    },
+  ) => Promise<Array<{
+    automationId?: string;
+    auditRecord: import('@harni/types').AutomationTriggerAuditRecord;
+    run?: AutomationRunRecord;
+  }> | null>;
+  setAutomationInboundSecret: (
+    id: string,
+    secret: string,
+  ) => Promise<AutomationWithHistory | null>;
+  clearAutomationInboundSecret: (id: string) => Promise<AutomationWithHistory | null>;
+  handleAutomationTriggerEvent: (
+    record: import('@harni/types').AutomationTriggerAuditRecord,
+  ) => void;
+  handleAutomationUpdated: (automation: AutomationWithHistory) => void;
+  handleAutomationDeleted: (automationId: string) => void;
+  handleAutomationRunStarted: (automationId: string, run: AutomationRunRecord) => void;
+  handleAutomationRunCompleted: (
+    automationId: string,
+    run: AutomationRunRecord,
+    automation: AutomationWithHistory,
+  ) => void;
+  handleAutomationDraft: (draft: AutomationDraft) => void;
+  handleAutomationNotification: (payload: {
+    notification: import('@harni/types').AutomationNotificationPayload;
+    delivery?: import('@harni/types').AutomationNotificationDeliveryRecord;
+    desktopEnabled: boolean;
+  }) => void;
+}
+
+export type AutomationSlice = AutomationSliceState & AutomationSliceActions;
+
+export type AgentStoreState = ChatSlice &
+  WorkspaceSlice &
+  SettingsSlice &
+  AuthSlice &
+  MemorySlice &
+  AutomationSlice;

@@ -1,12 +1,14 @@
 import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { VALID_VERIFICATION_STAGES } from '@harni/agent-core';
 import {
+  isAutomationEventTriggerKind,
   isOsSandboxBackend,
   isOsSandboxNetworkMode,
   isOsSandboxUnavailableBehavior,
   isSupportedLocale,
   validateSandboxDomainPattern,
   type AppLocale,
+  type AutomationEventTriggerKind,
   type OsSandboxBackend,
   type OsSandboxNetworkMode,
   type OsSandboxUnavailableBehavior,
@@ -105,13 +107,74 @@ export interface ParsedVerifyOptions {
   verbose: boolean;
 }
 
+export interface ParsedDaemonStartOptions {
+  cwd: string;
+  dbPath?: string;
+  port?: number;
+  host?: string;
+  foreground: boolean;
+  pidFile?: string;
+  logFile?: string;
+  pollGitMs: number;
+  watchFiles: boolean;
+  noHttp: boolean;
+  localOnly: boolean;
+  noDbCredentials: boolean;
+  noDotenv: boolean;
+  format: OutputFormat;
+}
+
+export interface ParsedDaemonStopOptions {
+  pidFile?: string;
+  format: OutputFormat;
+}
+
+export interface ParsedDaemonStatusOptions {
+  pidFile?: string;
+  format: OutputFormat;
+}
+
+export interface ParsedDaemonLogsOptions {
+  logFile?: string;
+  lines: number;
+  format: OutputFormat;
+}
+
+export interface ParsedTriggerOptions {
+  kind: AutomationEventTriggerKind;
+  automationId?: string;
+  cwd: string;
+  dbPath?: string;
+  branch?: string;
+  ref?: string;
+  commit?: string;
+  beforeSha?: string;
+  files: string[];
+  ciStatus?: string;
+  ciWorkflow?: string;
+  ciJob?: string;
+  ciRunUrl?: string;
+  ciErrorSummary?: string;
+  source?: string;
+  eventId?: string;
+  payloadSummary?: string;
+  noDbCredentials: boolean;
+  noDotenv: boolean;
+  format: OutputFormat;
+}
+
 export type ParsedCliCommand =
-  | { kind: 'help'; topic: 'root' | 'exec' | 'verify' | 'sandbox' | 'hooks' }
+  | { kind: 'help'; topic: 'root' | 'exec' | 'verify' | 'sandbox' | 'hooks' | 'daemon' | 'trigger' }
   | { kind: 'version' }
   | { kind: 'exec'; options: ParsedExecOptions }
   | { kind: 'verify'; options: ParsedVerifyOptions }
   | { kind: 'sandbox-status'; options: ParsedSandboxStatusOptions }
-  | { kind: 'hooks-status'; options: ParsedHooksStatusOptions };
+  | { kind: 'hooks-status'; options: ParsedHooksStatusOptions }
+  | { kind: 'daemon-start'; options: ParsedDaemonStartOptions }
+  | { kind: 'daemon-stop'; options: ParsedDaemonStopOptions }
+  | { kind: 'daemon-status'; options: ParsedDaemonStatusOptions }
+  | { kind: 'daemon-logs'; options: ParsedDaemonLogsOptions }
+  | { kind: 'trigger'; options: ParsedTriggerOptions };
 
 export interface ParseCliArgsOptions {
   defaultCwd?: string;
@@ -224,6 +287,64 @@ const HOOKS_STATUS_OPTIONS = {
   ...HOOKS_CLI_OPTIONS,
   'db-path': { type: 'string' },
   'no-db-credentials': { type: 'boolean' },
+  help: { type: 'boolean', short: 'h' },
+} as const satisfies NonNullable<ParseArgsConfig['options']>;
+
+const DAEMON_START_OPTIONS = {
+  cwd: { type: 'string' },
+  'db-path': { type: 'string' },
+  port: { type: 'string' },
+  host: { type: 'string' },
+  foreground: { type: 'boolean' },
+  'pid-file': { type: 'string' },
+  'state-file': { type: 'string' },
+  'log-file': { type: 'string' },
+  'poll-git-ms': { type: 'string' },
+  'watch-files': { type: 'boolean' },
+  'no-watch-files': { type: 'boolean' },
+  'no-http': { type: 'boolean' },
+  'local-only': { type: 'boolean' },
+  'no-db-credentials': { type: 'boolean' },
+  'no-dotenv': { type: 'boolean' },
+  format: { type: 'string', short: 'f' },
+  help: { type: 'boolean', short: 'h' },
+} as const satisfies NonNullable<ParseArgsConfig['options']>;
+
+const DAEMON_STOP_STATUS_OPTIONS = {
+  'pid-file': { type: 'string' },
+  'state-file': { type: 'string' },
+  format: { type: 'string', short: 'f' },
+  help: { type: 'boolean', short: 'h' },
+} as const satisfies NonNullable<ParseArgsConfig['options']>;
+
+const DAEMON_LOGS_OPTIONS = {
+  'log-file': { type: 'string' },
+  lines: { type: 'string', short: 'n' },
+  format: { type: 'string', short: 'f' },
+  help: { type: 'boolean', short: 'h' },
+} as const satisfies NonNullable<ParseArgsConfig['options']>;
+
+const TRIGGER_OPTIONS = {
+  kind: { type: 'string' },
+  'automation-id': { type: 'string' },
+  cwd: { type: 'string' },
+  'db-path': { type: 'string' },
+  branch: { type: 'string' },
+  ref: { type: 'string' },
+  commit: { type: 'string' },
+  'before-sha': { type: 'string' },
+  files: { type: 'string', multiple: true },
+  'ci-status': { type: 'string' },
+  'ci-workflow': { type: 'string' },
+  'ci-job': { type: 'string' },
+  'ci-run-url': { type: 'string' },
+  'ci-error': { type: 'string' },
+  source: { type: 'string' },
+  'event-id': { type: 'string' },
+  summary: { type: 'string' },
+  'no-db-credentials': { type: 'boolean' },
+  'no-dotenv': { type: 'boolean' },
+  format: { type: 'string', short: 'f' },
   help: { type: 'boolean', short: 'h' },
 } as const satisfies NonNullable<ParseArgsConfig['options']>;
 
@@ -734,7 +855,174 @@ export function parseCliArgs(
     if (target === 'verify') return { kind: 'help', topic: 'verify' };
     if (target === 'sandbox') return { kind: 'help', topic: 'sandbox' };
     if (target === 'hooks') return { kind: 'help', topic: 'hooks' };
+    if (target === 'daemon') return { kind: 'help', topic: 'daemon' };
+    if (target === 'trigger') return { kind: 'help', topic: 'trigger' };
     return { kind: 'help', topic: 'root' };
+  }
+
+  if (first === 'daemon') {
+    const sub = argv[1];
+    if (!sub || sub === '--help' || sub === '-h' || sub === 'help') {
+      return { kind: 'help', topic: 'daemon' };
+    }
+    if (sub === 'start') {
+      const parsed = parseStrictArgs(argv.slice(2), DAEMON_START_OPTIONS);
+      if (parsed.values.help) {
+        return { kind: 'help', topic: 'daemon' };
+      }
+      if (parsed.positionals.length > 0) {
+        throw new CliUsageError(
+          `Unexpected positional argument '${parsed.positionals[0]}' for 'daemon start'.`,
+        );
+      }
+      let watchFiles = true;
+      for (const token of parsed.tokens) {
+        if (token.kind !== 'option') continue;
+        if (token.name === 'watch-files') watchFiles = true;
+        if (token.name === 'no-watch-files') watchFiles = false;
+      }
+      const port =
+        parsed.values.port !== undefined
+          ? parseIntegerFlag('--port', parsed.values.port, 0, 0)
+          : undefined;
+      if (port !== undefined && port > 65535) {
+        throw new CliUsageError(`Invalid --port value '${parsed.values.port}'. Expected 0..65535.`);
+      }
+      const pollGitMs = parseIntegerFlag('--poll-git-ms', parsed.values['poll-git-ms'], 10_000, 0);
+      const pidFile =
+        parsed.values['pid-file']?.trim() || parsed.values['state-file']?.trim() || undefined;
+      return {
+        kind: 'daemon-start',
+        options: {
+          cwd: parsed.values.cwd?.trim() || defaultCwd,
+          dbPath: parsed.values['db-path']?.trim() || undefined,
+          port,
+          host: parsed.values.host?.trim() || undefined,
+          foreground: Boolean(parsed.values.foreground),
+          pidFile,
+          logFile: parsed.values['log-file']?.trim() || undefined,
+          pollGitMs,
+          watchFiles,
+          noHttp: Boolean(parsed.values['no-http']),
+          localOnly: Boolean(parsed.values['local-only']),
+          noDbCredentials: Boolean(parsed.values['no-db-credentials']),
+          noDotenv: Boolean(parsed.values['no-dotenv']),
+          format: parseOutputFormat(parsed.values.format),
+        },
+      };
+    }
+    if (sub === 'stop') {
+      const parsed = parseStrictArgs(argv.slice(2), DAEMON_STOP_STATUS_OPTIONS);
+      if (parsed.values.help) {
+        return { kind: 'help', topic: 'daemon' };
+      }
+      if (parsed.positionals.length > 0) {
+        throw new CliUsageError(
+          `Unexpected positional argument '${parsed.positionals[0]}' for 'daemon stop'.`,
+        );
+      }
+      const pidFile =
+        parsed.values['pid-file']?.trim() || parsed.values['state-file']?.trim() || undefined;
+      return {
+        kind: 'daemon-stop',
+        options: {
+          pidFile,
+          format: parseOutputFormat(parsed.values.format),
+        },
+      };
+    }
+    if (sub === 'status') {
+      const parsed = parseStrictArgs(argv.slice(2), DAEMON_STOP_STATUS_OPTIONS);
+      if (parsed.values.help) {
+        return { kind: 'help', topic: 'daemon' };
+      }
+      if (parsed.positionals.length > 0) {
+        throw new CliUsageError(
+          `Unexpected positional argument '${parsed.positionals[0]}' for 'daemon status'.`,
+        );
+      }
+      const pidFile =
+        parsed.values['pid-file']?.trim() || parsed.values['state-file']?.trim() || undefined;
+      return {
+        kind: 'daemon-status',
+        options: {
+          pidFile,
+          format: parseOutputFormat(parsed.values.format),
+        },
+      };
+    }
+    if (sub === 'logs') {
+      const parsed = parseStrictArgs(argv.slice(2), DAEMON_LOGS_OPTIONS);
+      if (parsed.values.help) {
+        return { kind: 'help', topic: 'daemon' };
+      }
+      if (parsed.positionals.length > 0) {
+        throw new CliUsageError(
+          `Unexpected positional argument '${parsed.positionals[0]}' for 'daemon logs'.`,
+        );
+      }
+      return {
+        kind: 'daemon-logs',
+        options: {
+          logFile: parsed.values['log-file']?.trim() || undefined,
+          lines: parseIntegerFlag('--lines', parsed.values.lines, 50, 1),
+          format: parseOutputFormat(parsed.values.format),
+        },
+      };
+    }
+    throw new CliUsageError(
+      `Unknown daemon subcommand '${sub}'. Expected one of: start, stop, status, logs.`,
+    );
+  }
+
+  if (first === 'trigger') {
+    const parsed = parseStrictArgs(argv.slice(1), TRIGGER_OPTIONS);
+    if (parsed.values.help) {
+      return { kind: 'help', topic: 'trigger' };
+    }
+    if (parsed.positionals.length > 0) {
+      throw new CliUsageError(
+        `Unexpected positional argument '${parsed.positionals[0]}' for 'trigger'.`,
+      );
+    }
+    const rawKind = parsed.values.kind?.trim();
+    if (!isAutomationEventTriggerKind(rawKind)) {
+      throw new CliUsageError(
+        `Missing or invalid --kind '${rawKind ?? ''}'. Expected one of: git_push, file_change, webhook, ci_failure.`,
+      );
+    }
+    const files: string[] = [];
+    for (const entry of parsed.values.files ?? []) {
+      for (const part of entry.split(',')) {
+        const trimmed = part.trim();
+        if (trimmed) files.push(trimmed);
+      }
+    }
+    return {
+      kind: 'trigger',
+      options: {
+        kind: rawKind,
+        automationId: parsed.values['automation-id']?.trim() || undefined,
+        cwd: parsed.values.cwd?.trim() || defaultCwd,
+        dbPath: parsed.values['db-path']?.trim() || undefined,
+        branch: parsed.values.branch?.trim() || undefined,
+        ref: parsed.values.ref?.trim() || undefined,
+        commit: parsed.values.commit?.trim() || undefined,
+        beforeSha: parsed.values['before-sha']?.trim() || undefined,
+        files: Array.from(new Set(files)),
+        ciStatus: parsed.values['ci-status']?.trim() || undefined,
+        ciWorkflow: parsed.values['ci-workflow']?.trim() || undefined,
+        ciJob: parsed.values['ci-job']?.trim() || undefined,
+        ciRunUrl: parsed.values['ci-run-url']?.trim() || undefined,
+        ciErrorSummary: parsed.values['ci-error']?.trim() || undefined,
+        source: parsed.values.source?.trim() || undefined,
+        eventId: parsed.values['event-id']?.trim() || undefined,
+        payloadSummary: parsed.values.summary?.trim() || undefined,
+        noDbCredentials: Boolean(parsed.values['no-db-credentials']),
+        noDotenv: Boolean(parsed.values['no-dotenv']),
+        format: parseOutputFormat(parsed.values.format),
+      },
+    };
   }
 
   if (first === 'hooks') {
@@ -901,8 +1189,75 @@ export function parseCliArgs(
 }
 
 export function formatHelpText(
-  topic: 'root' | 'exec' | 'verify' | 'sandbox' | 'hooks' = 'root',
+  topic: 'root' | 'exec' | 'verify' | 'sandbox' | 'hooks' | 'daemon' | 'trigger' = 'root',
 ): string {
+  if (topic === 'daemon') {
+    return [
+      'Usage: harni daemon <start|stop|status|logs> [options]',
+      '',
+      'Run and manage Harni as a self-hosted headless automation daemon on your own',
+      'machine or server (no cloud hosting).',
+      '',
+      'Subcommands:',
+      '  start                     Start the headless daemon (detached by default)',
+      '  stop                      Stop the running background daemon',
+      '  status                    Inspect daemon PID, uptime, stats, and log location',
+      '  logs                      Print recent lines from the daemon log file',
+      '',
+      'Start Options:',
+      '  --cwd <dir>               Default workspace root (default: current directory)',
+      '  --db-path <path>          SQLite DB path (default: ~/.harni/harni.db)',
+      '  --port <n>                Enable local HTTP inbound webhook server on port <n>',
+      '  --host <ip>               Bind host for HTTP listener (default: 127.0.0.1)',
+      '  --no-http                 Disable HTTP inbound webhook listener',
+      '  --foreground              Run in foreground (recommended for systemd / Docker)',
+      '  --pid-file <path>         State/PID file path (default: ~/.harni/daemon.json)',
+      '  --log-file <path>         Log file path (default: ~/.harni/logs/automation-daemon.log)',
+      '  --poll-git-ms <ms>        Git ref poll interval in ms; 0 disables (default: 10000)',
+      '  --no-watch-files          Disable fs.watch workspace monitoring',
+      '  --local-only              Enforce local-only endpoints',
+      '  --no-db-credentials       Do not read stored credentials from harni.db',
+      '  --no-dotenv               Do not load workspace .env',
+      '  -f, --format <fmt>        Output format: text | json (default: text)',
+      '',
+      'Logs Options:',
+      '  --log-file <path>         Daemon log file path',
+      '  -n, --lines <n>           Number of trailing lines to print (default: 50)',
+      '  -f, --format <fmt>        Output format: text | json (default: text)',
+    ].join('\n');
+  }
+
+  if (topic === 'trigger') {
+    return [
+      'Usage: harni trigger --kind <git_push|file_change|webhook|ci_failure> [options]',
+      '',
+      'Dispatch an automation trigger event directly against the local SQLite store',
+      '(ideal for Git hooks like post-push/post-commit or CI scripts).',
+      '',
+      'Options:',
+      '  --kind <kind>             Event kind: git_push | file_change | webhook | ci_failure',
+      '  --automation-id <id>      Target a specific automation ID (optional)',
+      '  --cwd <dir>               Workspace root (default: current directory)',
+      '  --db-path <path>          SQLite DB path (default: ~/.harni/harni.db)',
+      '  --branch <name>           Git branch name',
+      '  --ref <ref>               Git ref name (e.g. refs/heads/main)',
+      '  --commit <sha>            Git commit SHA',
+      '  --before-sha <sha>        Previous Git commit SHA',
+      '  --files <a,b>             Comma-separated changed file paths (repeatable)',
+      '  --ci-status <status>      CI status (e.g. failure, timed_out)',
+      '  --ci-workflow <name>      CI workflow name',
+      '  --ci-job <name>           CI job name',
+      '  --ci-run-url <url>        CI run URL',
+      '  --ci-error <text>         CI error summary',
+      '  --source <name>           Event source label (default: cli_trigger)',
+      '  --event-id <id>           Deduplication event ID',
+      '  --summary <text>          Short payload summary',
+      '  --no-db-credentials       Do not read stored credentials from harni.db',
+      '  --no-dotenv               Do not load workspace .env',
+      '  -f, --format <fmt>        Output format: text | json (default: text)',
+    ].join('\n');
+  }
+
   if (topic === 'hooks') {
     return [
       'Usage: harni hooks status [options]',
@@ -1057,9 +1412,11 @@ export function formatHelpText(
     '  harni exec [prompt|-] [options]   Run a headless coding agent task',
     '  harni -p <prompt> [options]       Shorthand for harni exec',
     '  harni verify [options]            Run verification pipeline without LLM',
+    '  harni daemon <cmd> [options]      Manage self-hosted headless automation daemon',
+    '  harni trigger --kind <k> [opts]   Dispatch automation trigger event (git hook / CI)',
     '  harni sandbox status [options]    Inspect OS sandbox capabilities',
     '  harni hooks status [options]      Inspect lifecycle hooks configuration',
-    '  harni help [exec|verify|sandbox|hooks]  Show command help',
+    '  harni help [exec|verify|daemon|trigger|sandbox|hooks]  Show command help',
     '',
     'Global Options:',
     '  -h, --help                        Show help',

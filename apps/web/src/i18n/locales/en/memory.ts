@@ -153,4 +153,11 @@ export const memory = {
     promoteRule: 'Promote to Rule',
     promoteSkill: 'Promote to Skill',
   },
+  inlineEdit: {
+    unsavedBadge: 'Unsaved changes',
+    draftBadge: 'Unsaved draft',
+    draftPreservedNotice: 'Saved an unsaved draft for "{title}". Click Edit to continue.',
+    discardDraft: 'Discard draft',
+    dismissDraftNoticeAriaLabel: 'Dismiss draft notice',
+  },
 } as const;

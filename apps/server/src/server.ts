@@ -2,7 +2,17 @@ import * as http from 'node:http';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { WebSocketServer } from 'ws';
-import { AgentCoreEngine, MemoryService, SqliteMemoryStore } from '@harni/agent-core';
+import {
+  AgentCoreEngine,
+  AutomationService,
+  MemoryService,
+  SqliteAutomationStore,
+  SqliteMemoryStore,
+  defaultMaskSecret,
+  getDefaultDaemonStateFilePath,
+  type AutomationCredentialResolver,
+  type AutomationSecretVault,
+} from '@harni/agent-core';
 import type { MemoryLearningMode } from '@harni/types';
 import type { AppInstance, ReadBodyOptions, ServerConfig, ServerContext } from './types/server.js';
 import { FSService } from './services/fsService.js';
@@ -41,6 +51,9 @@ import { registerDecisionRoutes, syncDecisionConfigFromDb } from './routes/decis
 import { registerSandboxRoutes, syncSandboxConfigFromDb } from './routes/sandbox.js';
 import { registerHooksRoutes, syncHooksConfigFromDb } from './routes/hooks.js';
 import { registerSwarmRoutes } from './routes/swarm.js';
+import { registerAutomationsRoutes } from './routes/automations.js';
+import { createReflectionLlmCallerFromConfig, resolveReflectionBaseUrl } from './services/reflectionLlmService.js';
+import { AnthropicAuthPage } from './services/anthropicAuthPage.js';
 import type { McpServerConfig } from '@harni/agent-core';
 import { AntigravityQuotaService } from './services/antigravityQuotaService.js';
 import { StaticFileService } from './services/staticFileService.js';
@@ -189,6 +202,130 @@ export function createApp(config: ServerConfig = {}): AppInstance {
     configuredAllowedRoots,
   });
 
+  const automationStore = new SqliteAutomationStore({
+    db: dbService.getDatabase(),
+    globalExportPath: config.automationGlobalExportPath,
+  });
+  const defaultAutomationCredentialResolver: AutomationCredentialResolver = async (automation) => {
+    const provider = automation.provider || config.defaultProvider || 'anthropic';
+    const localOnly = engine.isLocalOnlyMode();
+    let apiKey = dbService.getApiKey(provider, { oauthFallback: false }) || config.apiKey || undefined;
+    let baseURL = resolveReflectionBaseUrl(provider, dbService) ?? config.baseURL;
+    let anthropicOAuth = false;
+    let openaiOAuth = false;
+    let openaiAccountId: string | undefined;
+
+    if (!localOnly && provider === 'anthropic' && !apiKey) {
+      try {
+        const session = await AnthropicAuthPage.ensureSession(dbService);
+        if (session) {
+          apiKey = session.accessToken;
+          anthropicOAuth = true;
+          baseURL = undefined;
+        }
+      } catch {
+        // Ignore unavailable OAuth session
+      }
+    }
+    if (!localOnly && provider === 'openai' && !apiKey) {
+      try {
+        const session = await OpenAIAuthPage.ensureSession(dbService);
+        if (session) {
+          apiKey = session.accessToken;
+          openaiAccountId = session.accountId;
+          openaiOAuth = true;
+          baseURL = undefined;
+        }
+      } catch {
+        // Ignore unavailable OAuth session
+      }
+    }
+    return {
+      provider,
+      model: automation.model,
+      apiKey,
+      baseURL,
+      anthropicOAuth,
+      openaiOAuth,
+      openaiAccountId,
+    };
+  };
+
+  const defaultPromptGenerator =
+    config.automationPromptGenerator ??
+    (async (params) => {
+      const reflectionCfg = engine.getMemoryReflectionConfig();
+      const caller = createReflectionLlmCallerFromConfig(
+        reflectionCfg,
+        dbService,
+        params.workspaceRoot,
+        () => engine.isLocalOnlyMode(),
+      );
+      if (!caller) {
+        return '';
+      }
+      return caller(
+        [
+          `Create a crisp, self-contained automation prompt for the following task:`,
+          `Name: ${params.name}`,
+          `Schedule: ${params.cronExpression} (${params.timezone})`,
+          `Execution kind: ${params.executionKind}`,
+          `Workspace: ${params.workspaceRoot}`,
+          `User request: ${params.userInput}`,
+          `Return ONLY the self-contained prompt text that will be executed verbatim on each run.`,
+        ].join('\n'),
+        'You write concise, safe, self-contained prompts for scheduled coding/review automations. Never instruct reading .env or secrets.',
+      );
+    });
+
+  const automationSecretVault: AutomationSecretVault = {
+    getSecret: (key) => dbService.getAutomationSecret(key),
+    setSecret: (key, value) => dbService.setAutomationSecret(key, value),
+    deleteSecret: (key) => dbService.deleteAutomationSecret(key),
+    maskSecret: (value) => defaultMaskSecret(value),
+  };
+
+  const AGENT_BOARD_ENDPOINT_SETTING_KEY = 'automation_agent_board_endpoint';
+  const automationService = new AutomationService({
+    engine,
+    store: automationStore,
+    credentialResolver: config.automationCredentialResolver ?? defaultAutomationCredentialResolver,
+    promptGenerator: defaultPromptGenerator,
+    jitterFn: config.automationJitterFn,
+    nowFn: config.automationNowFn,
+    secretVault: automationSecretVault,
+    localOnlyModeGetter: () => engine.isLocalOnlyMode(),
+    webhookFetch: config.automationWebhookFetch,
+    webhookRetryBaseDelayMs: config.automationWebhookRetryBaseDelayMs,
+    getDefaultAgentBoardEndpoint: () => dbService.getSetting(AGENT_BOARD_ENDPOINT_SETTING_KEY),
+    setDefaultAgentBoardEndpoint: (endpointUrl) => {
+      dbService.setSetting(AGENT_BOARD_ENDPOINT_SETTING_KEY, endpointUrl ?? '');
+    },
+    agentBoardFetch: config.automationAgentBoardFetch,
+    agentBoardDispatcher: config.automationAgentBoardDispatcher,
+    executeTerminalCommand: async (cmd, cwd, onData) => ptyService.executeCommand(cmd, cwd, onData),
+  });
+  automationService.on('automation:updated', (payload) => {
+    wsHandler.broadcastEvent('automation:updated', payload);
+  });
+  automationService.on('automation:deleted', (payload) => {
+    wsHandler.broadcastEvent('automation:deleted', payload);
+  });
+  automationService.on('automation:run:started', (payload) => {
+    wsHandler.broadcastEvent('automation:run:started', payload);
+  });
+  automationService.on('automation:run:completed', (payload) => {
+    wsHandler.broadcastEvent('automation:run:completed', payload);
+  });
+  automationService.on('automation:notification', (payload) => {
+    wsHandler.broadcastEvent('automation:notification', payload);
+  });
+  automationService.on('automation:trigger:event', (payload) => {
+    wsHandler.broadcastEvent('automation:trigger:event', payload);
+  });
+  wsHandler.setAutomationService(automationService);
+  automationService.initialize();
+
   const serverContext: ServerContext = {
     workspaceRoot,
     approvedWorkspaceRoots,
@@ -202,6 +339,8 @@ export function createApp(config: ServerConfig = {}): AppInstance {
     ptyService,
     dbService,
     mcpOAuthService,
+    automationService,
+    automationDaemonStatePath: config.automationDaemonStatePath ?? getDefaultDaemonStateFilePath(),
     wsHandler,
   };
 
@@ -221,6 +360,7 @@ export function createApp(config: ServerConfig = {}): AppInstance {
   registerSandboxRoutes(router);
   registerHooksRoutes(router);
   registerSwarmRoutes(router);
+  registerAutomationsRoutes(router);
 
   const staticService = process.env.HARNI_STATIC_DIR
     ? new StaticFileService(process.env.HARNI_STATIC_DIR)
@@ -323,6 +463,7 @@ export function createApp(config: ServerConfig = {}): AppInstance {
 
   const stop = async (): Promise<void> => {
     OpenAIAuthPage.closeCallbackServer();
+    automationService.dispose();
     await engine.dispose();
     await fsService.close();
     return new Promise((resolve) => {
@@ -348,6 +489,7 @@ export function createApp(config: ServerConfig = {}): AppInstance {
     fsService,
     ptyService,
     dbService,
+    automationService,
     wsHandler,
     port,
     start,

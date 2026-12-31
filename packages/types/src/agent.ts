@@ -569,6 +569,13 @@ export interface ScheduleInfo {
   nextRunAt?: number;
   durationSeconds?: number;
   cronExpression?: string;
+  timezone?: string;
+  jitterMs?: number;
+  missedTriggerPolicy?: import('./automation.js').AutomationMissedTriggerPolicy;
+  overlapPolicy?: import('./automation.js').AutomationOverlapPolicy;
+  maxParallelRuns?: number;
+  expiresAt?: number;
+  scheduledFor?: number;
   timerCondition?: string;
   maxIterations?: number;
   iterations: number;

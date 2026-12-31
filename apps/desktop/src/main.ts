@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, Menu, session, shell, type Event } from 'electron';
+import { app, BrowserWindow, dialog, Menu, Notification, session, shell, type Event } from 'electron';
 import * as crypto from 'node:crypto';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
@@ -257,6 +257,38 @@ async function startBackend(): Promise<void> {
     host: '127.0.0.1',
     authToken: desktopAuthToken,
   });
+  serverApp.automationService.on(
+    'automation:notification',
+    (payload: {
+      notification?: {
+        title?: string;
+        body?: string;
+        severity?: 'info' | 'warning' | 'critical';
+      };
+      desktopEnabled?: boolean;
+    }) => {
+      if (!payload?.desktopEnabled || !payload.notification?.title) return;
+      if (!Notification.isSupported()) return;
+      try {
+        const osNotif = new Notification({
+          title: payload.notification.title,
+          body: payload.notification.body || '',
+          urgency: payload.notification.severity === 'critical' ? 'critical' : 'normal',
+          icon: resolveAppIcon(),
+        });
+        osNotif.on('click', () => {
+          if (mainWindow) {
+            if (mainWindow.isMinimized()) mainWindow.restore();
+            mainWindow.show();
+            mainWindow.focus();
+          }
+        });
+        osNotif.show();
+      } catch {
+        // Non-fatal: OS notification failure must not crash desktop shell
+      }
+    },
+  );
   await serverApp.start();
 }
 

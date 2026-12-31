@@ -3,6 +3,8 @@ import { Header } from './components/Layout/Header.js';
 import { LeftSidebar } from './components/Sidebar/LeftSidebar.js';
 import { ChatPanel } from './components/Chat/ChatPanel.js';
 import { OrchestratorPanel } from './components/Orchestrator/OrchestratorPanel.js';
+import { AutomationsPanel } from './components/Automations/AutomationsPanel.js';
+import { AutomationNotificationBanner } from './components/Automations/AutomationNotificationBanner.js';
 import { McpAppGlobalView } from './components/McpApps/McpAppGlobalView.js';
 import { DocumentViewerDrawer } from './components/Viewer/DocumentViewerDrawer.js';
 import { DiffReviewPanel } from './components/Viewer/DiffReviewPanel.js';
@@ -38,6 +40,9 @@ export function App() {
       {/* Git Diff Review Overlay */}
       <DiffReviewPanel />
 
+      {/* Proactive Automation Notification Banner */}
+      <AutomationNotificationBanner />
+
       {/* Top Application Navigation & Status Beacon */}
       <Header />
 
@@ -46,9 +51,11 @@ export function App() {
         {/* Left: Project Explorer & Conversation History */}
         <LeftSidebar />
 
-        {/* Right: Main Agent Conversation Workspace, Orchestrator Mission Control, or Global MCP App */}
+        {/* Right: Main Agent Conversation Workspace, Orchestrator Mission Control, Automations, or Global MCP App */}
         {activeWorkspaceView === 'orchestrator' ? (
           <OrchestratorPanel />
+        ) : activeWorkspaceView === 'automations' ? (
+          <AutomationsPanel />
         ) : activeWorkspaceView === 'mcp-app' ? (
           <McpAppGlobalView />
         ) : (

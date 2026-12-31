@@ -285,6 +285,12 @@ export class DBService
         updated_at INTEGER NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS automation_secrets (
+        key TEXT PRIMARY KEY,
+        encrypted_value TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
       CREATE INDEX IF NOT EXISTS idx_sessions_folder_id ON sessions(folder_id);
       CREATE INDEX IF NOT EXISTS idx_sessions_created_at ON sessions(created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_messages_session_id ON messages(session_id, timestamp ASC);
@@ -1130,6 +1136,52 @@ export class DBService
   public deleteApiKey(provider: string): void {
     const stmt = this.db.prepare('DELETE FROM credentials WHERE provider = ?');
     stmt.run(provider);
+  }
+
+  // --- Encrypted Automation Secrets Vault (isolated from LLM provider credentials) ---
+
+  public setAutomationSecret(key: string, plainValue: string): void {
+    const trimmed = plainValue.trim();
+    if (!trimmed) {
+      this.deleteAutomationSecret(key);
+      return;
+    }
+    const encrypted = this.security.encrypt(trimmed);
+    this.db
+      .prepare(`
+        INSERT INTO automation_secrets (key, encrypted_value, updated_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(key) DO UPDATE SET
+          encrypted_value = excluded.encrypted_value,
+          updated_at = excluded.updated_at
+      `)
+      .run(key, encrypted, Date.now());
+  }
+
+  public getAutomationSecret(key: string): string | null {
+    const row = this.db
+      .prepare('SELECT encrypted_value FROM automation_secrets WHERE key = ?')
+      .get(key) as { encrypted_value: string } | undefined;
+    if (!row?.encrypted_value) return null;
+    try {
+      const { plainText, migratedCipherText } = this.security.decryptAndMigrate(row.encrypted_value);
+      if (migratedCipherText) {
+        try {
+          this.db
+            .prepare('UPDATE automation_secrets SET encrypted_value = ?, updated_at = ? WHERE key = ?')
+            .run(migratedCipherText, Date.now(), key);
+        } catch {
+          // Non-fatal migration write error
+        }
+      }
+      return plainText || null;
+    } catch {
+      return null;
+    }
+  }
+
+  public deleteAutomationSecret(key: string): void {
+    this.db.prepare('DELETE FROM automation_secrets WHERE key = ?').run(key);
   }
 
   // --- Initial State and Bulk Import ---

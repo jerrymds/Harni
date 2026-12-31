@@ -14,6 +14,14 @@ import type {
 import type { CheckpointInfo, FileDiff, FileDiagnosticsResult, FileNode, WorkspaceInfo, WorktreeStatusInfo } from './files.js';
 import type { AppLocale } from './i18n.js';
 import type { MemoryItem, MemoryReflectionSummary } from './memory.js';
+import type {
+  AutomationDraft,
+  AutomationNotificationDeliveryRecord,
+  AutomationNotificationPayload,
+  AutomationRunRecord,
+  AutomationTriggerAuditRecord,
+  AutomationWithHistory,
+} from './automation.js';
 import type { McpAppDescriptor } from './mcpApps.js';
 import type { ToolCallRequest, ToolResult } from './tools.js';
 
@@ -134,6 +142,31 @@ export interface ServerToClientEvents {
   'mcp:apps:updated': {
     apps: McpAppDescriptor[];
   };
+  'automation:updated': {
+    automation: AutomationWithHistory;
+  };
+  'automation:deleted': {
+    automationId: string;
+  };
+  'automation:run:started': {
+    automationId: string;
+    run: AutomationRunRecord;
+  };
+  'automation:run:completed': {
+    automationId: string;
+    run: AutomationRunRecord;
+    automation: AutomationWithHistory;
+  };
+  'automation:draft': {
+    sessionId?: string;
+    draft: AutomationDraft;
+  };
+  'automation:notification': {
+    notification: AutomationNotificationPayload;
+    delivery?: AutomationNotificationDeliveryRecord;
+    desktopEnabled: boolean;
+  };
+  'automation:trigger:event': AutomationTriggerAuditRecord;
   'error': { code: string; message: string; sessionId?: string; taskId?: string; details?: unknown };
 }
 

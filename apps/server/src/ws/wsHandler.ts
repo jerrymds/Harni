@@ -1,7 +1,12 @@
 import type { WebSocket } from 'ws';
 import * as fsSync from 'node:fs';
 import * as path from 'node:path';
-import { type AgentCoreEngine, composeAntigravityModel, isPathWithinRoot } from '@harni/agent-core';
+import {
+  type AgentCoreEngine,
+  type AutomationService,
+  composeAntigravityModel,
+  isPathWithinRoot,
+} from '@harni/agent-core';
 import {
   isSupportedLocale,
   isUnsafeMetadataHost,
@@ -75,6 +80,7 @@ const ALLOWED_UNIX_SHELL_PATHS = new Set<string>([
 ]);
 
 const SWARM_SLASH_REGEX = /^\/swarm(?:\s+([\s\S]*))?$/i;
+const AUTOMATION_SLASH_REGEX = /^\/automation(?:\s+([\s\S]*))?$/i;
 
 const SWARM_COORDINATOR_DIRECTIVE = [
   '[SWARM COORDINATOR MODE]',
@@ -120,6 +126,7 @@ export class WebSocketHandler {
   private fsService: FSService;
   private ptyService: PTYService;
   private dbService?: DBService;
+  private automationService?: AutomationService;
 
   constructor(
     engine: AgentCoreEngine,
@@ -144,6 +151,10 @@ export class WebSocketHandler {
 
     this.bindEngineEvents();
     this.bindServiceEvents();
+  }
+
+  public setAutomationService(service: AutomationService): void {
+    this.automationService = service;
   }
 
   public broadcastEvent<K extends keyof ServerToClientEvents>(
@@ -727,6 +738,45 @@ export class WebSocketHandler {
             : this.dbService?.getSetting('strict_orchestration') === 'true';
 
         const trimmedLeadingPrompt = typeof prompt === 'string' ? prompt.trimStart() : '';
+        const automationSlashMatch = AUTOMATION_SLASH_REGEX.exec(trimmedLeadingPrompt);
+        if (automationSlashMatch && this.automationService) {
+          const description = (automationSlashMatch[1] ?? '').trim();
+          const targetInput =
+            description || 'Every weekday at 09:00 check open PRs and summarize findings';
+          this.automationService
+            .draftFromNaturalLanguage({
+              input: targetInput,
+              workspaceRoot: effectiveWorkspaceRoot,
+              scope: 'workspace',
+            })
+            .then((draft) => {
+              this.send(ws, 'automation:draft', { sessionId, draft });
+              this.send(ws, 'chat:token', {
+                sessionId,
+                text: `已產生自動化草稿「${draft.name}」（\`${draft.cronExpression}\` / \`${draft.timezone}\`，解析來源：${draft.parserSource}）。請於 Automations 分頁確認自包含 prompt 後再儲存（新建預設 paused）。`,
+              });
+              this.send(ws, 'task:status', {
+                status: 'completed',
+                taskId: '',
+                sessionId,
+              });
+            })
+            .catch((err: unknown) => {
+              const errorMsg = err instanceof Error ? err.message : String(err);
+              this.send(ws, 'error', {
+                code: 'AUTOMATION_DRAFT_ERROR',
+                message: errorMsg,
+                sessionId,
+              });
+              this.send(ws, 'task:status', {
+                status: 'error',
+                taskId: '',
+                sessionId,
+              });
+            });
+          break;
+        }
+
         const swarmSlashMatch = SWARM_SLASH_REGEX.exec(trimmedLeadingPrompt);
         const effectiveSubagentsEnabled = swarmSlashMatch ? true : subagentsEnabled;
         const effectivePrompt = swarmSlashMatch

@@ -151,7 +151,7 @@ export const LeftSidebar: React.FC = () => {
   };
 
   return (
-    <aside className="flex h-full w-72 flex-col border-r border-ag-border bg-ag-sidebar select-none shrink-0 z-10">
+    <aside className="hidden md:flex h-full w-72 flex-col border-r border-ag-border bg-ag-sidebar select-none shrink-0 z-10">
       {/* Top: Segmented Tab Control (Sessions vs Files) */}
       <div className="p-2.5 border-b border-ag-border bg-ag-panel/50">
         <div className="flex rounded-xl bg-ag-sidebar p-0.5 border border-ag-border text-xs">

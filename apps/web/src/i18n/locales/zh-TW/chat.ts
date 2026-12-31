@@ -84,6 +84,7 @@ export const chat: DeepStringRecord<typeof EnChat> = {
     skillBadge: 'Skill',
     commands: {
       swarmDesc: '啟動多代理人 Swarm 協作團隊',
+      automationDesc: '以自然語言建立自動化排程草稿',
       compactDesc: '壓縮對話上下文並自動搶救長期記憶',
       clearDesc: '清空當前對話紀錄',
       codeDesc: '切換至自主開發模式',

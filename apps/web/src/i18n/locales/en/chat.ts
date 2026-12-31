@@ -86,6 +86,7 @@ export const chat = {
     skillBadge: 'Skill',
     commands: {
       swarmDesc: 'Launch a multi-agent Swarm collaboration team',
+      automationDesc: 'Draft a scheduled automation from natural language',
       compactDesc: 'Compact conversation context and preserve long-term memories',
       clearDesc: 'Clear current conversation history',
       codeDesc: 'Switch to autonomous coding mode',

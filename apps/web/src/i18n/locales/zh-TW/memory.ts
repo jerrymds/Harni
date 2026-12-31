@@ -156,4 +156,11 @@ export const memory: DeepStringRecord<typeof EnMemory> = {
     promoteRule: '晉升規則',
     promoteSkill: '晉升技能',
   },
+  inlineEdit: {
+    unsavedBadge: '未儲存變更',
+    draftBadge: '未儲存草稿',
+    draftPreservedNotice: '已自動保留「{title}」的未儲存草稿，點編輯可繼續修改。',
+    discardDraft: '捨棄草稿',
+    dismissDraftNoticeAriaLabel: '關閉草稿提醒',
+  },
 };

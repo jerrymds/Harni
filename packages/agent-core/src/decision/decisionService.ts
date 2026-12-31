@@ -12,6 +12,10 @@ import {
   isDecisionProviderType,
   resolveDefaultDecisionAuthMode,
   roundUsd,
+  type AutomationCadence,
+  type AutomationConversationMode,
+  type AutomationDecisionIntent,
+  type AutomationExecutionKind,
   type DecisionAuthMode,
   type DecisionCallEvent,
   type DecisionCallEventInput,
@@ -62,6 +66,22 @@ export interface SubagentIntentDecision {
   usage?: DecisionUsage;
 }
 
+export type AutomationConditionReasonCategory =
+  | 'actionable_change'
+  | 'irrelevant_files'
+  | 'no_material_change'
+  | 'threshold_not_met';
+
+export interface AutomationConditionDecision {
+  decision: 'run' | 'skip';
+  reasonCategory: AutomationConditionReasonCategory;
+  confidence: number;
+  latencyMs: number;
+  provider: string;
+  model: string;
+  usage?: DecisionUsage;
+}
+
 export interface MemoryRerankOptions {
   topK?: number;
   minRelevance?: number;
@@ -99,6 +119,55 @@ const SUBAGENT_INTENT_CRITERIA: Record<SubagentTaskIntent, string> = {
   general:
     'Ambiguous, multi-purpose, orchestration, or general tasks that do not clearly fit a single specialized category.',
 };
+
+const VALID_AUTOMATION_CADENCES: ReadonlySet<string> = new Set<AutomationCadence>([
+  'hourly',
+  'daily',
+  'weekdays',
+  'weekly',
+  'monthly',
+  'custom',
+]);
+
+const VALID_AUTOMATION_EXECUTION_KINDS: ReadonlySet<string> = new Set<AutomationExecutionKind>([
+  'readonly',
+  'write',
+]);
+
+const VALID_AUTOMATION_CONVERSATION_MODES: ReadonlySet<string> = new Set<AutomationConversationMode>([
+  'new',
+  'reuse',
+]);
+
+const VALID_CONDITION_DECISIONS: ReadonlySet<string> = new Set<'run' | 'skip'>(['run', 'skip']);
+
+const VALID_CONDITION_REASON_CATEGORIES: ReadonlySet<string> =
+  new Set<AutomationConditionReasonCategory>([
+    'actionable_change',
+    'irrelevant_files',
+    'no_material_change',
+    'threshold_not_met',
+  ]);
+
+function isConditionDecisionValue(value: string): value is 'run' | 'skip' {
+  return VALID_CONDITION_DECISIONS.has(value);
+}
+
+function isConditionReasonCategory(value: string): value is AutomationConditionReasonCategory {
+  return VALID_CONDITION_REASON_CATEGORIES.has(value);
+}
+
+function isAutomationCadence(value: string): value is AutomationCadence {
+  return VALID_AUTOMATION_CADENCES.has(value);
+}
+
+function isAutomationExecutionKindLocal(value: string): value is AutomationExecutionKind {
+  return VALID_AUTOMATION_EXECUTION_KINDS.has(value);
+}
+
+function isAutomationConversationModeLocal(value: string): value is AutomationConversationMode {
+  return VALID_AUTOMATION_CONVERSATION_MODES.has(value);
+}
 
 function isSubagentTaskIntent(value: string): value is SubagentTaskIntent {
   return VALID_SUBAGENT_INTENTS.has(value);
@@ -782,6 +851,350 @@ export class DecisionService {
         latencyMs: Math.max(0, Date.now() - startTime),
         errorType: classifyDecisionError(err, signal),
         errorMessage: sanitizeDecisionErrorSummary(err),
+        ...contextMeta,
+      });
+      return null;
+    }
+  }
+
+  public async classifyAutomationIntent(
+    naturalLanguageInput: string,
+    signal?: AbortSignal,
+    context?: DecisionCallContext,
+  ): Promise<AutomationDecisionIntent | null> {
+    if (!this.isAvailable()) {
+      return null;
+    }
+
+    const trimmed = (naturalLanguageInput ?? '').trim();
+    if (!trimmed) {
+      return null;
+    }
+
+    const input =
+      trimmed.length > MAX_INTENT_INPUT_CHARS
+        ? trimmed.slice(0, MAX_INTENT_INPUT_CHARS)
+        : trimmed;
+
+    const provider = this.config.provider;
+    const model = this.config.model;
+    const baseURL = this.config.baseURL;
+    const contextMeta = {
+      ...(context?.sessionId ? { sessionId: context.sessionId } : {}),
+      ...(context?.taskId ? { taskId: context.taskId } : {}),
+    };
+    const startTime = Date.now();
+    try {
+      const client = this.createClient();
+      const response = await client.decide(
+        {
+          input,
+          questions: {
+            cadence: {
+              type: 'choice',
+              instructions: 'Classify the requested scheduling cadence for this automation task.',
+              criteria: {
+                hourly: 'Runs every hour or multiple times per hour.',
+                daily: 'Runs once every calendar day.',
+                weekdays: 'Runs on weekdays (Monday through Friday).',
+                weekly: 'Runs once per week on a specific day.',
+                monthly: 'Runs once per month.',
+                custom: 'Irregular or explicit cron schedule that does not match standard presets.',
+              },
+            },
+            executionKind: {
+              type: 'choice',
+              instructions: 'Determine whether the task only inspects/reports (readonly) or modifies repository files/code (write).',
+              criteria: {
+                readonly: 'Checks, summarizes, audits, inspects PRs/commits/tests, or produces a report without editing workspace files.',
+                write: 'Creates, edits, refactors, fixes, or generates files inside the workspace repository.',
+              },
+            },
+            conversationMode: {
+              type: 'choice',
+              instructions: 'Determine whether each scheduled run should start a fresh conversation (new) or continue previous context (reuse).',
+              criteria: {
+                new: 'Independent periodic check or report where each run starts cleanly.',
+                reuse: 'Stateful recurring workflow that builds directly on prior run history.',
+              },
+            },
+          },
+        },
+        signal,
+      );
+      const usageMeta = this.extractUsageTelemetry(
+        provider,
+        model,
+        baseURL,
+        response.usage,
+      );
+
+      const cadenceAns = response.answers.cadence;
+      const execAns = response.answers.executionKind;
+      const convAns = response.answers.conversationMode;
+
+      if (
+        !cadenceAns ||
+        cadenceAns.type !== 'choice' ||
+        !isAutomationCadence(cadenceAns.choice)
+      ) {
+        this.recordCallEvent({
+          feature: 'subagentIntent',
+          provider,
+          model,
+          outcome: 'failure',
+          latencyMs: response.latencyMs,
+          errorType: 'invalid_response',
+          errorMessage: 'Missing or invalid cadence answer for automation intent.',
+          detail: 'automation_intent',
+          ...contextMeta,
+          ...usageMeta,
+        });
+        return null;
+      }
+
+      const executionKind: AutomationExecutionKind =
+        execAns && execAns.type === 'choice' && isAutomationExecutionKindLocal(execAns.choice)
+          ? execAns.choice
+          : 'readonly';
+      const conversationMode: AutomationConversationMode =
+        convAns && convAns.type === 'choice' && isAutomationConversationModeLocal(convAns.choice)
+          ? convAns.choice
+          : 'new';
+
+      const confidence = Math.min(
+        cadenceAns.confidence,
+        execAns?.type === 'choice' ? execAns.confidence : cadenceAns.confidence,
+      );
+
+      if (confidence < this.config.minConfidence) {
+        this.recordCallEvent({
+          feature: 'subagentIntent',
+          provider,
+          model,
+          outcome: 'fallback',
+          latencyMs: response.latencyMs,
+          confidence,
+          detail: `automation_intent:cadence=${cadenceAns.choice},kind=${executionKind}`,
+          ...contextMeta,
+          ...usageMeta,
+        });
+        return null;
+      }
+
+      this.recordCallEvent({
+        feature: 'subagentIntent',
+        provider,
+        model,
+        outcome: 'success',
+        latencyMs: response.latencyMs,
+        confidence,
+        detail: `automation_intent:cadence=${cadenceAns.choice},kind=${executionKind},conv=${conversationMode}`,
+        ...contextMeta,
+        ...usageMeta,
+      });
+
+      return {
+        cadence: cadenceAns.choice,
+        executionKind,
+        conversationMode,
+        confidence,
+        latencyMs: response.latencyMs,
+        provider,
+        model,
+      };
+    } catch (err: unknown) {
+      this.recordCallEvent({
+        feature: 'subagentIntent',
+        provider,
+        model,
+        outcome: 'failure',
+        latencyMs: Math.max(0, Date.now() - startTime),
+        errorType: classifyDecisionError(err, signal),
+        errorMessage: sanitizeDecisionErrorSummary(err),
+        detail: 'automation_intent',
+        ...contextMeta,
+      });
+      return null;
+    }
+  }
+
+  public async evaluateAutomationCondition(
+    params: {
+      automationName: string;
+      rulePrompt: string;
+      eventSummary: string;
+      diffSummary?: string;
+      changedFiles?: string[];
+      watchPaths?: string[];
+    },
+    signal?: AbortSignal,
+    context?: DecisionCallContext,
+  ): Promise<AutomationConditionDecision | null> {
+    if (!this.isAvailable()) {
+      return null;
+    }
+
+    const rulePrompt = sanitizeDecisionText(params.rulePrompt ?? '');
+    const eventSummary = sanitizeDecisionText(params.eventSummary ?? '');
+    if (!rulePrompt && !eventSummary) {
+      return null;
+    }
+
+    const sections: string[] = [
+      `Automation: ${sanitizeDecisionText(params.automationName || 'Automation')}`,
+    ];
+    if (rulePrompt) {
+      sections.push(`Condition Rule:\n${rulePrompt}`);
+    }
+    if (params.watchPaths && params.watchPaths.length > 0) {
+      sections.push(`Watch Paths: ${params.watchPaths.slice(0, 30).join(', ')}`);
+    }
+    if (eventSummary) {
+      sections.push(`Event Summary:\n${eventSummary}`);
+    }
+    if (params.changedFiles && params.changedFiles.length > 0) {
+      sections.push(
+        `Changed Files (${params.changedFiles.length}):\n${params.changedFiles.slice(0, 50).join('\n')}`,
+      );
+    }
+    if (params.diffSummary && params.diffSummary.trim()) {
+      sections.push(`Diff Summary:\n${sanitizeDecisionText(params.diffSummary)}`);
+    }
+
+    const rawInput = sections.join('\n\n');
+    const input =
+      rawInput.length > MAX_INTENT_INPUT_CHARS
+        ? rawInput.slice(0, MAX_INTENT_INPUT_CHARS)
+        : rawInput;
+
+    const provider = this.config.provider;
+    const model = this.config.model;
+    const baseURL = this.config.baseURL;
+    const contextMeta = {
+      ...(context?.sessionId ? { sessionId: context.sessionId } : {}),
+      ...(context?.taskId ? { taskId: context.taskId } : {}),
+    };
+    const startTime = Date.now();
+    try {
+      const client = this.createClient();
+      const response = await client.decide(
+        {
+          input,
+          questions: {
+            decision: {
+              type: 'choice',
+              instructions:
+                'Decide whether the full production coding automation should run or be skipped based on the Condition Rule, Event Summary, Changed Files, and Diff Summary.',
+              criteria: {
+                run: 'The event or code changes satisfy the condition rule and warrant running the full production automation.',
+                skip: 'The event or changes do NOT satisfy the condition rule (e.g., irrelevant files, docs-only change when code is watched, empty diff, or threshold not met).',
+              },
+            },
+            reasonCategory: {
+              type: 'choice',
+              instructions: 'Classify the primary reason behind the run/skip gate decision.',
+              criteria: {
+                actionable_change:
+                  'Relevant source code, config, CI failure, or webhook payload matches the rule and requires action.',
+                irrelevant_files:
+                  'Only unrelated files (such as docs, comments, or non-watched paths) changed.',
+                no_material_change:
+                  'No meaningful diff or functional change was detected.',
+                threshold_not_met:
+                  'Event did not meet the rule threshold or criteria.',
+              },
+            },
+          },
+        },
+        signal,
+      );
+      const usageMeta = this.extractUsageTelemetry(
+        provider,
+        model,
+        baseURL,
+        response.usage,
+      );
+
+      const decisionAns = response.answers.decision;
+      const reasonAns = response.answers.reasonCategory;
+
+      if (
+        !decisionAns ||
+        decisionAns.type !== 'choice' ||
+        !isConditionDecisionValue(decisionAns.choice)
+      ) {
+        this.recordCallEvent({
+          feature: 'subagentIntent',
+          provider,
+          model,
+          outcome: 'failure',
+          latencyMs: response.latencyMs,
+          errorType: 'invalid_response',
+          errorMessage: 'Missing or invalid choice answer for automation condition decision.',
+          detail: 'automation_condition',
+          ...contextMeta,
+          ...usageMeta,
+        });
+        return null;
+      }
+
+      const reasonCategory: AutomationConditionReasonCategory =
+        reasonAns &&
+        reasonAns.type === 'choice' &&
+        isConditionReasonCategory(reasonAns.choice)
+          ? reasonAns.choice
+          : decisionAns.choice === 'run'
+            ? 'actionable_change'
+            : 'threshold_not_met';
+
+      const confidence = decisionAns.confidence;
+      if (confidence < this.config.minConfidence) {
+        this.recordCallEvent({
+          feature: 'subagentIntent',
+          provider,
+          model,
+          outcome: 'fallback',
+          latencyMs: response.latencyMs,
+          confidence,
+          detail: `automation_condition:decision=${decisionAns.choice},category=${reasonCategory}`,
+          ...contextMeta,
+          ...usageMeta,
+        });
+        return null;
+      }
+
+      this.recordCallEvent({
+        feature: 'subagentIntent',
+        provider,
+        model,
+        outcome: 'success',
+        latencyMs: response.latencyMs,
+        confidence,
+        detail: `automation_condition:decision=${decisionAns.choice},category=${reasonCategory}`,
+        ...contextMeta,
+        ...usageMeta,
+      });
+
+      return {
+        decision: decisionAns.choice,
+        reasonCategory,
+        confidence,
+        latencyMs: response.latencyMs,
+        provider,
+        model,
+        ...(response.usage ? { usage: response.usage } : {}),
+      };
+    } catch (err: unknown) {
+      this.recordCallEvent({
+        feature: 'subagentIntent',
+        provider,
+        model,
+        outcome: 'failure',
+        latencyMs: Math.max(0, Date.now() - startTime),
+        errorType: classifyDecisionError(err, signal),
+        errorMessage: sanitizeDecisionErrorSummary(err),
+        detail: 'automation_condition',
         ...contextMeta,
       });
       return null;

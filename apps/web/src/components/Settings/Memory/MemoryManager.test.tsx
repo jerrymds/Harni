@@ -1152,4 +1152,218 @@ describe('MemoryManager', () => {
       reflectionModel: { provider: 'ollama', model: 'deepseek-r1:8b' },
     });
   });
+
+  it('opens edit form inline inside the target card without opening a top form or disturbing other cards', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      if (isMemorySettingsUrl(input)) {
+        return new Response(JSON.stringify({ learningMode: 'auto' }), { status: 200 });
+      }
+      return new Response(JSON.stringify(MOCK_LIST_RESPONSE), { status: 200 });
+    });
+
+    render(<MemoryManager />);
+
+    await waitFor(() => {
+      expect(screen.getByText('SQLite cleanup on Windows')).toBeInTheDocument();
+    });
+
+    const card1 = screen.getByTestId('memory-card-mem_global_1');
+    const card2 = screen.getByTestId('memory-card-mem_ws_1');
+
+    fireEvent.click(within(card2).getByRole('button', { name: '編輯記憶' }));
+
+    // Edit form is rendered inside card 2
+    expect(within(card2).getByText('編輯記憶')).toBeInTheDocument();
+    expect(within(card2).getByLabelText('標題 *')).toHaveValue('SQLite cleanup on Windows');
+    expect(within(card2).getByRole('button', { name: '儲存變更' })).toBeInTheDocument();
+
+    // No top create/edit form outside cards (only 1 '編輯記憶' text and 1 '標題 *' input)
+    expect(screen.getAllByText('編輯記憶')).toHaveLength(1);
+    expect(screen.queryByText('新增記憶')).not.toBeInTheDocument();
+
+    // Card 1 remains in display mode unaffected
+    expect(within(card1).getByText('Always use ESM .js extensions')).toBeInTheDocument();
+    expect(within(card1).getByRole('button', { name: '編輯記憶' })).toBeInTheDocument();
+    expect(within(card1).queryByLabelText('標題 *')).not.toBeInTheDocument();
+  });
+
+  it('returns card to display mode on Cancel (discarding unsaved edits) and on Save via PATCH', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (isMemorySettingsUrl(input)) {
+        return new Response(JSON.stringify({ learningMode: 'auto' }), { status: 200 });
+      }
+      const url = getUrlString(input);
+      if (init?.method === 'PATCH' && url.includes('/api/memories/mem_ws_1')) {
+        const body = JSON.parse(String(init.body));
+        const updated: MemoryItem = {
+          ...MOCK_MEMORIES[1]!,
+          ...body,
+          updatedAt: 1700000600000,
+        };
+        return new Response(JSON.stringify({ memory: updated }), { status: 200 });
+      }
+      return new Response(JSON.stringify(MOCK_LIST_RESPONSE), { status: 200 });
+    });
+
+    render(<MemoryManager />);
+
+    await waitFor(() => {
+      expect(screen.getByText('SQLite cleanup on Windows')).toBeInTheDocument();
+    });
+
+    const card1 = screen.getByTestId('memory-card-mem_global_1');
+    const card2 = screen.getByTestId('memory-card-mem_ws_1');
+
+    // Open inline edit on card 2, modify content, then cancel
+    fireEvent.click(within(card2).getByRole('button', { name: '編輯記憶' }));
+    fireEvent.change(within(card2).getByLabelText('記憶內容 *'), {
+      target: { value: 'Unsaved temporary edit' },
+    });
+    fireEvent.click(within(card2).getByRole('button', { name: '取消' }));
+
+    expect(within(card2).queryByLabelText('記憶內容 *')).not.toBeInTheDocument();
+    expect(
+      within(card2).getByText('Close DB connections before deleting temp directories.'),
+    ).toBeInTheDocument();
+    expect(fetchSpy.mock.calls.some((c) => c[1]?.method === 'PATCH')).toBe(false);
+
+    // Re-open inline edit on card 2, modify fields, and save
+    fireEvent.click(within(card2).getByRole('button', { name: '編輯記憶' }));
+    fireEvent.change(within(card2).getByLabelText('標題 *'), {
+      target: { value: 'SQLite cleanup on Windows v2' },
+    });
+    fireEvent.change(within(card2).getByLabelText('記憶內容 *'), {
+      target: { value: 'Always close DB pool before rmSync.' },
+    });
+    fireEvent.click(within(card2).getByRole('button', { name: '儲存變更' }));
+
+    await waitFor(() => {
+      expect(within(card2).getByText('SQLite cleanup on Windows v2')).toBeInTheDocument();
+    });
+    expect(within(card2).getByText('Always close DB pool before rmSync.')).toBeInTheDocument();
+    expect(within(card2).queryByLabelText('標題 *')).not.toBeInTheDocument();
+
+    const patchCall = fetchSpy.mock.calls.find((c) => c[1]?.method === 'PATCH');
+    expect(patchCall).toBeDefined();
+    expect(getUrlString(patchCall![0])).toContain('/api/memories/mem_ws_1');
+
+    // Card 1 remains untouched
+    expect(within(card1).getByText('Always use ESM .js extensions')).toBeInTheDocument();
+  });
+
+  it('auto-preserves unsaved drafts when switching cards and across unmount/remount, and clears on discard or cancel', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      if (isMemorySettingsUrl(input)) {
+        return new Response(JSON.stringify({ learningMode: 'auto' }), { status: 200 });
+      }
+      return new Response(JSON.stringify(MOCK_LIST_RESPONSE), { status: 200 });
+    });
+
+    const { unmount } = render(<MemoryManager />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Always use ESM .js extensions')).toBeInTheDocument();
+    });
+
+    const card1 = screen.getByTestId('memory-card-mem_global_1');
+    const card2 = screen.getByTestId('memory-card-mem_ws_1');
+
+    // Edit card 1 without saving -> shows 未儲存變更 pill
+    fireEvent.click(within(card1).getByRole('button', { name: '編輯記憶' }));
+    expect(within(card1).queryByText('未儲存變更')).not.toBeInTheDocument();
+
+    fireEvent.change(within(card1).getByLabelText('記憶內容 *'), {
+      target: { value: 'Draft ESM rule content not yet saved' },
+    });
+    expect(within(card1).getByText('未儲存變更')).toBeInTheDocument();
+
+    // Switch directly to editing card 2 without saving card 1
+    fireEvent.click(within(card2).getByRole('button', { name: '編輯記憶' }));
+
+    // Card 1 returns to display mode with 未儲存草稿 badge, banner appears, card 2 enters inline edit
+    expect(within(card1).queryByLabelText('記憶內容 *')).not.toBeInTheDocument();
+    expect(within(card1).getByText('未儲存草稿')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        '已自動保留「Always use ESM .js extensions」的未儲存草稿，點編輯可繼續修改。',
+      ),
+    ).toBeInTheDocument();
+    expect(within(card2).getByLabelText('標題 *')).toHaveValue('SQLite cleanup on Windows');
+
+    // Unmount and remount (simulating closing & reopening SettingsModal)
+    unmount();
+    render(<MemoryManager />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Always use ESM .js extensions')).toBeInTheDocument();
+    });
+
+    const remountedCard1 = screen.getByTestId('memory-card-mem_global_1');
+    expect(within(remountedCard1).getByText('未儲存草稿')).toBeInTheDocument();
+
+    // Click Edit on card 1 -> restores unsaved draft text
+    fireEvent.click(within(remountedCard1).getByRole('button', { name: '編輯記憶' }));
+    expect(within(remountedCard1).getByLabelText('記憶內容 *')).toHaveValue(
+      'Draft ESM rule content not yet saved',
+    );
+    expect(within(remountedCard1).getByText('未儲存變更')).toBeInTheDocument();
+
+    // Click Cancel -> clears draft from state and localStorage
+    fireEvent.click(within(remountedCard1).getByRole('button', { name: '取消' }));
+    expect(within(remountedCard1).queryByText('未儲存草稿')).not.toBeInTheDocument();
+    expect(localStorage.getItem('harni_memory_edit_drafts_v1')).toBeNull();
+
+    // Edit again, switch to card 2, and test 捨棄草稿 button
+    fireEvent.click(within(remountedCard1).getByRole('button', { name: '編輯記憶' }));
+    fireEvent.change(within(remountedCard1).getByLabelText('記憶內容 *'), {
+      target: { value: 'Another draft to discard' },
+    });
+    const remountedCard2 = screen.getByTestId('memory-card-mem_ws_1');
+    fireEvent.click(within(remountedCard2).getByRole('button', { name: '編輯記憶' }));
+    expect(within(remountedCard1).getByText('未儲存草稿')).toBeInTheDocument();
+    expect(localStorage.getItem('harni_memory_edit_drafts_v1')).toContain(
+      'Another draft to discard',
+    );
+
+    fireEvent.click(within(remountedCard1).getByRole('button', { name: '捨棄草稿' }));
+    expect(within(remountedCard1).queryByText('未儲存草稿')).not.toBeInTheDocument();
+    expect(localStorage.getItem('harni_memory_edit_drafts_v1')).toBeNull();
+  });
+
+  it('prevents beforeunload when inline edit has unsaved changes', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      if (isMemorySettingsUrl(input)) {
+        return new Response(JSON.stringify({ learningMode: 'auto' }), { status: 200 });
+      }
+      return new Response(JSON.stringify(MOCK_LIST_RESPONSE), { status: 200 });
+    });
+
+    render(<MemoryManager />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Always use ESM .js extensions')).toBeInTheDocument();
+    });
+
+    const card1 = screen.getByTestId('memory-card-mem_global_1');
+    fireEvent.click(within(card1).getByRole('button', { name: '編輯記憶' }));
+
+    // Before making changes, beforeunload is NOT prevented
+    const cleanEvent = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(cleanEvent);
+    expect(cleanEvent.defaultPrevented).toBe(false);
+
+    // After making an edit, beforeunload IS prevented
+    fireEvent.change(within(card1).getByLabelText('記憶內容 *'), {
+      target: { value: 'Dirty unsaved content' },
+    });
+    const dirtyEvent = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(dirtyEvent);
+    expect(dirtyEvent.defaultPrevented).toBe(true);
+
+    // After canceling, beforeunload is NOT prevented
+    fireEvent.click(within(card1).getByRole('button', { name: '取消' }));
+    const afterCancelEvent = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(afterCancelEvent);
+    expect(afterCancelEvent.defaultPrevented).toBe(false);
+  });
 });

@@ -74,12 +74,254 @@ const DEFAULT_FORM_STATE: MemoryFormState = {
   pinned: false,
 };
 
+const MEMORY_EDIT_DRAFTS_STORAGE_KEY = 'harni_memory_edit_drafts_v1';
+
 function parseCommaList(raw: string): string[] {
   return raw
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
 }
+
+function areStringArraysEqual(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((val, idx) => val === b[idx]);
+}
+
+function memoryItemToFormState(item: MemoryItem): MemoryFormState {
+  return {
+    title: item.title,
+    scope: item.scope,
+    category: item.category,
+    content: item.content,
+    triggerCondition: item.triggerCondition || '',
+    tagsText: item.tags.join(', '),
+    relatedFilesText: item.relatedFiles.join(', '),
+    pinned: item.pinned,
+  };
+}
+
+function isEditFormDirty(item: MemoryItem, state: MemoryFormState): boolean {
+  return (
+    state.title.trim() !== item.title.trim() ||
+    state.scope !== item.scope ||
+    state.category !== item.category ||
+    state.content !== item.content ||
+    state.triggerCondition.trim() !== (item.triggerCondition || '').trim() ||
+    !areStringArraysEqual(parseCommaList(state.tagsText), item.tags) ||
+    !areStringArraysEqual(parseCommaList(state.relatedFilesText), item.relatedFiles) ||
+    state.pinned !== item.pinned
+  );
+}
+
+function isValidMemoryFormState(value: unknown): value is MemoryFormState {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const v = value as Record<string, unknown>;
+  return (
+    typeof v.title === 'string' &&
+    (v.scope === 'workspace' || v.scope === 'global') &&
+    (v.category === 'preference' ||
+      v.category === 'fact' ||
+      v.category === 'procedural' ||
+      v.category === 'pitfall' ||
+      v.category === 'decision') &&
+    typeof v.content === 'string' &&
+    typeof v.triggerCondition === 'string' &&
+    typeof v.tagsText === 'string' &&
+    typeof v.relatedFilesText === 'string' &&
+    typeof v.pinned === 'boolean'
+  );
+}
+
+function loadMemoryEditDrafts(): Record<string, MemoryFormState> {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return {};
+    const raw = window.localStorage.getItem(MEMORY_EDIT_DRAFTS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const result: Record<string, MemoryFormState> = {};
+    for (const [id, entry] of Object.entries(parsed as Record<string, unknown>)) {
+      if (isValidMemoryFormState(entry)) {
+        result[id] = entry;
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+function saveMemoryEditDrafts(drafts: Record<string, MemoryFormState>): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    if (Object.keys(drafts).length === 0) {
+      window.localStorage.removeItem(MEMORY_EDIT_DRAFTS_STORAGE_KEY);
+      return;
+    }
+    window.localStorage.setItem(MEMORY_EDIT_DRAFTS_STORAGE_KEY, JSON.stringify(drafts));
+  } catch {
+    // Ignore storage quota or restricted environment errors
+  }
+}
+
+interface MemoryFormFieldsProps {
+  idPrefix: string;
+  formState: MemoryFormState;
+  onChange: (updater: (prev: MemoryFormState) => MemoryFormState) => void;
+  categoryLabels: Record<MemoryCategory, string>;
+  t: ReturnType<typeof useI18n>['t'];
+}
+
+const MemoryFormFields: React.FC<MemoryFormFieldsProps> = ({
+  idPrefix,
+  formState,
+  onChange,
+  categoryLabels,
+  t,
+}) => (
+  <>
+    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+      <div className="sm:col-span-1 space-y-1">
+        <label
+          htmlFor={`${idPrefix}-title`}
+          className="block text-[11px] font-medium text-ag-textSecondary"
+        >
+          {t('memory.form.titleLabel')}
+        </label>
+        <input
+          id={`${idPrefix}-title`}
+          type="text"
+          required
+          value={formState.title}
+          onChange={(e) => onChange((prev) => ({ ...prev, title: e.target.value }))}
+          placeholder={t('memory.form.titlePlaceholder')}
+          className="w-full rounded-xl border border-ag-border bg-ag-panel px-3 py-1.5 text-xs text-ag-textPrimary outline-none focus:border-ag-primary"
+        />
+      </div>
+
+      <div className="space-y-1">
+        <label
+          htmlFor={`${idPrefix}-scope`}
+          className="block text-[11px] font-medium text-ag-textSecondary"
+        >
+          {t('memory.form.scopeLabel')}
+        </label>
+        <select
+          id={`${idPrefix}-scope`}
+          value={formState.scope}
+          onChange={(e) =>
+            onChange((prev) => ({ ...prev, scope: e.target.value as MemoryScope }))
+          }
+          className="w-full rounded-xl border border-ag-border bg-ag-panel px-3 py-1.5 text-xs text-ag-textPrimary outline-none focus:border-ag-primary"
+        >
+          <option value="workspace">{t('memory.form.scopeWorkspace')}</option>
+          <option value="global">{t('memory.form.scopeGlobal')}</option>
+        </select>
+      </div>
+
+      <div className="space-y-1">
+        <label
+          htmlFor={`${idPrefix}-category`}
+          className="block text-[11px] font-medium text-ag-textSecondary"
+        >
+          {t('memory.form.categoryLabel')}
+        </label>
+        <select
+          id={`${idPrefix}-category`}
+          value={formState.category}
+          onChange={(e) =>
+            onChange((prev) => ({
+              ...prev,
+              category: e.target.value as MemoryCategory,
+            }))
+          }
+          className="w-full rounded-xl border border-ag-border bg-ag-panel px-3 py-1.5 text-xs text-ag-textPrimary outline-none focus:border-ag-primary"
+        >
+          {(Object.keys(categoryLabels) as MemoryCategory[]).map((cat) => (
+            <option key={cat} value={cat}>
+              {categoryLabels[cat]}
+            </option>
+          ))}
+        </select>
+      </div>
+    </div>
+
+    <div className="space-y-1">
+      <label
+        htmlFor={`${idPrefix}-content`}
+        className="block text-[11px] font-medium text-ag-textSecondary"
+      >
+        {t('memory.form.contentLabel')}
+      </label>
+      <textarea
+        id={`${idPrefix}-content`}
+        required
+        rows={3}
+        value={formState.content}
+        onChange={(e) => onChange((prev) => ({ ...prev, content: e.target.value }))}
+        placeholder={t('memory.form.contentPlaceholder')}
+        className="w-full rounded-xl border border-ag-border bg-ag-panel px-3 py-2 text-xs text-ag-textPrimary outline-none focus:border-ag-primary resize-y"
+      />
+    </div>
+
+    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+      <div className="space-y-1">
+        <label
+          htmlFor={`${idPrefix}-trigger`}
+          className="block text-[11px] font-medium text-ag-textSecondary"
+        >
+          {t('memory.form.triggerLabel')}
+        </label>
+        <input
+          id={`${idPrefix}-trigger`}
+          type="text"
+          value={formState.triggerCondition}
+          onChange={(e) =>
+            onChange((prev) => ({ ...prev, triggerCondition: e.target.value }))
+          }
+          placeholder={t('memory.form.triggerPlaceholder')}
+          className="w-full rounded-xl border border-ag-border bg-ag-panel px-3 py-1.5 text-xs text-ag-textPrimary outline-none focus:border-ag-primary"
+        />
+      </div>
+
+      <div className="space-y-1">
+        <label
+          htmlFor={`${idPrefix}-tags`}
+          className="block text-[11px] font-medium text-ag-textSecondary"
+        >
+          {t('memory.form.tagsLabel')}
+        </label>
+        <input
+          id={`${idPrefix}-tags`}
+          type="text"
+          value={formState.tagsText}
+          onChange={(e) => onChange((prev) => ({ ...prev, tagsText: e.target.value }))}
+          placeholder={t('memory.form.tagsPlaceholder')}
+          className="w-full rounded-xl border border-ag-border bg-ag-panel px-3 py-1.5 text-xs text-ag-textPrimary outline-none focus:border-ag-primary"
+        />
+      </div>
+
+      <div className="space-y-1">
+        <label
+          htmlFor={`${idPrefix}-files`}
+          className="block text-[11px] font-medium text-ag-textSecondary"
+        >
+          {t('memory.form.filesLabel')}
+        </label>
+        <input
+          id={`${idPrefix}-files`}
+          type="text"
+          value={formState.relatedFilesText}
+          onChange={(e) =>
+            onChange((prev) => ({ ...prev, relatedFilesText: e.target.value }))
+          }
+          placeholder={t('memory.form.filesPlaceholder')}
+          className="w-full rounded-xl border border-ag-border bg-ag-panel px-3 py-1.5 text-xs text-ag-textPrimary outline-none focus:border-ag-primary"
+        />
+      </div>
+    </div>
+  </>
+);
 
 function formatTimestamp(ts: number): string {
   try {
@@ -248,9 +490,15 @@ export const MemoryManager: React.FC = () => {
   const [activeView, setActiveView] = useState<'memories' | 'episodes'>('memories');
   const [episodeQuery, setEpisodeQuery] = useState('');
 
-  const [isFormOpen, setIsFormOpen] = useState(false);
+  const [isCreateFormOpen, setIsCreateFormOpen] = useState(false);
+  const [createFormState, setCreateFormState] = useState<MemoryFormState>(DEFAULT_FORM_STATE);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [formState, setFormState] = useState<MemoryFormState>(DEFAULT_FORM_STATE);
+  const [editFormState, setEditFormState] = useState<MemoryFormState>(DEFAULT_FORM_STATE);
+  const editFormStateRef = useRef<MemoryFormState>(DEFAULT_FORM_STATE);
+  const [draftsById, setDraftsById] = useState<Record<string, MemoryFormState>>(() =>
+    loadMemoryEditDrafts(),
+  );
+  const [draftNotice, setDraftNotice] = useState<{ id: string; title: string } | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [busyMemoryIds, setBusyMemoryIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -331,77 +579,184 @@ export const MemoryManager: React.FC = () => {
     return () => clearTimeout(timer);
   }, [runFetch]);
 
+  const persistDrafts = useCallback(
+    (updater: (prev: Record<string, MemoryFormState>) => Record<string, MemoryFormState>) => {
+      setDraftsById((prev) => {
+        const next = updater(prev);
+        saveMemoryEditDrafts(next);
+        return next;
+      });
+    },
+    [],
+  );
+
+  const removeDraft = useCallback(
+    (id: string) => {
+      persistDrafts((prev) => {
+        if (!(id in prev)) return prev;
+        const { [id]: _removed, ...rest } = prev;
+        return rest;
+      });
+      setDraftNotice((prev) => (prev?.id === id ? null : prev));
+    },
+    [persistDrafts],
+  );
+
+  const archiveActiveEditIfDirty = useCallback((): boolean => {
+    if (!editingId) return false;
+    const currentEditingItem = memories.find((m) => m.id === editingId);
+    if (!currentEditingItem) return false;
+    const currentState = editFormStateRef.current;
+    if (!isEditFormDirty(currentEditingItem, currentState)) {
+      return false;
+    }
+    persistDrafts((prev) => ({
+      ...prev,
+      [currentEditingItem.id]: currentState,
+    }));
+    setDraftNotice({ id: currentEditingItem.id, title: currentEditingItem.title });
+    return true;
+  }, [editingId, memories, persistDrafts]);
+
+  const currentEditingItem = editingId ? memories.find((m) => m.id === editingId) : undefined;
+  const isActiveInlineEditDirty = Boolean(
+    currentEditingItem && isEditFormDirty(currentEditingItem, editFormState),
+  );
+
+  useEffect(() => {
+    if (!isActiveInlineEditDirty) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+    };
+  }, [isActiveInlineEditDirty]);
+
   const openCreateForm = () => {
+    archiveActiveEditIfDirty();
     setEditingId(null);
-    setFormState({
+    setCreateFormState({
       ...DEFAULT_FORM_STATE,
       scope: scopeFilter === 'global' ? 'global' : 'workspace',
       category: categoryFilter || 'fact',
     });
-    setIsFormOpen(true);
+    setIsCreateFormOpen(true);
   };
 
-  const openEditForm = (item: MemoryItem) => {
+  const closeCreateForm = () => {
+    setIsCreateFormOpen(false);
+    setCreateFormState(DEFAULT_FORM_STATE);
+  };
+
+  const openInlineEdit = (item: MemoryItem) => {
+    if (editingId && editingId !== item.id) {
+      archiveActiveEditIfDirty();
+    }
+    const nextState = draftsById[item.id] ?? memoryItemToFormState(item);
+    editFormStateRef.current = nextState;
+    setEditFormState(nextState);
     setEditingId(item.id);
-    setFormState({
-      title: item.title,
-      scope: item.scope,
-      category: item.category,
-      content: item.content,
-      triggerCondition: item.triggerCondition || '',
-      tagsText: item.tags.join(', '),
-      relatedFilesText: item.relatedFiles.join(', '),
-      pinned: item.pinned,
-    });
-    setIsFormOpen(true);
+    setIsCreateFormOpen(false);
+    if (confirmDeleteId === item.id) {
+      setConfirmDeleteId(null);
+    }
+    if (draftNotice?.id === item.id) {
+      setDraftNotice(null);
+    }
   };
 
-  const closeForm = () => {
-    setIsFormOpen(false);
+  const handleInlineFormChange = (updater: (prev: MemoryFormState) => MemoryFormState) => {
+    const next = updater(editFormStateRef.current);
+    editFormStateRef.current = next;
+    setEditFormState(next);
+    if (!editingId) return;
+    const activeItem = memories.find((m) => m.id === editingId);
+    if (!activeItem) return;
+    if (isEditFormDirty(activeItem, next)) {
+      persistDrafts((prev) => ({
+        ...prev,
+        [activeItem.id]: next,
+      }));
+    } else {
+      persistDrafts((prev) => {
+        if (!(activeItem.id in prev)) return prev;
+        const { [activeItem.id]: _removed, ...rest } = prev;
+        return rest;
+      });
+    }
+  };
+
+  const cancelInlineEdit = (id: string) => {
+    removeDraft(id);
     setEditingId(null);
-    setFormState(DEFAULT_FORM_STATE);
+    editFormStateRef.current = DEFAULT_FORM_STATE;
+    setEditFormState(DEFAULT_FORM_STATE);
   };
 
-  const handleFormSubmit = async (e: React.FormEvent) => {
+  const discardDraft = (id: string) => {
+    removeDraft(id);
+  };
+
+  const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmedTitle = formState.title.trim();
-    const trimmedContent = formState.content.trim();
+    const trimmedTitle = createFormState.title.trim();
+    const trimmedContent = createFormState.content.trim();
     if (!trimmedTitle || !trimmedContent || isSubmitting) return;
 
     setIsSubmitting(true);
     try {
-      const tags = parseCommaList(formState.tagsText);
-      const relatedFiles = parseCommaList(formState.relatedFilesText);
-      const trimmedTrigger = formState.triggerCondition.trim();
+      const tags = parseCommaList(createFormState.tagsText);
+      const relatedFiles = parseCommaList(createFormState.relatedFilesText);
+      const trimmedTrigger = createFormState.triggerCondition.trim();
 
-      if (editingId) {
-        const updated = await updateMemory(editingId, {
-          scope: formState.scope,
-          category: formState.category,
-          title: trimmedTitle,
-          content: formState.content,
-          triggerCondition: trimmedTrigger ? trimmedTrigger : null,
-          tags,
-          relatedFiles,
-          pinned: formState.pinned,
-        });
-        if (updated) {
-          closeForm();
-        }
-      } else {
-        const created = await createMemory({
-          scope: formState.scope,
-          category: formState.category,
-          title: trimmedTitle,
-          content: formState.content,
-          ...(trimmedTrigger ? { triggerCondition: trimmedTrigger } : {}),
-          tags,
-          relatedFiles,
-          pinned: formState.pinned,
-        });
-        if (created) {
-          closeForm();
-        }
+      const created = await createMemory({
+        scope: createFormState.scope,
+        category: createFormState.category,
+        title: trimmedTitle,
+        content: createFormState.content,
+        ...(trimmedTrigger ? { triggerCondition: trimmedTrigger } : {}),
+        tags,
+        relatedFiles,
+        pinned: createFormState.pinned,
+      });
+      if (created) {
+        closeCreateForm();
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleInlineSubmit = async (e: React.FormEvent, item: MemoryItem) => {
+    e.preventDefault();
+    const trimmedTitle = editFormState.title.trim();
+    const trimmedContent = editFormState.content.trim();
+    if (!trimmedTitle || !trimmedContent || isSubmitting) return;
+
+    setIsSubmitting(true);
+    try {
+      const tags = parseCommaList(editFormState.tagsText);
+      const relatedFiles = parseCommaList(editFormState.relatedFilesText);
+      const trimmedTrigger = editFormState.triggerCondition.trim();
+
+      const updated = await updateMemory(item.id, {
+        scope: editFormState.scope,
+        category: editFormState.category,
+        title: trimmedTitle,
+        content: editFormState.content,
+        triggerCondition: trimmedTrigger ? trimmedTrigger : null,
+        tags,
+        relatedFiles,
+        pinned: editFormState.pinned,
+      });
+      if (updated) {
+        removeDraft(item.id);
+        setEditingId(null);
+        editFormStateRef.current = DEFAULT_FORM_STATE;
+        setEditFormState(DEFAULT_FORM_STATE);
       }
     } finally {
       setIsSubmitting(false);
@@ -427,6 +782,12 @@ export const MemoryManager: React.FC = () => {
       const ok = await deleteMemory(id);
       if (ok) {
         setConfirmDeleteId(null);
+        removeDraft(id);
+        if (editingId === id) {
+          setEditingId(null);
+          editFormStateRef.current = DEFAULT_FORM_STATE;
+          setEditFormState(DEFAULT_FORM_STATE);
+        }
       }
     });
   };
@@ -890,7 +1251,11 @@ export const MemoryManager: React.FC = () => {
         </button>
         <button
           type="button"
-          onClick={() => setActiveView('episodes')}
+          onClick={() => {
+            archiveActiveEditIfDirty();
+            setEditingId(null);
+            setActiveView('episodes');
+          }}
           className={`rounded-lg px-3 py-1 text-xs font-medium transition-colors cursor-pointer ${
             activeView === 'episodes'
               ? 'bg-ag-panel text-ag-primary shadow-soft font-semibold'
@@ -1071,19 +1436,19 @@ export const MemoryManager: React.FC = () => {
         </div>
       )}
 
-      {/* Create / Edit Form Panel */}
-      {isFormOpen && (
+      {/* Create Form Panel */}
+      {isCreateFormOpen && (
         <form
-          onSubmit={handleFormSubmit}
+          onSubmit={handleCreateSubmit}
           className="rounded-2xl border border-ag-primary/40 bg-ag-sidebar/40 p-4 space-y-3.5"
         >
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-ag-textPrimary">
-              {editingId ? t('memory.form.editTitle') : t('memory.form.createTitle')}
+              {t('memory.form.createTitle')}
             </span>
             <button
               type="button"
-              onClick={closeForm}
+              onClick={closeCreateForm}
               aria-label={t('memory.form.closeAriaLabel')}
               className="rounded-lg p-1 text-ag-textMuted hover:bg-ag-panel hover:text-ag-textPrimary cursor-pointer"
             >
@@ -1091,132 +1456,22 @@ export const MemoryManager: React.FC = () => {
             </button>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="sm:col-span-1 space-y-1">
-              <label htmlFor="memory-form-title" className="block text-[11px] font-medium text-ag-textSecondary">
-                {t('memory.form.titleLabel')}
-              </label>
-              <input
-                id="memory-form-title"
-                type="text"
-                required
-                value={formState.title}
-                onChange={(e) => setFormState((prev) => ({ ...prev, title: e.target.value }))}
-                placeholder={t('memory.form.titlePlaceholder')}
-                className="w-full rounded-xl border border-ag-border bg-ag-panel px-3 py-1.5 text-xs text-ag-textPrimary outline-none focus:border-ag-primary"
-              />
-            </div>
-
-            <div className="space-y-1">
-              <label htmlFor="memory-form-scope" className="block text-[11px] font-medium text-ag-textSecondary">
-                {t('memory.form.scopeLabel')}
-              </label>
-              <select
-                id="memory-form-scope"
-                value={formState.scope}
-                onChange={(e) =>
-                  setFormState((prev) => ({ ...prev, scope: e.target.value as MemoryScope }))
-                }
-                className="w-full rounded-xl border border-ag-border bg-ag-panel px-3 py-1.5 text-xs text-ag-textPrimary outline-none focus:border-ag-primary"
-              >
-                <option value="workspace">{t('memory.form.scopeWorkspace')}</option>
-                <option value="global">{t('memory.form.scopeGlobal')}</option>
-              </select>
-            </div>
-
-            <div className="space-y-1">
-              <label htmlFor="memory-form-category" className="block text-[11px] font-medium text-ag-textSecondary">
-                {t('memory.form.categoryLabel')}
-              </label>
-              <select
-                id="memory-form-category"
-                value={formState.category}
-                onChange={(e) =>
-                  setFormState((prev) => ({
-                    ...prev,
-                    category: e.target.value as MemoryCategory,
-                  }))
-                }
-                className="w-full rounded-xl border border-ag-border bg-ag-panel px-3 py-1.5 text-xs text-ag-textPrimary outline-none focus:border-ag-primary"
-              >
-                {(Object.keys(CATEGORY_LABELS) as MemoryCategory[]).map((cat) => (
-                  <option key={cat} value={cat}>
-                    {CATEGORY_LABELS[cat]}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="space-y-1">
-            <label htmlFor="memory-form-content" className="block text-[11px] font-medium text-ag-textSecondary">
-              {t('memory.form.contentLabel')}
-            </label>
-            <textarea
-              id="memory-form-content"
-              required
-              rows={3}
-              value={formState.content}
-              onChange={(e) => setFormState((prev) => ({ ...prev, content: e.target.value }))}
-              placeholder={t('memory.form.contentPlaceholder')}
-              className="w-full rounded-xl border border-ag-border bg-ag-panel px-3 py-2 text-xs text-ag-textPrimary outline-none focus:border-ag-primary resize-y"
-            />
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="space-y-1">
-              <label htmlFor="memory-form-trigger" className="block text-[11px] font-medium text-ag-textSecondary">
-                {t('memory.form.triggerLabel')}
-              </label>
-              <input
-                id="memory-form-trigger"
-                type="text"
-                value={formState.triggerCondition}
-                onChange={(e) =>
-                  setFormState((prev) => ({ ...prev, triggerCondition: e.target.value }))
-                }
-                placeholder={t('memory.form.triggerPlaceholder')}
-                className="w-full rounded-xl border border-ag-border bg-ag-panel px-3 py-1.5 text-xs text-ag-textPrimary outline-none focus:border-ag-primary"
-              />
-            </div>
-
-            <div className="space-y-1">
-              <label htmlFor="memory-form-tags" className="block text-[11px] font-medium text-ag-textSecondary">
-                {t('memory.form.tagsLabel')}
-              </label>
-              <input
-                id="memory-form-tags"
-                type="text"
-                value={formState.tagsText}
-                onChange={(e) => setFormState((prev) => ({ ...prev, tagsText: e.target.value }))}
-                placeholder={t('memory.form.tagsPlaceholder')}
-                className="w-full rounded-xl border border-ag-border bg-ag-panel px-3 py-1.5 text-xs text-ag-textPrimary outline-none focus:border-ag-primary"
-              />
-            </div>
-
-            <div className="space-y-1">
-              <label htmlFor="memory-form-files" className="block text-[11px] font-medium text-ag-textSecondary">
-                {t('memory.form.filesLabel')}
-              </label>
-              <input
-                id="memory-form-files"
-                type="text"
-                value={formState.relatedFilesText}
-                onChange={(e) =>
-                  setFormState((prev) => ({ ...prev, relatedFilesText: e.target.value }))
-                }
-                placeholder={t('memory.form.filesPlaceholder')}
-                className="w-full rounded-xl border border-ag-border bg-ag-panel px-3 py-1.5 text-xs text-ag-textPrimary outline-none focus:border-ag-primary"
-              />
-            </div>
-          </div>
+          <MemoryFormFields
+            idPrefix="memory-create"
+            formState={createFormState}
+            onChange={setCreateFormState}
+            categoryLabels={CATEGORY_LABELS}
+            t={t}
+          />
 
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
             <label className="inline-flex items-center space-x-2 cursor-pointer text-xs text-ag-textPrimary">
               <input
                 type="checkbox"
-                checked={formState.pinned}
-                onChange={(e) => setFormState((prev) => ({ ...prev, pinned: e.target.checked }))}
+                checked={createFormState.pinned}
+                onChange={(e) =>
+                  setCreateFormState((prev) => ({ ...prev, pinned: e.target.checked }))
+                }
                 className="rounded border-ag-border text-ag-primary focus:ring-ag-primary"
               />
               <span>{t('memory.form.pinCheckbox')}</span>
@@ -1225,22 +1480,41 @@ export const MemoryManager: React.FC = () => {
             <div className="flex items-center space-x-2 justify-end">
               <button
                 type="button"
-                onClick={closeForm}
+                onClick={closeCreateForm}
                 className="rounded-xl border border-ag-border bg-ag-panel px-3.5 py-1.5 text-xs font-medium text-ag-textSecondary hover:text-ag-textPrimary cursor-pointer"
               >
                 {t('memory.form.cancel')}
               </button>
               <button
                 type="submit"
-                disabled={isSubmitting || !formState.title.trim() || !formState.content.trim()}
+                disabled={
+                  isSubmitting || !createFormState.title.trim() || !createFormState.content.trim()
+                }
                 className="inline-flex items-center space-x-1.5 rounded-xl bg-ag-primary px-4 py-1.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50 cursor-pointer"
               >
                 <Check className="h-3.5 w-3.5" />
-                <span>{editingId ? t('memory.form.saveChanges') : t('memory.form.createMemory')}</span>
+                <span>{t('memory.form.createMemory')}</span>
               </button>
             </div>
           </div>
         </form>
+      )}
+
+      {/* Draft Preserved Reminder Banner */}
+      {draftNotice && (
+        <div className="flex items-center justify-between gap-2 rounded-2xl border border-amber-200 bg-amber-50/80 px-3.5 py-2 text-xs text-amber-800">
+          <span>
+            {t('memory.inlineEdit.draftPreservedNotice', { title: draftNotice.title })}
+          </span>
+          <button
+            type="button"
+            aria-label={t('memory.inlineEdit.dismissDraftNoticeAriaLabel')}
+            onClick={() => setDraftNotice(null)}
+            className="rounded-lg p-1 text-amber-700 hover:bg-amber-100 cursor-pointer"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
       )}
 
       {/* Memory List */}
@@ -1256,15 +1530,95 @@ export const MemoryManager: React.FC = () => {
           {memories.map((item) => {
             const isDeletingThis = confirmDeleteId === item.id;
             const isBusy = busyMemoryIds.has(item.id);
+            const isEditingThis = editingId === item.id;
+            const hasDraft = Boolean(draftsById[item.id]);
             return (
               <div
                 key={item.id}
+                data-testid={`memory-card-${item.id}`}
                 className={`rounded-2xl border p-4 transition-all space-y-2.5 ${
-                  item.pinned
-                    ? 'border-amber-300/80 bg-ag-panel shadow-soft'
-                    : 'border-ag-border bg-ag-panel hover:border-ag-primary/40'
+                  isEditingThis
+                    ? 'border-ag-primary/50 bg-ag-sidebar/40 shadow-soft'
+                    : item.pinned
+                      ? 'border-amber-300/80 bg-ag-panel shadow-soft'
+                      : 'border-ag-border bg-ag-panel hover:border-ag-primary/40'
                 }`}
               >
+                {isEditingThis ? (
+                  <form
+                    onSubmit={(e) => void handleInlineSubmit(e, item)}
+                    className="space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-semibold text-ag-textPrimary">
+                          {t('memory.form.editTitle')}
+                        </span>
+                        {isEditFormDirty(item, editFormState) && (
+                          <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700">
+                            {t('memory.inlineEdit.unsavedBadge')}
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => cancelInlineEdit(item.id)}
+                        aria-label={t('memory.form.closeAriaLabel')}
+                        className="rounded-lg p-1 text-ag-textMuted hover:bg-ag-panel hover:text-ag-textPrimary cursor-pointer"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+
+                    <MemoryFormFields
+                      idPrefix={`memory-inline-${item.id}`}
+                      formState={editFormState}
+                      onChange={handleInlineFormChange}
+                      categoryLabels={CATEGORY_LABELS}
+                      t={t}
+                    />
+
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
+                      <label className="inline-flex items-center space-x-2 cursor-pointer text-xs text-ag-textPrimary">
+                        <input
+                          type="checkbox"
+                          checked={editFormState.pinned}
+                          onChange={(e) =>
+                            handleInlineFormChange((prev) => ({
+                              ...prev,
+                              pinned: e.target.checked,
+                            }))
+                          }
+                          className="rounded border-ag-border text-ag-primary focus:ring-ag-primary"
+                        />
+                        <span>{t('memory.form.pinCheckbox')}</span>
+                      </label>
+
+                      <div className="flex items-center space-x-2 justify-end">
+                        <button
+                          type="button"
+                          onClick={() => cancelInlineEdit(item.id)}
+                          className="rounded-xl border border-ag-border bg-ag-panel px-3.5 py-1.5 text-xs font-medium text-ag-textSecondary hover:text-ag-textPrimary cursor-pointer"
+                        >
+                          {t('memory.form.cancel')}
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={
+                            isSubmitting ||
+                            !editFormState.title.trim() ||
+                            !editFormState.content.trim()
+                          }
+                          className="inline-flex items-center space-x-1.5 rounded-xl bg-ag-primary px-4 py-1.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                          <span>{t('memory.form.saveChanges')}</span>
+                        </button>
+                      </div>
+                    </div>
+                  </form>
+                ) : (
+                  <>
                 {/* Card Header: Badges & Actions */}
                 <div className="flex items-start justify-between gap-2">
                   <div className="space-y-1 min-w-0">
@@ -1307,6 +1661,12 @@ export const MemoryManager: React.FC = () => {
                           <span>{t('memory.card.pinnedBadge')}</span>
                         </span>
                       )}
+
+                      {hasDraft && (
+                        <span className="rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700">
+                          {t('memory.inlineEdit.draftBadge')}
+                        </span>
+                      )}
                     </div>
 
                     <h4 className="text-xs font-semibold text-ag-textPrimary break-words">
@@ -1316,6 +1676,17 @@ export const MemoryManager: React.FC = () => {
 
                   {/* Card Actions */}
                   <div className="flex items-center space-x-1 shrink-0">
+                    {hasDraft && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => discardDraft(item.id)}
+                        className="rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 text-[10.5px] font-medium text-amber-700 hover:bg-amber-100 transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        {t('memory.inlineEdit.discardDraft')}
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       aria-label={item.pinned ? t('memory.card.unpinAriaLabel') : t('memory.card.pinAriaLabel')}
@@ -1340,7 +1711,7 @@ export const MemoryManager: React.FC = () => {
                       aria-label={t('memory.card.editAriaLabel')}
                       title={t('memory.card.editAriaLabel')}
                       disabled={isBusy}
-                      onClick={() => openEditForm(item)}
+                      onClick={() => openInlineEdit(item)}
                       className="rounded-lg border border-ag-border bg-ag-sidebar p-1.5 text-ag-textMuted hover:text-ag-primary hover:bg-ag-panel transition-colors cursor-pointer disabled:opacity-50"
                     >
                       <Edit2 className="h-3.5 w-3.5" />
@@ -1496,6 +1867,8 @@ export const MemoryManager: React.FC = () => {
                     )}
                   </div>
                 </div>
+                  </>
+                )}
               </div>
             );
           })}

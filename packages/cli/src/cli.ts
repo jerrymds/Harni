@@ -2,6 +2,7 @@ import * as readline from 'node:readline/promises';
 import { Writable } from 'node:stream';
 import { redactSecrets, type BaseLLMProvider } from '@harni/agent-core';
 import type {
+  AutomationDaemonStatus,
   OsSandboxStatusResponse,
   ToolCallRequest,
   UserHooksStatusResponse,
@@ -20,7 +21,13 @@ import {
 import { CLI_EXIT_CODES, CliUsageError } from './exitCodes.js';
 import { CliOutputFormatter, type WritableLike } from './formatter.js';
 import {
+  runDaemonDetached,
+  runDaemonForeground,
+  runDaemonLogs,
+  runDaemonStatus,
+  runDaemonStop,
   runHeadlessExec,
+  runHeadlessTrigger,
   runHeadlessVerify,
   runHooksStatus,
   runSandboxStatus,
@@ -140,6 +147,22 @@ function formatHooksStatusText(status: UserHooksStatusResponse): string {
   return lines.join('\n');
 }
 
+function formatDaemonStatusText(status: AutomationDaemonStatus): string {
+  const lines = [
+    'Harni Automation Daemon (Self-Hosted)',
+    `  running: ${status.running}`,
+    `  pid: ${status.pid ?? '(none)'}`,
+    `  armedAutomations: ${status.armedAutomations}`,
+    `  watchedWorkspaces: ${status.watchedWorkspaces.length > 0 ? status.watchedWorkspaces.join(', ') : '(none)'}`,
+    `  httpListener: ${status.httpPort !== undefined ? `${status.httpBindHost ?? '127.0.0.1'}:${status.httpPort}` : '(disabled)'}`,
+    `  stateFilePath: ${status.stateFilePath}`,
+    `  logPath: ${status.logPath}`,
+    `  stats: triggers=${status.stats.triggersReceived}, executed=${status.stats.runsExecuted}, gateSkipped=${status.stats.runsSkippedByGate}, dedup=${status.stats.triggersDeduplicated}, cooldown=${status.stats.triggersCooldownSkipped}, sigFail=${status.stats.signatureFailures}, estSaved=$${status.stats.estimatedSavedCostUsd.toFixed(4)}`,
+    `  note: ${status.selfHostedNote}`,
+  ];
+  return lines.join('\n');
+}
+
 function writeCliError(
   format: OutputFormat,
   stdout: WritableLike,
@@ -251,6 +274,116 @@ export async function runCli(
         );
       } else {
         stdout.write(`${formatHooksStatusText(status)}\n`);
+      }
+      return CLI_EXIT_CODES.SUCCESS;
+    }
+
+    if (command.kind === 'daemon-start') {
+      if (command.options.foreground) {
+        await runDaemonForeground(command.options, {
+          env,
+          signal: ioOverrides.signal,
+          customProvider: ioOverrides.customProvider,
+          onStarted: (status) => {
+            if (command.options.format === 'json') {
+              stdout.write(`${JSON.stringify(status, null, 2)}\n`);
+            } else {
+              stdout.write(`${formatDaemonStatusText(status)}\n`);
+            }
+          },
+        });
+      } else {
+        const status = await runDaemonDetached(command.options, { env });
+        if (command.options.format === 'json') {
+          stdout.write(`${JSON.stringify(status, null, 2)}\n`);
+        } else {
+          stdout.write(`${formatDaemonStatusText(status)}\n`);
+        }
+      }
+      return CLI_EXIT_CODES.SUCCESS;
+    }
+
+    if (command.kind === 'daemon-stop') {
+      const result = await runDaemonStop(command.options);
+      if (command.options.format === 'json') {
+        stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+      } else if (result.alreadyStopped) {
+        stdout.write(
+          `Harni daemon is not running (state file: ${result.status.stateFilePath}).\n`,
+        );
+      } else if (result.stopped) {
+        stdout.write(
+          `Harni daemon stopped (pid ${result.pid}). Log file: ${result.status.logPath}\n`,
+        );
+      } else {
+        stdout.write(
+          `Sent SIGTERM to Harni daemon (pid ${result.pid}), still shutting down.\n`,
+        );
+      }
+      return CLI_EXIT_CODES.SUCCESS;
+    }
+
+    if (command.kind === 'daemon-status') {
+      const status = runDaemonStatus(command.options);
+      if (command.options.format === 'json') {
+        stdout.write(`${JSON.stringify(status, null, 2)}\n`);
+      } else {
+        stdout.write(`${formatDaemonStatusText(status)}\n`);
+      }
+      return CLI_EXIT_CODES.SUCCESS;
+    }
+
+    if (command.kind === 'daemon-logs') {
+      const result = runDaemonLogs(command.options);
+      if (command.options.format === 'json') {
+        stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+      } else if (!result.exists) {
+        stdout.write(`Daemon log file does not exist yet: ${result.logPath}\n`);
+      } else {
+        stdout.write(`Log file: ${result.logPath}\n`);
+        if (result.lines.length > 0) {
+          stdout.write(`${result.lines.join('\n')}\n`);
+        } else {
+          stdout.write('(log file is empty)\n');
+        }
+      }
+      return CLI_EXIT_CODES.SUCCESS;
+    }
+
+    if (command.kind === 'trigger') {
+      const result = await runHeadlessTrigger(command.options, {
+        env,
+        customProvider: ioOverrides.customProvider,
+      });
+      if (command.options.format === 'json') {
+        stdout.write(
+          `${JSON.stringify(
+            {
+              ok: result.ok,
+              event: result.event,
+              dispatchedCount: result.results.length,
+              results: result.results.map((item) => ({
+                automationId: item.automationId,
+                outcome: item.auditRecord.outcome,
+                reason: item.auditRecord.reason,
+                runId: item.run?.id,
+                runStatus: item.run?.status,
+                conditionDecision: item.run?.conditionEvaluation?.decision,
+              })),
+            },
+            null,
+            2,
+          )}\n`,
+        );
+      } else {
+        stdout.write(
+          `Dispatched ${result.event.kind} event (${result.results.length} automation(s) evaluated).\n`,
+        );
+        for (const item of result.results) {
+          stdout.write(
+            `  - ${item.automationId ?? 'unknown'}: ${item.auditRecord.outcome}${item.run ? ` (run=${item.run.id}, status=${item.run.status})` : ''} - ${item.auditRecord.reason}\n`,
+          );
+        }
       }
       return CLI_EXIT_CODES.SUCCESS;
     }

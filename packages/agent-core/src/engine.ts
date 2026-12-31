@@ -56,6 +56,8 @@ import {
   formatOsSandboxPromptNote,
 } from './sandbox/osSandbox.js';
 import { redactSecrets } from './utils/secretGuard.js';
+import type { SecretGuard } from './utils/secretGuard.js';
+import type { UnattendedToolGuard } from './automation/automationPermissionGuard.js';
 import { inspectWorkspaceHooks } from './hooks/hookConfigLoader.js';
 import {
   createEmptyDecisionLayerUsage,
@@ -261,6 +263,14 @@ interface SessionTask {
   fileScopePolicy?: FileScopePolicy;
   baselineChangedFiles?: Set<string>;
   osSandboxConfig?: NormalizedOsSandboxConfig;
+  verbatimPrompt?: boolean;
+  secretGuard?: SecretGuard;
+  unattendedGuard?: UnattendedToolGuard;
+  budgetLimit?: { maxTokensPerRun?: number; maxCostUsdPerRun?: number };
+  maxRuntimeMs?: number;
+  budgetExceeded?: boolean;
+  budgetExceededReason?: string;
+  timedOut?: boolean;
 }
 
 export class AgentCoreEngine extends EventEmitter {
@@ -2227,6 +2237,75 @@ export class AgentCoreEngine extends EventEmitter {
     return this.mcpManager;
   }
 
+  /** Inspect outcome telemetry (usage, cost, status, budget/timeout flags) for a session run. */
+  public getSessionRunOutcome(sessionId: string): {
+    status: AgentStatus;
+    tokenUsage: TokenUsage;
+    estimatedCostUsd: number;
+    productionMeasured: boolean;
+    productionPricingSource?: import('@harni/types').CostPricingSource;
+    productionProvider: string;
+    productionModel: string;
+    decisionUsage?: import('@harni/types').AutomationDecisionUsageSnapshot;
+    lastAssistantText?: string;
+    budgetExceeded: boolean;
+    budgetExceededReason?: string;
+    timedOut: boolean;
+    modifiedFiles: string[];
+  } | null {
+    const sessionTask = this.tasksBySession.get(sessionId);
+    if (!sessionTask) return null;
+    const messages = sessionTask.contextManager.getMessages();
+    const lastAssistant = [...messages].reverse().find((m) => m.role === 'assistant');
+    const contextUsage = sessionTask.contextManager.getTokenUsage();
+    const mainUsage = sessionTask.mainUsageReported
+      ? (sessionTask.mainReportedUsage ?? contextUsage)
+      : contextUsage;
+    const subUsage = sessionTask.subagentTokenUsage;
+    const tokenUsage: TokenUsage = {
+      promptTokens: Math.max(0, (mainUsage.promptTokens ?? 0) + (subUsage.promptTokens ?? 0)),
+      completionTokens: Math.max(0, (mainUsage.completionTokens ?? 0) + (subUsage.completionTokens ?? 0)),
+      totalTokens: Math.max(
+        0,
+        (mainUsage.totalTokens ?? 0) + (subUsage.totalTokens ?? 0),
+      ),
+    };
+    const estimatedCostUsd = roundUsd(
+      (sessionTask.mainEstimatedCostUsd ?? 0) + (sessionTask.subagentEstimatedCostUsd ?? 0),
+    );
+    const dec = sessionTask.decisionUsage;
+    const decisionUsage: import('@harni/types').AutomationDecisionUsageSnapshot | undefined = dec
+      ? {
+          ...(dec.provider ? { provider: dec.provider } : {}),
+          ...(dec.model ? { model: dec.model } : {}),
+          totalCalls: Math.max(0, dec.totalCalls || 0),
+          usageReportedCalls: Math.max(0, dec.usageReportedCalls || 0),
+          inputTokens: Math.max(0, dec.inputTokens || 0),
+          outputTokens: Math.max(0, dec.outputTokens || 0),
+          totalTokens: Math.max(0, dec.totalTokens || 0),
+          estimatedCostUsd: roundUsd(dec.estimatedCostUsd || 0),
+          ...(dec.pricingSource ? { pricingSource: dec.pricingSource } : {}),
+        }
+      : undefined;
+    return {
+      status: sessionTask.taskState.status,
+      tokenUsage,
+      estimatedCostUsd,
+      productionMeasured: Boolean(sessionTask.mainUsageReported),
+      ...(sessionTask.mainPricingSource ? { productionPricingSource: sessionTask.mainPricingSource } : {}),
+      productionProvider: sessionTask.taskState.provider,
+      productionModel: sessionTask.taskState.model,
+      ...(decisionUsage ? { decisionUsage } : {}),
+      ...(lastAssistant?.content ? { lastAssistantText: lastAssistant.content } : {}),
+      budgetExceeded: Boolean(sessionTask.budgetExceeded),
+      ...(sessionTask.budgetExceededReason
+        ? { budgetExceededReason: sessionTask.budgetExceededReason }
+        : {}),
+      timedOut: Boolean(sessionTask.timedOut),
+      modifiedFiles: Array.from(sessionTask.modifiedFiles),
+    };
+  }
+
   /** Release engine resources: cancel tasks and shut down MCP child processes. */
   public async dispose(): Promise<void> {
     this.cancelTask();
@@ -2410,6 +2489,11 @@ export class AgentCoreEngine extends EventEmitter {
       writablePaths?: string[];
       readonlyPaths?: string[];
       osSandboxConfig?: Partial<OsSandboxConfig>;
+      verbatimPrompt?: boolean;
+      secretGuard?: SecretGuard;
+      unattendedGuard?: UnattendedToolGuard;
+      budgetLimit?: { maxTokensPerRun?: number; maxCostUsdPerRun?: number };
+      maxRuntimeMs?: number;
       /** @deprecated Antigravity now runs exclusively in ACP mode; ignored. */
   antigravityMode?: AntigravityExecutionMode;
       contextWindow?: number;
@@ -2454,7 +2538,7 @@ export class AgentCoreEngine extends EventEmitter {
       }
     }
 
-    if (options.autoApprove !== undefined) {
+    if (!options.unattendedGuard && options.autoApprove !== undefined) {
       this.autoApprove = options.autoApprove;
       this.subagentManager.setAutoApprove(this.autoApprove);
     }
@@ -2529,6 +2613,14 @@ export class AgentCoreEngine extends EventEmitter {
         usingCustomProvider: Boolean(options.customProvider),
         fileScopePolicy: explicitFileScopePolicy,
         baselineChangedFiles: undefined,
+        verbatimPrompt: options.verbatimPrompt,
+        secretGuard: options.secretGuard,
+        unattendedGuard: options.unattendedGuard,
+        budgetLimit: options.budgetLimit,
+        maxRuntimeMs: options.maxRuntimeMs,
+        budgetExceeded: false,
+        budgetExceededReason: undefined,
+        timedOut: false,
         osSandboxConfig: options.osSandboxConfig
           ? normalizeOsSandboxConfig({
               ...this.osSandboxConfig,
@@ -2615,6 +2707,14 @@ export class AgentCoreEngine extends EventEmitter {
         sessionTask.fileScopePolicy = undefined;
       }
       sessionTask.baselineChangedFiles = undefined;
+      sessionTask.verbatimPrompt = options.verbatimPrompt;
+      sessionTask.secretGuard = options.secretGuard;
+      sessionTask.unattendedGuard = options.unattendedGuard;
+      sessionTask.budgetLimit = options.budgetLimit;
+      sessionTask.maxRuntimeMs = options.maxRuntimeMs;
+      sessionTask.budgetExceeded = false;
+      sessionTask.budgetExceededReason = undefined;
+      sessionTask.timedOut = false;
       sessionTask.pluginStates = new Map<string, unknown>();
       sessionTask.autoTestConfig = {
         enabled: effectiveAutoTest,
@@ -2700,11 +2800,13 @@ export class AgentCoreEngine extends EventEmitter {
     }
 
     const pluginCtx = this.createPluginContext(sessionTask, abortController.signal);
-    const promptSubmitResult = await this.pluginManager.runUserPromptSubmit(pluginCtx, {
-      prompt,
-      contextFiles: options.contextFiles,
-      attachmentNames: options.attachments?.map((a) => a.name),
-    });
+    const promptSubmitResult = options.verbatimPrompt
+      ? { action: 'allow' as const, prompt, additionalContext: [] as string[] }
+      : await this.pluginManager.runUserPromptSubmit(pluginCtx, {
+          prompt,
+          contextFiles: options.contextFiles,
+          attachmentNames: options.attachments?.map((a) => a.name),
+        });
     if (sessionTask.runId !== currentRunId) {
       return;
     }
@@ -2779,15 +2881,15 @@ export class AgentCoreEngine extends EventEmitter {
       }
     }
 
-    // 1. Append User Message to Context
-    let userMessageContent = effectivePrompt;
-    if (promptSubmitResult.additionalContext && promptSubmitResult.additionalContext.length > 0) {
+    // 1. Append User Message to Context (strictly verbatim when verbatimPrompt is enabled)
+    let userMessageContent = options.verbatimPrompt ? prompt : effectivePrompt;
+    if (!options.verbatimPrompt && promptSubmitResult.additionalContext && promptSubmitResult.additionalContext.length > 0) {
       userMessageContent += `\n\n[Hook Context: UserPromptSubmit]\n${promptSubmitResult.additionalContext.join('\n\n')}`;
     }
-    if (options.contextFiles && options.contextFiles.length > 0) {
+    if (!options.verbatimPrompt && options.contextFiles && options.contextFiles.length > 0) {
       userMessageContent += `\n\n[Referenced files: ${options.contextFiles.join(', ')}]`;
     }
-    if (options.attachments && options.attachments.length > 0) {
+    if (!options.verbatimPrompt && options.attachments && options.attachments.length > 0) {
       for (const att of options.attachments) {
         if (att.content) {
           userMessageContent += `\n\n[Attached file: ${att.name}]\n\`\`\`\n${att.content}\n\`\`\``;
@@ -2936,9 +3038,25 @@ export class AgentCoreEngine extends EventEmitter {
       });
     }
 
-    // 3. Main Agent Loop
+    // 3. Main Agent Loop (with optional maxRuntimeMs enforcement)
     sessionTask.lastProvider = provider;
-    await this.executeSessionLoop(sessionTask, provider, abortController, pluginCtx, currentRunId);
+    const runtimeTimer =
+      options.maxRuntimeMs !== undefined && options.maxRuntimeMs > 0
+        ? setTimeout(() => {
+            if (sessionTask.runId === currentRunId && !abortController.signal.aborted) {
+              sessionTask.timedOut = true;
+              abortController.abort();
+            }
+          }, options.maxRuntimeMs)
+        : undefined;
+    runtimeTimer?.unref?.();
+    try {
+      await this.executeSessionLoop(sessionTask, provider, abortController, pluginCtx, currentRunId);
+    } finally {
+      if (runtimeTimer) {
+        clearTimeout(runtimeTimer);
+      }
+    }
   }
 
   /**
@@ -3144,6 +3262,37 @@ export class AgentCoreEngine extends EventEmitter {
       sessionTask.contextManager.addMessage(assistantMessage);
       this.syncTaskState(sessionTask);
 
+      // 7.5. Enforce per-run automation budget limit (tokens & USD cost)
+      if (sessionTask.budgetLimit) {
+        const currentTokens = sessionTask.mainUsageReported
+          ? (sessionTask.mainReportedUsage?.totalTokens ?? 0) +
+            (sessionTask.subagentTokenUsage?.totalTokens ?? 0)
+          : sessionTask.contextManager.getTokenUsage().totalTokens +
+            (sessionTask.subagentTokenUsage?.totalTokens ?? 0);
+        const currentCost = roundUsd(
+          (sessionTask.mainEstimatedCostUsd ?? 0) +
+            (sessionTask.subagentEstimatedCostUsd ?? 0),
+        );
+        if (
+          sessionTask.budgetLimit.maxTokensPerRun !== undefined &&
+          currentTokens > sessionTask.budgetLimit.maxTokensPerRun
+        ) {
+          sessionTask.budgetExceeded = true;
+          sessionTask.budgetExceededReason = `Run exceeded maxTokensPerRun (${currentTokens}/${sessionTask.budgetLimit.maxTokensPerRun})`;
+          abortController.abort();
+          break;
+        }
+        if (
+          sessionTask.budgetLimit.maxCostUsdPerRun !== undefined &&
+          currentCost > sessionTask.budgetLimit.maxCostUsdPerRun
+        ) {
+          sessionTask.budgetExceeded = true;
+          sessionTask.budgetExceededReason = `Run exceeded maxCostUsdPerRun ($${currentCost.toFixed(4)}/$${sessionTask.budgetLimit.maxCostUsdPerRun.toFixed(4)})`;
+          abortController.abort();
+          break;
+        }
+      }
+
       // 8. If no tools were called, drain any pending wakeup events before completion gate
       if (!result.toolCalls || result.toolCalls.length === 0) {
         if (this.drainWakeupQueue(sessionTask)) {
@@ -3307,8 +3456,9 @@ export class AgentCoreEngine extends EventEmitter {
   ): Promise<ToolResult> {
     const mcpTool = this.mcpManager.getTool(toolCall.name);
     const tool = this.toolRegistry.getTool(toolCall.name);
-    const requiresApproval =
-      (mcpTool?.requiresApproval ?? tool?.requiresApproval ?? false) && !this.autoApprove;
+    const requiresApproval = sessionTask.unattendedGuard
+      ? false
+      : (mcpTool?.requiresApproval ?? tool?.requiresApproval ?? false) && !this.autoApprove;
     this.emitEvent('tool:request', {
       id: toolCall.id,
       name: toolCall.name,
@@ -3341,8 +3491,9 @@ export class AgentCoreEngine extends EventEmitter {
     const tool = this.toolRegistry.getTool(toolCall.name);
     const mcpTool = this.mcpManager.getTool(toolCall.name);
     const canonicalToolName = this.toolRegistry.resolveToolName(toolCall.name);
-    const requiresApproval =
-      (mcpTool?.requiresApproval ?? tool?.requiresApproval ?? false) && !this.autoApprove;
+    const requiresApproval = sessionTask.unattendedGuard
+      ? false
+      : (mcpTool?.requiresApproval ?? tool?.requiresApproval ?? false) && !this.autoApprove;
 
     const mcpToolAllowedReadOnly = mcpTool
       ? this.mcpManager.isToolAllowedForReadOnly(toolCall.name)
@@ -3371,6 +3522,7 @@ export class AgentCoreEngine extends EventEmitter {
     const execContext: ToolExecutionContext = {
       workspaceRoot: sessionTask.workspaceRoot,
       mainWorkspaceRoot: sessionTask.mainWorkspaceRoot || this.workspaceRoot,
+      secretGuard: sessionTask.secretGuard,
       sessionId: sessionTask.sessionId,
       taskId: sessionTask.taskState.id,
       depth: 0,
@@ -3420,7 +3572,12 @@ export class AgentCoreEngine extends EventEmitter {
         this.emitEvent('terminal:data', { data: redactSecrets(data).text, sessionId });
       },
       executeTerminalCommand: this.executeTerminalCommand,
-      askQuestion: async (params) => {
+      askQuestion: sessionTask.unattendedGuard
+        ? async () => ({
+            answers: [],
+            customInput: 'Interactive questions are disabled in unattended automation runs',
+          })
+        : async (params) => {
         if (effectiveSignal?.aborted) {
           return { answers: [], customInput: 'Task cancelled by user' };
         }
@@ -3537,6 +3694,38 @@ export class AgentCoreEngine extends EventEmitter {
     };
 
     let toolResult: ToolResult;
+    if (sessionTask.unattendedGuard) {
+      const guardDecision = await sessionTask.unattendedGuard.evaluate(
+        normalizedToolCall,
+        canonicalToolName,
+        sessionTask.workspaceRoot,
+      );
+      if (!guardDecision.allowed) {
+        toolResult = {
+          toolCallId: toolCall.id,
+          isError: true,
+          output:
+            guardDecision.message ||
+            `Tool '${toolCall.name}' denied by unattended automation guard.`,
+          summary: guardDecision.summary || `Denied ${toolCall.name}`,
+        };
+        this.emitEvent('tool:result', { ...toolResult, sessionId, taskId: sessionTask.taskState.id });
+        if (options?.recordToolMessage !== false) {
+          sessionTask.contextManager.addMessage({
+            id: `msg_tool_${Date.now()}`,
+            role: 'tool',
+            name: toolCall.name,
+            content: String(toolResult.output),
+            toolCallId: toolCall.id,
+            toolResult,
+            timestamp: Date.now(),
+          });
+        }
+        this.syncTaskState(sessionTask);
+        return toolResult;
+      }
+    }
+
     if (
       !toolGuardActive &&
       hasActiveFileScope(sessionTask.fileScopePolicy) &&

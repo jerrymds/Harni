@@ -7,6 +7,7 @@ import {
   composeAntigravityModel,
   loadHooksFileFromPath,
   resolveSafePath,
+  type AutomationCredentialResolver,
 } from '@harni/agent-core';
 import {
   hasLocalHostnameWithoutScheme,
@@ -904,4 +905,36 @@ export function resolveUserHooksRuntimeConfig(
   }
 
   return normalizeUserHooksConfig(merged, { source: explicitConfigPath ? 'cli' : 'global' });
+}
+
+export function createCliAutomationCredentialResolver(options: {
+  dbPath?: string;
+  noDbCredentials?: boolean;
+  noDotenv?: boolean;
+  env?: NodeJS.ProcessEnv;
+} = {}): AutomationCredentialResolver {
+  return (automation) => {
+    try {
+      const resolved = resolveProviderRuntimeConfig({
+        workspaceRoot: automation.workspaceRoot,
+        provider: automation.provider,
+        model: automation.model,
+        dbPath: options.dbPath,
+        noDbCredentials: options.noDbCredentials,
+        noDotenv: options.noDotenv,
+        env: options.env,
+      });
+      return {
+        provider: resolved.provider,
+        model: resolved.model ?? automation.model,
+        apiKey: resolved.apiKey,
+        baseURL: resolved.baseURL,
+        anthropicOAuth: resolved.anthropicOAuth,
+        openaiOAuth: resolved.openaiOAuth,
+        openaiAccountId: resolved.openaiAccountId,
+      };
+    } catch {
+      return {};
+    }
+  };
 }

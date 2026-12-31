@@ -18,6 +18,8 @@ export interface SecretGuardOptions {
   extraDenyPatterns?: string[];
   /** 額外自訂放行規則（優先於預設阻擋） */
   extraAllowPatterns?: string[];
+  /** 是否允許 .harniignore 的 !pattern 否定規則覆寫預設敏感檔案保護（預設 true；無人值守自動化設為 false） */
+  allowIgnoreNegationOverride?: boolean;
 }
 
 export type SecretCheckMode = 'read' | 'write' | 'discover';
@@ -303,12 +305,19 @@ async function readIgnoreFileIfChanged(
   }
 }
 
+export function matchDefaultSecretPath(relativePath: string, isDirectory = false): string | null {
+  const normalized = normalizeRelativePath(relativePath);
+  if (!normalized) return null;
+  return matchDefaultSecretPattern(normalized, isDirectory);
+}
+
 export class SecretGuard {
   private readonly enabled: boolean;
   private readonly blockDefaultSecrets: boolean;
   private readonly respectHarniignore: boolean;
   private readonly respectGitignoreOnDiscovery: boolean;
   private readonly blockGitignoredOnDirectAccess: boolean;
+  private readonly allowIgnoreNegationOverride: boolean;
   private readonly extraDenyRules: ParsedIgnoreRule[];
   private readonly extraAllowRules: ParsedIgnoreRule[];
   private readonly workspaceCache = new Map<string, CachedWorkspaceRules>();
@@ -320,6 +329,7 @@ export class SecretGuard {
     this.respectHarniignore = options.respectHarniignore ?? true;
     this.respectGitignoreOnDiscovery = options.respectGitignoreOnDiscovery ?? true;
     this.blockGitignoredOnDirectAccess = options.blockGitignoredOnDirectAccess ?? false;
+    this.allowIgnoreNegationOverride = options.allowIgnoreNegationOverride ?? true;
 
     this.extraDenyRules = (options.extraDenyPatterns ?? [])
       .map((p) => parseIgnoreRule(p, false))
@@ -489,7 +499,33 @@ export class SecretGuard {
       : this.lastLoadedWorkspaceRoot;
     const cached = cacheKey ? this.workspaceCache.get(cacheKey) : undefined;
 
-    // 3. .harniignore 規則依順序評估（支援 !pattern 否定放行，可覆寫預設敏感檔案阻擋）
+    // Strict Agent Path Guard mode: built-in secret protection and extraDenyRules
+    // strictly take precedence over .harniignore negation (!pattern) overrides.
+    if (!this.allowIgnoreNegationOverride) {
+      for (const denyRule of this.extraDenyRules) {
+        if (ruleMatchesPath(denyRule, normalizedRel, isDirectory)) {
+          return {
+            blocked: true,
+            reason: 'custom-deny',
+            matchedPattern: denyRule.raw,
+            message: `Access denied by SecretGuard (custom rule): '${normalizedRel}' matched protected pattern '${denyRule.raw}'.`,
+          };
+        }
+      }
+      if (this.blockDefaultSecrets) {
+        const matchedSecret = matchDefaultSecretPattern(normalizedRel, isDirectory);
+        if (matchedSecret) {
+          return {
+            blocked: true,
+            reason: 'default-secret',
+            matchedPattern: matchedSecret,
+            message: `Access denied by SecretGuard (secret file protection): '${normalizedRel}' matched protected pattern '${matchedSecret}'. Sensitive files cannot be read or modified by tools.`,
+          };
+        }
+      }
+    }
+
+    // 3. .harniignore 規則依順序評估（支援 !pattern 否定放行，可於一般模式下覆寫預設敏感檔案阻擋）
     if (this.respectHarniignore && cached && cached.harniignoreRules.length > 0) {
       const harniDecision = evaluateIgnoreRules(
         cached.harniignoreRules,

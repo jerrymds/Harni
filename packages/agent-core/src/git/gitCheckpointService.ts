@@ -1060,7 +1060,7 @@ export class GitCheckpointService {
     workspaceRoot: string,
     sessionId: string,
     baseCommit?: string,
-    options?: { timeoutMs?: number; mode?: 'worktree' | 'share' | 'branch' },
+    options?: { timeoutMs?: number; mode?: 'worktree' | 'share' | 'branch'; skipCopyEnv?: boolean },
   ): Promise<{ worktreePath: string; branch: string }> {
     const isGit = await this.isGitRepo(workspaceRoot);
     if (!isGit) {
@@ -1114,8 +1114,8 @@ export class GitCheckpointService {
       throw new Error(`Git worktree add 失敗: ${addRes.stderr || addRes.stdout}`);
     }
 
-    // Link dependencies (node_modules, .venv, .env) via junctions / symlinks
-    await this.linkDependencies(workspaceRoot, worktreePath);
+    // Link dependencies (node_modules, .venv, and optionally .env) via junctions / symlinks
+    await this.linkDependencies(workspaceRoot, worktreePath, options?.skipCopyEnv === true);
 
     if (options?.mode === 'share') {
       await this.copyWorkingTreeState(workspaceRoot, worktreePath);
@@ -1136,7 +1136,11 @@ export class GitCheckpointService {
   /**
    * Link node_modules, .venv, and copy .env into worktree for instant zero-overhead testing
    */
-  private async linkDependencies(sourceRoot: string, worktreePath: string): Promise<void> {
+  private async linkDependencies(
+    sourceRoot: string,
+    worktreePath: string,
+    skipCopyEnv = false,
+  ): Promise<void> {
     const isWin = process.platform === 'win32';
 
     // 1. node_modules
@@ -1181,14 +1185,46 @@ export class GitCheckpointService {
       }
     }
 
-    // 3. .env
-    const sourceEnv = path.join(sourceRoot, '.env');
-    const targetEnv = path.join(worktreePath, '.env');
-    try {
-      await fs.copyFile(sourceEnv, targetEnv);
-    } catch {
-      // .env doesn't exist
+    // 3. .env (skipped for unattended automation worktrees)
+    if (!skipCopyEnv) {
+      const sourceEnv = path.join(sourceRoot, '.env');
+      const targetEnv = path.join(worktreePath, '.env');
+      try {
+        await fs.copyFile(sourceEnv, targetEnv);
+      } catch {
+        // .env doesn't exist
+      }
     }
+  }
+
+  /**
+   * Generate a bounded unified diff preview against HEAD (including untracked file notices).
+   */
+  public async getDiffPreview(workspaceRoot: string, maxChars = 4000): Promise<string> {
+    const isGit = await this.isGitRepo(workspaceRoot);
+    if (!isGit) {
+      return '';
+    }
+    const diffRes = await this.runGit(
+      ['-c', 'core.quotepath=false', 'diff', 'HEAD'],
+      workspaceRoot,
+      15000,
+    );
+    const sections: string[] = [];
+    if (diffRes.exitCode === 0 && diffRes.stdout) {
+      sections.push(diffRes.stdout);
+    }
+    const status = await this.getStatus(workspaceRoot);
+    if (status.untracked.length > 0) {
+      sections.push(
+        status.untracked.map((f) => `+++ new untracked file: ${f}`).join('\n'),
+      );
+    }
+    const combined = sections.join('\n\n').trim();
+    if (combined.length <= maxChars) {
+      return combined;
+    }
+    return `${combined.slice(0, maxChars)}\n... (diff preview truncated, total ${combined.length} chars)`;
   }
 
   /**

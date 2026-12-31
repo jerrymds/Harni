@@ -1,6 +1,12 @@
 import type * as http from 'node:http';
 import type { WebSocketServer } from 'ws';
-import type { AgentCoreEngine } from '@harni/agent-core';
+import type {
+  AgentCoreEngine,
+  AutomationCredentialResolver,
+  AutomationPromptGenerator,
+  AutomationService,
+  CustomAgentBoardDispatcher,
+} from '@harni/agent-core';
 import type { AppLocale, LLMProviderType } from '@harni/types';
 import type { FSService } from '../services/fsService.js';
 import type { PTYService } from '../services/ptyService.js';
@@ -22,6 +28,16 @@ export interface ServerConfig {
   maxBodySize?: number;
   experienceLearningEnabled?: boolean;
   experienceStorageDir?: string;
+  automationGlobalExportPath?: string;
+  automationCredentialResolver?: AutomationCredentialResolver;
+  automationPromptGenerator?: AutomationPromptGenerator;
+  automationJitterFn?: (maxMs: number) => number;
+  automationNowFn?: () => number;
+  automationWebhookFetch?: typeof fetch;
+  automationWebhookRetryBaseDelayMs?: number;
+  automationAgentBoardFetch?: typeof fetch;
+  automationAgentBoardDispatcher?: CustomAgentBoardDispatcher;
+  automationDaemonStatePath?: string;
 }
 
 export interface ReadBodyOptions {
@@ -35,6 +51,7 @@ export interface AppInstance {
   fsService: FSService;
   ptyService: PTYService;
   dbService: DBService;
+  automationService: AutomationService;
   wsHandler: WebSocketHandler;
   port: number;
   start: () => Promise<number>;
@@ -54,6 +71,8 @@ export interface ServerContext {
   ptyService: PTYService;
   dbService: DBService;
   mcpOAuthService: McpOAuthService;
+  automationService: AutomationService;
+  automationDaemonStatePath?: string;
   wsHandler: WebSocketHandler;
 }
 

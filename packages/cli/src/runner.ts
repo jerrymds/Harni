@@ -1,20 +1,30 @@
+import { spawn } from 'node:child_process';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
   AgentCoreEngine,
+  AutomationDaemon,
+  AutomationService,
   DEFAULT_VERIFICATION_STAGES,
+  SqliteAutomationStore,
   detectOsSandboxCapabilities,
+  getDefaultAutomationDbPath,
+  getDefaultDaemonLogFilePath,
+  getDefaultDaemonStateFilePath,
   inspectWorkspaceHooks,
   MemoryService,
   VerificationRunner,
   type BaseLLMProvider,
+  type DispatchEventResultItem,
 } from '@harni/agent-core';
 import {
   normalizeOsSandboxConfig,
   normalizeUserHooksConfig,
   type AgentStatus,
   type AppLocale,
+  type AutomationDaemonStatus,
+  type AutomationInboundEvent,
   type OsSandboxConfig,
   type OsSandboxStatusResponse,
   type TaskUsageBreakdown,
@@ -27,7 +37,15 @@ import {
   type VerificationReport,
   type VerificationStageName,
 } from '@harni/types';
+import type {
+  ParsedDaemonLogsOptions,
+  ParsedDaemonStartOptions,
+  ParsedDaemonStatusOptions,
+  ParsedDaemonStopOptions,
+  ParsedTriggerOptions,
+} from './args.js';
 import {
+  createCliAutomationCredentialResolver,
   resolveProviderRuntimeConfig,
   type ResolvedProviderRuntimeConfig,
 } from './credentials.js';
@@ -632,4 +650,386 @@ export function runHooksStatus(
     workspaceHooks: inspectWorkspaceHooks(resolvedRoot, normalized.defaultTimeoutMs),
     recentExecutions: [],
   };
+}
+
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    return code === 'EPERM';
+  }
+}
+
+function readDaemonStateFile(stateFilePath: string): AutomationDaemonStatus | null {
+  try {
+    if (!fs.existsSync(stateFilePath)) return null;
+    const raw = fs.readFileSync(stateFilePath, 'utf8');
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    return parsed as AutomationDaemonStatus;
+  } catch {
+    return null;
+  }
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function resolveCliBinPath(): string {
+  const siblingBin = path.resolve(__dirname, 'bin.js');
+  if (fs.existsSync(siblingBin)) return siblingBin;
+  const distBin = path.resolve(__dirname, '../dist/bin.js');
+  if (fs.existsSync(distBin)) return distBin;
+  return siblingBin;
+}
+
+export async function runDaemonForeground(
+  options: ParsedDaemonStartOptions,
+  deps: {
+    env?: NodeJS.ProcessEnv;
+    signal?: AbortSignal;
+    customProvider?: BaseLLMProvider;
+    onStarted?: (status: AutomationDaemonStatus) => void;
+  } = {},
+): Promise<AutomationDaemonStatus> {
+  const workspaceRoot = assertValidWorkspaceDirectory(options.cwd);
+  const dbPath = path.resolve(options.dbPath ?? getDefaultAutomationDbPath());
+  const stateFilePath = path.resolve(options.pidFile ?? getDefaultDaemonStateFilePath());
+  const logFilePath = path.resolve(options.logFile ?? getDefaultDaemonLogFilePath());
+
+  const daemon = new AutomationDaemon({
+    workspaceRoot,
+    dbPath,
+    stateFilePath,
+    logFilePath,
+    ...(options.port !== undefined ? { httpPort: options.port } : {}),
+    disableHttp: options.noHttp,
+    ...(options.host ? { httpBindHost: options.host } : {}),
+    watchFiles: options.watchFiles,
+    pollGitIntervalMs: options.pollGitMs,
+    localOnlyMode: options.localOnly,
+    credentialResolver: createCliAutomationCredentialResolver({
+      dbPath,
+      noDbCredentials: options.noDbCredentials,
+      noDotenv: options.noDotenv,
+      env: deps.env,
+    }),
+    customProvider: deps.customProvider,
+  });
+
+  const startedStatus = await daemon.start();
+  deps.onStarted?.(startedStatus);
+
+  await new Promise<void>((resolve) => {
+    if (deps.signal?.aborted) {
+      resolve();
+      return;
+    }
+    let settled = false;
+    // Keep the Node.js event loop alive even when HTTP listener and watchers are inactive
+    const keepAlive = setInterval(() => {}, 60_000);
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearInterval(keepAlive);
+      deps.signal?.removeEventListener('abort', done);
+      process.off('SIGINT', done);
+      process.off('SIGTERM', done);
+      resolve();
+    };
+    deps.signal?.addEventListener('abort', done, { once: true });
+    if (!deps.signal) {
+      process.once('SIGINT', done);
+      process.once('SIGTERM', done);
+    }
+  });
+
+  return daemon.stop();
+}
+
+export async function runDaemonDetached(
+  options: ParsedDaemonStartOptions,
+  deps: { env?: NodeJS.ProcessEnv } = {},
+): Promise<AutomationDaemonStatus> {
+  const workspaceRoot = assertValidWorkspaceDirectory(options.cwd);
+  const dbPath = path.resolve(options.dbPath ?? getDefaultAutomationDbPath());
+  const stateFilePath = path.resolve(options.pidFile ?? getDefaultDaemonStateFilePath());
+  const logFilePath = path.resolve(options.logFile ?? getDefaultDaemonLogFilePath());
+
+  const existing = readDaemonStateFile(stateFilePath);
+  if (existing?.running && existing.pid && isPidAlive(existing.pid)) {
+    return existing;
+  }
+
+  const binPath = resolveCliBinPath();
+  if (!fs.existsSync(binPath)) {
+    throw new CliUsageError(
+      `CLI binary not found at '${binPath}'. Build @harni/cli first or pass --foreground.`,
+    );
+  }
+
+  const childArgs: string[] = [
+    binPath,
+    'daemon',
+    'start',
+    '--foreground',
+    '--cwd',
+    workspaceRoot,
+    '--db-path',
+    dbPath,
+    '--pid-file',
+    stateFilePath,
+    '--log-file',
+    logFilePath,
+    '--poll-git-ms',
+    String(options.pollGitMs),
+  ];
+  if (options.port !== undefined) {
+    childArgs.push('--port', String(options.port));
+  }
+  if (options.host) {
+    childArgs.push('--host', options.host);
+  }
+  if (options.noHttp) {
+    childArgs.push('--no-http');
+  }
+  if (!options.watchFiles) {
+    childArgs.push('--no-watch-files');
+  }
+  if (options.localOnly) {
+    childArgs.push('--local-only');
+  }
+  if (options.noDbCredentials) {
+    childArgs.push('--no-db-credentials');
+  }
+  if (options.noDotenv) {
+    childArgs.push('--no-dotenv');
+  }
+
+  const child = spawn(process.execPath, childArgs, {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true,
+    env: deps.env ?? process.env,
+  });
+  child.unref();
+
+  const deadline = Date.now() + 4000;
+  while (Date.now() < deadline) {
+    const state = readDaemonStateFile(stateFilePath);
+    if (state && state.running && state.pid === child.pid) {
+      return state;
+    }
+    if (child.exitCode !== null) {
+      break;
+    }
+    await sleepMs(100);
+  }
+
+  return (
+    readDaemonStateFile(stateFilePath) ?? {
+      running: child.pid !== undefined && isPidAlive(child.pid),
+      ...(child.pid !== undefined ? { pid: child.pid } : {}),
+      workspaceRoot,
+      dbPath,
+      logPath: logFilePath,
+      stateFilePath,
+      armedAutomations: 0,
+      watchedWorkspaces: [],
+      stats: {
+        triggersReceived: 0,
+        runsExecuted: 0,
+        runsSkippedByGate: 0,
+        triggersDeduplicated: 0,
+        triggersCooldownSkipped: 0,
+        signatureFailures: 0,
+        estimatedSavedCostUsd: 0,
+      },
+      selfHostedNote:
+        'Self-hosted local headless daemon running on your own machine/server (no cloud hosting).',
+    }
+  );
+}
+
+export function runDaemonStatus(
+  options: ParsedDaemonStatusOptions,
+): AutomationDaemonStatus {
+  const stateFilePath = path.resolve(options.pidFile ?? getDefaultDaemonStateFilePath());
+  const defaultLogPath = getDefaultDaemonLogFilePath();
+  const state = readDaemonStateFile(stateFilePath);
+  if (!state) {
+    return {
+      running: false,
+      logPath: defaultLogPath,
+      stateFilePath,
+      armedAutomations: 0,
+      watchedWorkspaces: [],
+      stats: {
+        triggersReceived: 0,
+        runsExecuted: 0,
+        runsSkippedByGate: 0,
+        triggersDeduplicated: 0,
+        triggersCooldownSkipped: 0,
+        signatureFailures: 0,
+        estimatedSavedCostUsd: 0,
+      },
+      selfHostedNote:
+        'Self-hosted local headless daemon running on your own machine/server (no cloud hosting).',
+    };
+  }
+
+  const alive = Boolean(state.running && state.pid && isPidAlive(state.pid));
+  return {
+    ...state,
+    running: alive,
+    ...(alive && state.pid ? { pid: state.pid } : { pid: undefined }),
+    stateFilePath,
+    logPath: state.logPath || defaultLogPath,
+  };
+}
+
+export async function runDaemonStop(
+  options: ParsedDaemonStopOptions,
+): Promise<{
+  stopped: boolean;
+  alreadyStopped: boolean;
+  pid?: number;
+  status: AutomationDaemonStatus;
+}> {
+  const stateFilePath = path.resolve(options.pidFile ?? getDefaultDaemonStateFilePath());
+  const current = runDaemonStatus({ pidFile: stateFilePath, format: options.format });
+  if (!current.running || !current.pid) {
+    return {
+      stopped: false,
+      alreadyStopped: true,
+      status: current,
+    };
+  }
+
+  const targetPid = current.pid;
+  try {
+    process.kill(targetPid, 'SIGTERM');
+  } catch {
+    // Process may have exited right before kill
+  }
+
+  const deadline = Date.now() + 4000;
+  while (Date.now() < deadline && isPidAlive(targetPid)) {
+    await sleepMs(100);
+  }
+
+  const stillAlive = isPidAlive(targetPid);
+  const updatedStatus: AutomationDaemonStatus = {
+    ...(readDaemonStateFile(stateFilePath) ?? current),
+    running: stillAlive,
+    ...(stillAlive ? { pid: targetPid } : { pid: undefined }),
+    stateFilePath,
+  };
+
+  if (!stillAlive && fs.existsSync(stateFilePath)) {
+    try {
+      fs.writeFileSync(stateFilePath, `${JSON.stringify(updatedStatus, null, 2)}\n`, 'utf8');
+    } catch {
+      // ignore
+    }
+  }
+
+  return {
+    stopped: !stillAlive,
+    alreadyStopped: false,
+    pid: targetPid,
+    status: updatedStatus,
+  };
+}
+
+export function runDaemonLogs(options: ParsedDaemonLogsOptions): {
+  logPath: string;
+  exists: boolean;
+  lines: string[];
+} {
+  const logPath = path.resolve(options.logFile ?? getDefaultDaemonLogFilePath());
+  if (!fs.existsSync(logPath)) {
+    return {
+      logPath,
+      exists: false,
+      lines: [],
+    };
+  }
+  const content = fs.readFileSync(logPath, 'utf8');
+  const allLines = content.split(/\r?\n/).filter((line) => line.length > 0);
+  return {
+    logPath,
+    exists: true,
+    lines: allLines.slice(-options.lines),
+  };
+}
+
+export async function runHeadlessTrigger(
+  options: ParsedTriggerOptions,
+  deps: {
+    env?: NodeJS.ProcessEnv;
+    customProvider?: BaseLLMProvider;
+  } = {},
+): Promise<{
+  ok: boolean;
+  event: AutomationInboundEvent;
+  results: DispatchEventResultItem[];
+}> {
+  const workspaceRoot = assertValidWorkspaceDirectory(options.cwd);
+  const dbPath = path.resolve(options.dbPath ?? getDefaultAutomationDbPath());
+
+  const engine = new AgentCoreEngine({
+    workspaceRoot,
+    defaultProvider: 'ollama',
+    gitCheckpointEnabled: true,
+    autoTestEnabled: false,
+    experienceLearningEnabled: false,
+  });
+  const store = new SqliteAutomationStore({ dbPath });
+  const service = new AutomationService({
+    engine,
+    store,
+    credentialResolver: createCliAutomationCredentialResolver({
+      dbPath,
+      noDbCredentials: options.noDbCredentials,
+      noDotenv: options.noDotenv,
+      env: deps.env,
+    }),
+  });
+  service.initialize();
+
+  const event: AutomationInboundEvent = {
+    kind: options.kind,
+    source: options.source ?? 'cli_trigger',
+    ...(options.eventId ? { eventId: options.eventId } : {}),
+    ...(options.branch ? { branch: options.branch } : {}),
+    ...(options.ref ? { ref: options.ref } : {}),
+    ...(options.commit ? { commitSha: options.commit } : {}),
+    ...(options.beforeSha ? { beforeSha: options.beforeSha } : {}),
+    ...(options.files.length > 0 ? { changedFiles: options.files } : {}),
+    ...(options.ciStatus ? { ciStatus: options.ciStatus } : {}),
+    ...(options.ciWorkflow ? { ciWorkflow: options.ciWorkflow } : {}),
+    ...(options.ciJob ? { ciJob: options.ciJob } : {}),
+    ...(options.ciRunUrl ? { ciRunUrl: options.ciRunUrl } : {}),
+    ...(options.ciErrorSummary ? { ciErrorSummary: options.ciErrorSummary } : {}),
+    ...(options.payloadSummary ? { payloadSummary: options.payloadSummary } : {}),
+    receivedAt: Date.now(),
+  };
+
+  try {
+    const results = await service.dispatchEventTrigger(event, {
+      automationId: options.automationId,
+      workspaceRoot: options.automationId ? undefined : workspaceRoot,
+      customProvider: deps.customProvider,
+    });
+    return { ok: true, event, results };
+  } finally {
+    service.dispose();
+    await engine.dispose().catch(() => {});
+    store.close();
+  }
 }

@@ -9,6 +9,7 @@ import { mcp } from './mcp.js';
 import { memory } from './memory.js';
 import { editor } from './editor.js';
 import { notifications } from './notifications.js';
+import { automations } from './automations.js';
 
 const enMessages = {
   common,
@@ -22,6 +23,7 @@ const enMessages = {
   memory,
   editor,
   notifications,
+  automations,
 } as const;
 
 export default enMessages;

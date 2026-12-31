@@ -234,4 +234,29 @@ export const zhTW: ServerMessageCatalog = {
   'hooks.nameString': 'name 必須為字串',
   'hooks.matcherInvalid': 'matcher 必須為不超過 {max} 個字元的字串',
   'hooks.envInvalid': 'env 必須為合法環境變數名稱對應至字串（不含 NUL 字元）的物件',
+
+  // Automation routes
+  'automation.notFound': "找不到自動化任務 '{id}'",
+  'automation.runNotFound': "找不到自動化任務 '{id}' 的執行紀錄 '{runId}'",
+  'automation.inputRequired': 'input 必須為非空字串',
+  'automation.nameRequired': 'name 必須為非空字串',
+  'automation.promptRequired': 'prompt 必須為非空字串',
+  'automation.cronRequired': 'cronExpression 必須為非空字串',
+  'automation.invalidScope': '無效的 scope，應為 workspace 或 global',
+  'automation.invalidEnabled': 'enabled 必須為布林值',
+  'automation.invalidGrantsArray': 'grants 必須為非空的窄授權陣列',
+  'automation.invalidImportPayload': '無效的自動化匯出 JSON 格式（預期 schemaVersion 為 1）',
+  'automation.invalidMode': '無效的執行模式，應為 trial 或 strict',
+  'automation.templateIdRequired': 'templateId 必須為非空字串',
+  'automation.invalidStatusFilter': '無效的狀態篩選值',
+  'automation.webhookNotFound': "找不到 Webhook '{webhookId}'",
+  'automation.webhookNameRequired': 'webhook 名稱為必填欄位',
+  'automation.webhookUrlRequired': 'webhook URL 為必填欄位',
+  'automation.agentBoardSecretRejected': "禁止將敏感欄位 '{field}' 寫入 agentBoard 自動化定義，請改用 PUT /api/automations/agent-board/config 存入加密保險庫。",
+  'automation.invalidEventKind':
+    '無效的事件觸發類型，應為 git_push、file_change、webhook 或 ci_failure',
+  'automation.invalidEventOutcome': '無效的事件觸發結果篩選值',
+  'automation.webhookSecretRequired': 'secret 必須為非空字串',
+  'automation.triggerSecretDisallowed':
+    "禁止將敏感欄位 '{field}' 寫入 triggers 自動化定義，請改用 POST /api/automations/:id/webhook-secret 存入加密保險庫。",
 };
